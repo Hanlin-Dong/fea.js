@@ -10,7 +10,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use feajs_api::{Algorithm, IntegrationRule, Integrator, Linear3D as CoreLinear3D, Session};
+use feajs_api::{
+    Algorithm, IntegrationRule, Integrator, Linear3D as CoreLinear3D, Newmark as CoreNewmark,
+    Rayleigh as CoreRayleigh, Session,
+};
 use feajs_core::{Constant as CoreConstant, FeaError, Linear as CoreLinear, UniaxialMaterial};
 use feajs_materials::{
     circ_patch_fibers, rect_patch_fibers, straight_layer_fibers, Concrete01 as CoreConcrete01,
@@ -253,20 +256,24 @@ impl Model {
         })
     }
 
-    /// `m.analysis("static", { solver?, integrator?, algorithm? }) → Analysis`
+    /// `m.analysis("static" | "transient", opts?) → Analysis`
     ///
-    /// - `integrator`：`new LoadControl({ stepSize? })`（默认 stepSize = 1）；其他积分器 → `unimplemented`
-    /// - `algorithm`：`new Linear()`（默认）；非线性算法 → `unimplemented`（M2）
-    /// - `numberer` / `constraints`：M1 未实现 → `unimplemented`（不静默忽略）
+    /// - `"static"`：`opts = { solver?, integrator?: LoadControl | DisplacementControl, algorithm? }`（默认 `LoadControl(1)`）
+    /// - `"transient"`：`opts = { dt, solver?, integrator?: Newmark, algorithm? }`（`dt` 必填、`> 0`；默认 `new Newmark()`）
+    /// - 未知选项键 → `badArgs`；`numberer` / `constraints` 识别但未实现 → `unimplemented`（不静默忽略）
     #[wasm_bindgen(js_name = analysis)]
     pub fn analysis(&self, kind: &str, opts: Option<JsValue>) -> Result<Analysis, JsValue> {
-        if kind != "static" {
+        if kind != "static" && kind != "transient" {
             return Err(to_js_err(FeaError::Unimplemented(format!(
-                "analysis type {kind:?}: only \"static\" is supported"
+                "analysis type {kind:?}: only \"static\" and \"transient\" are supported"
             ))));
         }
+        let is_transient = kind == "transient";
         let mut solver = SolverKind::BandGeneral;
-        let mut integrator = Integrator::LoadControl { step: 1.0 };
+        let mut static_integrator: Option<Integrator> = None;
+        let mut saw_newmark = false;
+        let mut newmark = CoreNewmark::default();
+        let mut dt: Option<f64> = None;
         let mut algorithm = Algorithm::Linear;
         let (ndm, ndf) = {
             let b = self.inner.borrow();
@@ -280,14 +287,19 @@ impl Model {
                     if let Some(key) = k.as_string() {
                         let known = matches!(
                             key.as_str(),
-                            "solver" | "integrator" | "algorithm" | "numberer" | "constraints"
+                            "solver"
+                                | "integrator"
+                                | "algorithm"
+                                | "numberer"
+                                | "constraints"
+                                | "dt"
                         );
                         if !known {
                             let v = js_sys::Reflect::get(&o, &JsValue::from_str(&key))
                                 .unwrap_or(JsValue::UNDEFINED);
                             if !v.is_undefined() {
                                 return Err(to_js_err(FeaError::bad_args(format!(
-                                    "analysis: unknown option {key:?} (supported: solver, integrator, algorithm)"
+                                    "analysis: unknown option {key:?} (supported: solver, integrator, algorithm, dt)"
                                 ))));
                             }
                         }
@@ -304,7 +316,7 @@ impl Model {
                         .and_then(|v| v.as_string())
                         .ok_or_else(|| {
                             to_js_err(FeaError::bad_args(
-                                "analysis: integrator must be a LoadControl instance (new LoadControl({ stepSize }))",
+                                "analysis: integrator must be an integrator instance (new LoadControl(...) / new Newmark(...))",
                             ))
                         })?;
                     match k.as_str() {
@@ -322,17 +334,24 @@ impl Model {
                                     "LoadControl: stepSize must be non-zero",
                                 )));
                             }
-                            integrator = Integrator::LoadControl { step };
+                            static_integrator = Some(Integrator::LoadControl { step });
                         }
                         "DisplacementControl" => {
                             let (node, dof, step) =
                                 parse_disp_ctl(&integ, ndm, ndf).map_err(to_js_err)?;
                             self.inner.borrow().domain.node(node).map_err(to_js_err)?;
-                            integrator = Integrator::DisplacementControl { node, dof, step };
+                            static_integrator =
+                                Some(Integrator::DisplacementControl { node, dof, step });
                         }
-                        other if ["Newmark", "HHT", "TRBDF2"].contains(&other) => {
+                        "Newmark" => {
+                            let g = opt_f64(&integ, "gamma").map_err(to_js_err)?.unwrap_or(0.5);
+                            let b = opt_f64(&integ, "beta").map_err(to_js_err)?.unwrap_or(0.25);
+                            newmark = CoreNewmark::new(g, b).map_err(to_js_err)?;
+                            saw_newmark = true;
+                        }
+                        other if ["HHT", "TRBDF2"].contains(&other) => {
                             return Err(to_js_err(FeaError::Unimplemented(format!(
-                                "integrator {other:?}: only LoadControl / DisplacementControl implemented"
+                                "integrator {other:?}: only LoadControl / DisplacementControl / Newmark implemented"
                             ))));
                         }
                         other => {
@@ -377,6 +396,22 @@ impl Model {
                         }
                     }
                 }
+                if let Some(d) = get_prop(&o, "dt") {
+                    let v = d.as_f64().ok_or_else(|| {
+                        to_js_err(FeaError::bad_args("analysis: dt must be a finite number"))
+                    })?;
+                    if !v.is_finite() {
+                        return Err(to_js_err(FeaError::NonFinite(format!(
+                            "analysis: dt = {v}"
+                        ))));
+                    }
+                    if v <= 0.0 {
+                        return Err(to_js_err(FeaError::bad_args(format!(
+                            "analysis: dt must be > 0, got {v}"
+                        ))));
+                    }
+                    dt = Some(v);
+                }
                 // 不静默忽略尚未实现的选项
                 for key in ["numberer", "constraints"] {
                     if get_prop(&o, key).is_some() {
@@ -387,12 +422,81 @@ impl Model {
                 }
             }
         }
+        let flow = if is_transient {
+            if static_integrator.is_some() {
+                return Err(to_js_err(FeaError::bad_args(
+                    "analysis: transient requires a Newmark integrator (new Newmark({ gamma, beta }))",
+                )));
+            }
+            let dt = dt.ok_or_else(|| {
+                to_js_err(FeaError::bad_args(
+                    "analysis: transient requires option \"dt\" (time step > 0)",
+                ))
+            })?;
+            AnalysisKind::Transient { dt, newmark }
+        } else {
+            if saw_newmark {
+                return Err(to_js_err(FeaError::bad_args(
+                    "analysis: static requires LoadControl / DisplacementControl integrator (got Newmark)",
+                )));
+            }
+            AnalysisKind::Static {
+                integrator: static_integrator.unwrap_or(Integrator::LoadControl { step: 1.0 }),
+            }
+        };
         Ok(Analysis {
             model: Rc::clone(&self.inner),
             solver,
-            integrator,
             algorithm,
+            flow,
         })
+    }
+
+    /// `m.rayleigh({ alphaM?, betaK?, betaKinit?, betaKcomm? })` — Rayleigh 阻尼 `C = alphaM·M + betaK·K`
+    /// （`K` = 当前切线刚度；M3-01。`betaKinit` / `betaKcomm` 未实现 → 传非 0 值 `unimplemented`）。
+    #[wasm_bindgen(js_name = rayleigh)]
+    pub fn rayleigh(&self, opts: JsValue) -> Result<(), JsValue> {
+        if opts.is_undefined() || opts.is_null() {
+            return Err(to_js_err(FeaError::bad_args(
+                "rayleigh: options object required (e.g. { alphaM: 0.1, betaK: 0.01 })",
+            )));
+        }
+        let obj: &js_sys::Object = opts.unchecked_ref();
+        for k in js_sys::Object::keys(obj).iter() {
+            if let Some(key) = k.as_string() {
+                let known = matches!(key.as_str(), "alphaM" | "betaK" | "betaKinit" | "betaKcomm");
+                if !known {
+                    let v = js_sys::Reflect::get(&opts, &JsValue::from_str(&key))
+                        .unwrap_or(JsValue::UNDEFINED);
+                    if !v.is_undefined() {
+                        return Err(to_js_err(FeaError::bad_args(format!(
+                            "rayleigh: unknown option {key:?} (supported: alphaM, betaK)"
+                        ))));
+                    }
+                }
+            }
+        }
+        let alpha = opt_f64(&opts, "alphaM").map_err(to_js_err)?.unwrap_or(0.0);
+        let beta = opt_f64(&opts, "betaK").map_err(to_js_err)?.unwrap_or(0.0);
+        for key in ["betaKinit", "betaKcomm"] {
+            if let Some(v) = opt_f64(&opts, key).map_err(to_js_err)? {
+                if !v.is_finite() {
+                    return Err(to_js_err(FeaError::NonFinite(format!(
+                        "rayleigh: {key} = {v}"
+                    ))));
+                }
+                if v != 0.0 {
+                    return Err(to_js_err(FeaError::Unimplemented(format!(
+                        "rayleigh option {key:?}: not implemented yet (only alphaM + betaK on the current tangent)"
+                    ))));
+                }
+            }
+        }
+        let r = CoreRayleigh::new(alpha, beta).map_err(to_js_err)?;
+        self.inner
+            .borrow_mut()
+            .set_rayleigh(r.alpha_m, r.beta_k)
+            .map_err(to_js_err)
     }
 
     /// `m.reactions() → Float64Array`（节点 tag 升序 × ndf）
@@ -501,6 +605,56 @@ impl Node {
             .node(self.tag)
             .map(|n| n.coords.clone())
             .map_err(to_js_err)
+    }
+
+    /// `n.mass({ ux?, uy?, uz?, rx?, ry?, rz? })` — 对角质量（M3-01；未给的 dof = 0；`< 0` → `badArgs`）。
+    #[wasm_bindgen(js_name = mass)]
+    pub fn mass(&self, opts: JsValue) -> Result<(), JsValue> {
+        if opts.is_undefined() || opts.is_null() {
+            return Err(to_js_err(FeaError::bad_args(
+                "mass: options object required (e.g. { ux: 1, uy: 1 })",
+            )));
+        }
+        let (ndm, ndf) = {
+            let b = self.model.borrow();
+            (b.domain.ndm, b.domain.ndf)
+        };
+        let obj: &js_sys::Object = opts.unchecked_ref();
+        let mut masses = vec![0.0f64; ndf];
+        for k in js_sys::Object::keys(obj).iter() {
+            let key = k
+                .as_string()
+                .ok_or_else(|| to_js_err(FeaError::bad_args("mass: bad option key")))?;
+            let dof_val: JsValue = match key.parse::<f64>() {
+                Ok(n) => JsValue::from_f64(n),
+                Err(_) => JsValue::from_str(&key),
+            };
+            let dof = single_dof(&dof_val, ndm, ndf).map_err(to_js_err)?;
+            let v = js_sys::Reflect::get(&opts, &JsValue::from_str(&key))
+                .map_err(|_| to_js_err(FeaError::bad_args("mass: bad option")))?;
+            let m = v.as_f64().ok_or_else(|| {
+                to_js_err(FeaError::bad_args(format!(
+                    "mass: {key} must be a finite number"
+                )))
+            })?;
+            masses[dof] = m;
+        }
+        self.model
+            .borrow_mut()
+            .set_node_mass(self.tag, &masses)
+            .map_err(to_js_err)
+    }
+
+    /// `n.vel() → Float64Array`（速度，最近一次提交；长度 ndf）
+    #[wasm_bindgen(js_name = vel)]
+    pub fn vel(&self) -> Result<Vec<f64>, JsValue> {
+        self.model.borrow().node_vel(self.tag).map_err(to_js_err)
+    }
+
+    /// `n.accel() → Float64Array`（加速度，最近一次提交；长度 ndf）
+    #[wasm_bindgen(js_name = accel)]
+    pub fn accel(&self) -> Result<Vec<f64>, JsValue> {
+        self.model.borrow().node_accel(self.tag).map_err(to_js_err)
     }
 }
 
@@ -1288,12 +1442,58 @@ impl PlainPattern {
 // Analysis
 // ---------------------------------------------------------------------------
 
-/// `m.analysis("static", {...})` 的返回值。
+/// `new Newmark({ gamma?, beta? })` — Newmark 时程积分参数（M3-01；默认 `gamma=0.5, beta=0.25` 平均加速度法）。
+#[wasm_bindgen]
+pub struct Newmark {
+    gamma: f64,
+    beta: f64,
+}
+
+#[wasm_bindgen]
+impl Newmark {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<Newmark, JsValue> {
+        let (gamma, beta) = if opts.is_undefined() || opts.is_null() {
+            (0.5, 0.25)
+        } else {
+            let g = opt_f64(&opts, "gamma").map_err(to_js_err)?.unwrap_or(0.5);
+            let b = opt_f64(&opts, "beta").map_err(to_js_err)?.unwrap_or(0.25);
+            (g, b)
+        };
+        let nm = CoreNewmark::new(gamma, beta).map_err(to_js_err)?;
+        Ok(Newmark {
+            gamma: nm.gamma,
+            beta: nm.beta,
+        })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn gamma(&self) -> f64 {
+        self.gamma
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn beta(&self) -> f64 {
+        self.beta
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "Newmark".to_string()
+    }
+}
+
+enum AnalysisKind {
+    Static { integrator: Integrator },
+    Transient { dt: f64, newmark: CoreNewmark },
+}
+
+/// `m.analysis("static" | "transient", {...})` 的返回值。
 #[wasm_bindgen]
 pub struct Analysis {
     model: Rc<RefCell<Session>>,
     solver: SolverKind,
-    integrator: Integrator,
+    flow: AnalysisKind,
     algorithm: Algorithm,
 }
 
@@ -1312,11 +1512,18 @@ impl Analysis {
                 "run: steps must be a non-negative integer, got {steps}"
             ))));
         }
-        let stats = self
-            .model
-            .borrow_mut()
-            .run_with(self.solver, steps as usize, self.integrator, self.algorithm)
-            .map_err(to_js_err)?;
+        let stats = {
+            let mut m = self.model.borrow_mut();
+            match self.flow {
+                AnalysisKind::Static { integrator } => {
+                    m.run_with(self.solver, steps as usize, integrator, self.algorithm)
+                }
+                AnalysisKind::Transient { dt, newmark } => {
+                    m.run_transient(self.solver, steps as usize, dt, newmark, self.algorithm)
+                }
+            }
+            .map_err(to_js_err)?
+        };
 
         let obj = js_sys::Object::new();
         let set = |k: &str, v: JsValue| {

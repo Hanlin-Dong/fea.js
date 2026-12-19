@@ -123,7 +123,9 @@ describe("L1 · Example 1.1 (2D truss, ndm=2 ndf=2)", () => {
       "badArgs",
     );
     expectFeaError(() => n1.fix("bogus"), "badArgs");
-    expectFeaError(() => m.analysis("transient"), "unimplemented");
+    // M3-01：transient 已是合法分析类型（缺 dt → badArgs）；unimplemented 用仍未实现的选项演示
+    expectFeaError(() => m.analysis("transient"), "badArgs");
+    expectFeaError(() => m.analysis("static", { numberer: "rcm" } as any), "unimplemented");
     expectFeaError(() => m.analysis("static", { solver: "nope" }), "badArgs");
     expectFeaError(
       () => (m.analysis("static") as any).run(NaN),

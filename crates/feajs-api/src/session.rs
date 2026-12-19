@@ -5,8 +5,8 @@
 //! `nodal_load` · `run_static` · 结果读取（位移 / 反力 / 轴力）。
 
 use feajs_analysis::{
-    assemble_tangent, run_disp_ctrl_step, run_newton_step, run_static_step, Algorithm, Integrator,
-    RunStats,
+    assemble_tangent, run_disp_ctrl_step, run_newton_step, run_static_step, run_transient_step,
+    Algorithm, Integrator, Newmark, Rayleigh, RunStats,
 };
 use feajs_core::{
     Domain, ElemCtx, FeaError, Linear, Section2D, Tag, TimeSeries, UniaxialMaterial, Vector,
@@ -40,8 +40,10 @@ pub struct PlainPattern {
 pub struct Session {
     pub domain: Domain,
     pub patterns: Vec<PlainPattern>,
-    /// 伪时间 t（LoadControl 每步 +stepSize；v0.1 固定 +1）。
+    /// 伪时间 t（LoadControl 每步 +stepSize；时程为物理时间）。
     pub time: f64,
+    /// Rayleigh 阻尼 `C = alphaM·M + betaK·K`（M3-01；默认 0）。
+    pub rayleigh: Rayleigh,
     next_elem_tag: Tag,
 }
 
@@ -52,6 +54,7 @@ impl Session {
             domain: Domain::new(ndm, ndf)?,
             patterns: Vec::new(),
             time: 0.0,
+            rayleigh: Rayleigh::default(),
             next_elem_tag: 1,
         })
     }
@@ -418,6 +421,89 @@ impl Session {
             }
         }
         Ok((p, dp))
+    }
+
+    /// 节点对角质量 `masses`（长度 = ndf；每项有限且 `≥ 0`）。
+    pub fn set_node_mass(&mut self, tag: Tag, masses: &[f64]) -> Result<(), FeaError> {
+        let ndf = self.domain.ndf;
+        if masses.len() != ndf {
+            return Err(FeaError::bad_args(format!(
+                "node {tag}: mass expects {ndf} values, got {}",
+                masses.len()
+            )));
+        }
+        for (d, &m) in masses.iter().enumerate() {
+            if !m.is_finite() {
+                return Err(FeaError::NonFinite(format!("node {tag}: mass[{d}] = {m}")));
+            }
+            if m < 0.0 {
+                return Err(FeaError::bad_args(format!(
+                    "node {tag}: mass[{d}] must be >= 0, got {m}"
+                )));
+            }
+        }
+        let n = self.domain.node_mut(tag)?;
+        n.mass.copy_from_slice(masses);
+        Ok(())
+    }
+
+    /// 节点速度（最近一次提交，长度 ndf）。
+    pub fn node_vel(&self, tag: Tag) -> Result<Vec<f64>, FeaError> {
+        Ok(self.domain.node(tag)?.vel.clone())
+    }
+
+    /// 节点加速度（最近一次提交，长度 ndf）。
+    pub fn node_accel(&self, tag: Tag) -> Result<Vec<f64>, FeaError> {
+        Ok(self.domain.node(tag)?.accel.clone())
+    }
+
+    /// 设置 Rayleigh 阻尼 `C = alphaM·M + betaK·K`（`K` = 当前切线刚度）。
+    pub fn set_rayleigh(&mut self, alpha_m: f64, beta_k: f64) -> Result<(), FeaError> {
+        let r = Rayleigh::new(alpha_m, beta_k)?;
+        self.rayleigh = r;
+        Ok(())
+    }
+
+    /// 动力时程：连续 `steps` 步 Newmark（每步 `dt`），算法 `algorithm`。
+    ///
+    /// 每步：`t_new = time + dt` → `P(t_new)` → 求解（`Linear` 一次 / Newton 迭代到 `‖Δu‖₂ < tol`）→ 提交。
+    /// 求解失败（奇异 / 不收敛 / 状态确定错误）→ domain 回滚 + `time` 不变 + 返回错误。
+    pub fn run_transient(
+        &mut self,
+        solver: SolverKind,
+        steps: usize,
+        dt: f64,
+        newmark: Newmark,
+        algorithm: Algorithm,
+    ) -> Result<RunStats, FeaError> {
+        if !dt.is_finite() {
+            return Err(FeaError::NonFinite(format!("transient: dt = {dt}")));
+        }
+        if dt <= 0.0 {
+            return Err(FeaError::bad_args(format!(
+                "transient: dt must be > 0, got {dt}"
+            )));
+        }
+        let _ = Newmark::new(newmark.gamma, newmark.beta)?;
+        let mut total = RunStats::default();
+        for _ in 0..steps {
+            let t_new = self.time + dt;
+            let p = self.load_and_rate(t_new)?.0;
+            let s = run_transient_step(
+                &mut self.domain,
+                &p,
+                solver,
+                dt,
+                newmark,
+                self.rayleigh,
+                algorithm,
+            )?;
+            total.steps += 1;
+            total.iterations.extend(s.iterations);
+            self.time = t_new;
+        }
+        total.time = self.time;
+        Ok(total)
     }
 
     /// 连续 `steps` 步（`a.run(n)`）：`integrator`（LoadControl / DisplacementControl）× `algorithm`。

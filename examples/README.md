@@ -16,6 +16,7 @@
 | [`pdelta_column.js`](pdelta_column.js) | **M2-05b** · `PDelta2D` 几何变换：`Linear2D` vs `PDelta2D` 竖柱侧移对照（放大比 `9/8.2 = 1.097561`） | `tests/js/l2_pdelta.test.ts` | `tests/golden/L2_pdelta.json` |
 | [`beam3d_frame.js`](beam3d_frame.js) | **M2-06** · `ElasticBeamColumn3D` + `Linear3D`（vecxz）：3 杆 3D 刚架（柱 + 两梁），节点位移 / 反力 / 杆端力 | `tests/js/l2_beam3d.test.ts` | `tests/golden/L2_beam3d.json` |
 | [`concrete02_cycle.js`](concrete02_cycle.js) | **M2-05c** · `Concrete02`：单杆桁架位移控制循环（受拉软化 → 受压 → 卸载过零 → 拉死 → 再加载），76 步 | `tests/js/l2_concrete02.test.ts` | `tests/golden/L2_concrete02.json` |
+| [`sdof_newmark.js`](sdof_newmark.js) | **M3-01** · SDOF 时程：`Newmark(0.5,0.25)` + `Node.mass` + `Model.rayleigh({ alphaM })`（恒载 F=1，dt=0.05，200 步） | `tests/js/l3_newmark.test.ts` | `tests/golden/L3_newmark.json` |
 
 ## 运行
 

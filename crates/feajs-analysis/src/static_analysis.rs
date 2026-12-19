@@ -76,7 +76,7 @@ pub enum Algorithm {
 }
 
 /// 装配全局内力向量 `f_int = Σ_e f_e(u)`（会按当前 trial 位移调用 `el.update()`）。
-fn assemble_internal_force(
+pub(crate) fn assemble_internal_force(
     domain: &mut Domain,
     pos: &BTreeMap<Tag, usize>,
 ) -> Result<Vec<f64>, FeaError> {
@@ -121,7 +121,10 @@ fn write_reactions(
 }
 
 /// 自由 dof 表：`None` = 固定；`Some(k)` = 缩减后的第 k 个自由 dof。
-fn free_dof_map(domain: &Domain, order: &[Tag]) -> Result<(Vec<Option<usize>>, usize), FeaError> {
+pub(crate) fn free_dof_map(
+    domain: &Domain,
+    order: &[Tag],
+) -> Result<(Vec<Option<usize>>, usize), FeaError> {
     let ndf = domain.ndf;
     let ndof = order.len() * ndf;
     let mut free_of: Vec<Option<usize>> = vec![None; ndof];

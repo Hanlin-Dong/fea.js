@@ -20,7 +20,8 @@ const m = new Model({ ndm: 2, ndf: 2 });
 | `addNode(tag, ...coords)` | `Node` | `coords` 个数必须 = `ndm`。重复 tag → `badArgs`；坐标 `NaN`/`Inf` → `nonFinite` |
 | `addElement(spec)` | `ElementRef` | `spec` 可为 `new Truss({...})` 或 `new ElasticBeamColumn2D({...})`（按 `spec.kind` 分派；未知 kind → `badArgs`）；单元 tag 自动分配（1,2,3…）；引用的节点必须已存在（`notFound`） |
 | `plainPattern(series?)` | `PlainPattern` | 新建一个 Plain 荷载模式；`series` 可选 `new LinearSeries({factor?})`（默认）/ `new ConstantSeries({factor?})` |
-| `analysis(kind, opts?)` | `Analysis` | 目前 `kind` 只能是 `"static"`；`opts = { solver?, integrator?: LoadControl, algorithm?: Linear }` 见 [api-analysis](api-analysis.md) |
+| `analysis(kind, opts?)` | `Analysis` | `kind`：`"static"`（`opts = { solver?, integrator?, algorithm? }`）或 `"transient"`（`opts = { dt, solver?, integrator?: Newmark, algorithm? }`，M3-01）；见 [api-analysis](api-analysis.md) |
+| `rayleigh(opts?)` | `void` | Rayleigh 阻尼 `C = alphaM·M + betaK·K`（`K` = 当前切线；M3-01）。`{ alphaM?, betaK? }` 均 `≥ 0`；`betaKinit`/`betaKcomm` 非 0 → `unimplemented`；未知键 → `badArgs` |
 | `reactions()` | `Float64Array` | 长度 `n_nodes · ndf`，按节点 tag 升序 × dof 顺序；自由 dof 上 ≈ 0，固定 dof 上是支座反力 |
 | `systemMatrix()` | `{ n, values, rowIndices, colIndices }` | 全局切线刚度（**完整 dof**，不消去约束；dof 编号 = 节点 tag 升序 × ndf）。坐标格式稀疏：`values/rowIndices/colIndices` 为 `Float64Array` / `Uint32Array`（同位多条相加） |
 
@@ -46,6 +47,9 @@ const n4 = m.addNode(4, 72, 96);   // tag 不必连续
 | `node.isFixed(dof)` | `boolean` | 该 dof 是否固定（`dof`：dof 名或 1-based 数字；未知/越界 → `badArgs`） |
 | `node.disp()` | `Float64Array` | 当前位移（长度 `ndf`） |
 | `node.coords()` | `Float64Array` | 节点坐标（长度 `ndm`） |
+| `node.mass({ ux?, uy?, uz?, rx?, ry?, rz? })` | `void` | 对角质量（M3-01；未给的 dof = 0；`< 0` → `badArgs`，NaN → `nonFinite`，未知键 → `badArgs`） |
+| `node.vel()` | `Float64Array` | 速度（最近提交，长度 `ndf`；M3-01） |
+| `node.accel()` | `Float64Array` | 加速度（最近提交，长度 `ndf`；M3-01） |
 
 ```js
 n1.fix("ux", "uy");   // 固定两个平动

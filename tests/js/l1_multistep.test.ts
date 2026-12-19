@@ -112,7 +112,9 @@ describe("L1 · multi-step LoadControl + TimeSeries", () => {
 
   it("bad options → badArgs / unimplemented / nonFinite", () => {
     const { m } = build(undefined);
-    expectFeaError(() => m.analysis("static", { integrator: { kind: "Newmark" } } as any), "unimplemented");
+    // M3-01：Newmark 已是合法积分器（静力 + Newmark → badArgs）；unimplemented 用 HHT 演示
+    expectFeaError(() => m.analysis("static", { integrator: { kind: "Newmark" } } as any), "badArgs");
+    expectFeaError(() => m.analysis("static", { integrator: { kind: "HHT", alpha: 0.6 } } as any), "unimplemented");
     // M2-02 起 NewtonRaphson/ModifiedNewton 已支持（见 l2_steel01.test.ts）；这里用仍未实现的算法
     expectFeaError(
       () => m.analysis("static", { algorithm: { kind: "KrylovNewton" } } as any),

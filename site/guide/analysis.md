@@ -97,6 +97,32 @@ const res = a.run(1);   // 跑 1 步
 2. 抛出 `FeaError`；
 3. 模型停留在「最后一个收敛步」，可以继续调 `a.run(...)`（换小步长 / 更多迭代）接着算。
 
+## 动力时程（`"transient"`）
+
+```js
+const a = m.analysis("transient", {
+  dt: 0.05,                                              // 必填：时间步（> 0）
+  integrator: new Newmark({ gamma: 0.5, beta: 0.25 }),   // 可省略（默认平均加速度法）
+  algorithm: new NewtonRaphson({ tol: 1e-9, maxIter: 30 }),  // 可省略（默认 Linear）
+});
+const r = a.run(1);      // 1 步：t += dt
+```
+
+| 入口 | 说明 |
+|---|---|
+| `new Newmark({ gamma?, beta? })` | 默认 `gamma = 0.5, beta = 0.25`（平均加速度法）；`beta > 0`、`gamma ≥ 0` |
+| `n.mass({ ux?, uy?, … })` | 节点**对角质量**（未给的 dof = 0） |
+| `m.rayleigh({ alphaM?, betaK? })` | `C = alphaM·M + betaK·K`（`K` = 当前切线刚度） |
+| `n.vel()` / `n.accel()` | 速度 / 加速度（最近一次提交的值） |
+| `a.run(steps)` 的 `res.time` | 结束时刻（每步 `+ dt`） |
+
+- 运动方程：`M·a + C·v + f_int(u) = P(t)`，每步 `t_new = time + dt`，荷载按 `P(t_new)` 取
+  （`ConstantSeries` 恒定；`LinearSeries` → 第 k 步荷载 ∝ k·dt）。
+- 每步：Newmark 递推 → 解 `K_eff = K_t + a0·M + a1·C`（`a0 = 1/(β·dt²)`，`a1 = γ/(β·dt)`）→ 收敛后写回 `vel` / `accel` 并提交。
+  `Linear` 算法一步求解（线性问题精确）；`NewtonRaphson` / `ModifiedNewton` 迭代到 `‖Δu‖₂ < tol`。
+- 任何失败（不收敛 / 奇异 / 状态错误）→ 抛 `FeaError` 并回滚：节点位移/速度/加速度、材料与截面状态、单元查询结果、时间全部回到上一收敛步。
+- 未实现：`HHT` / `TRBDF2`、`betaKinit` / `betaKcomm` 阻尼、单元自身质量（`ElasticBeamColumn2D` 的 `mass` 等后续支持）。
+
 ## 结果读取
 
 | 调用 | 说明 |

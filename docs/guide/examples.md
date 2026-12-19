@@ -32,6 +32,7 @@ node examples/concrete02_cycle.js
 | [`pdelta_column.js`](../../examples/pdelta_column.js) | **M2-05b** · `PDelta2D`：`Linear2D` vs `PDelta2D` 竖柱侧移（放大比 9/8.2） | `tests/js/l2_pdelta.test.ts` | `tests/golden/L2_pdelta.json` |
 | [`beam3d_frame.js`](../../examples/beam3d_frame.js) | **M2-06** · `ElasticBeamColumn3D` + `Linear3D`（vecxz）：3 杆 3D 刚架 | `tests/js/l2_beam3d.test.ts` | `tests/golden/L2_beam3d.json` |
 | [`concrete02_cycle.js`](../../examples/concrete02_cycle.js) | **M2-05c** · `Concrete02` 单杆桁架位移控制循环 76 步（受拉软化 / 压缩包络 / 卸载退化 / 拉死） | `tests/js/l2_concrete02.test.ts` | `tests/golden/L2_concrete02.json` |
+| [`sdof_newmark.js`](../../examples/sdof_newmark.js) | **M3-01** · SDOF 时程：Newmark + 节点质量 + Rayleigh（αM） | `tests/js/l3_newmark.test.ts` | `tests/golden/L3_newmark.json` |
 
 ## 1. `example1_1.js` · 2D 三杆桁架
 

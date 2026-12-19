@@ -17,6 +17,7 @@
 | `pdelta_column.js` | `Linear2D` vs `PDelta2D` 几何变换对柱侧移的放大 |
 | `beam3d_frame.js` | `ElasticBeamColumn3D` + `Linear3D`（3 杆 3D 刚架） |
 | `concrete02_cycle.js` | `Concrete02` 单杆桁架位移控制循环（受拉软化 / 卸载 / 再加载） |
+| `sdof_newmark.js` | 单自由度时程：`Newmark` + `n.mass` + `rayleigh({ alphaM })`，恒载 F=1、dt=0.05、200 步 |
 
 ## 示例 A：`Steel01` 单杆拉伸 + Newton 迭代
 

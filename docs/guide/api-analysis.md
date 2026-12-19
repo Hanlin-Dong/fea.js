@@ -124,6 +124,42 @@ m.systemMatrix();       // { n, values, rowIndices, colIndices } 全局切线刚
   固定 dof 上 = 支座反力；自由 dof 上 ≈ 0（数值误差 ~1e-14）。
 - 平衡检查：`Σ reactions + Σ applied loads = 0`。
 
+## 动力时程（`transient`，M3-01）
+
+```js
+const a = m.analysis("transient", {
+  dt: 0.05,                                       // 必填：时间步（> 0）
+  integrator: new Newmark({ gamma: 0.5, beta: 0.25 }),   // 可省略（默认 0.5 / 0.25 平均加速度法）
+  algorithm: new NewtonRaphson({ tol: 1e-9, maxIter: 30 }),  // 可省略（默认 Linear）
+});
+const res = a.run(1);   // 1 步：t += dt；res = { ok, steps, iterations, time }
+```
+
+| 入口 | 说明 |
+|---|---|
+| `new Newmark({ gamma?, beta? })` | 默认 `0.5, 0.25`；getters `gamma beta kind="Newmark"`。校验：有限 → 否则 `nonFinite`；`beta > 0`、`gamma ≥ 0` → 否则 `badArgs` |
+| `n.mass({ ux?, uy?, … })` | 节点**对角质量**（未给 dof = 0；`< 0` → `badArgs`；NaN → `nonFinite`） |
+| `m.rayleigh({ alphaM?, betaK? })` | `C = alphaM·M + betaK·K`（`K` = 当前切线）；`betaKinit`/`betaKcomm` 非 0 → `unimplemented` |
+| `n.vel()`, `n.accel()` | 速度、加速度（`Float64Array(ndf)`；最近一次提交的值） |
+| `m.analysis("transient", opts)` | `dt` 缺失或 `≤ 0` → `badArgs`；`integrator` 为 `LoadControl`/`DisplacementControl` → `badArgs`；`HHT`/`TRBDF2` → `unimplemented`；其他未知键 → `badArgs` |
+| `m.analysis("static", { integrator: new Newmark() })` | `badArgs` |
+
+**Newmark 公式**（`M a_{n+1} + C v_{n+1} + f_int(u_{n+1}) = P(t_{n+1})`）：
+
+```
+a_{n+1} = a0 (u_{n+1} − u_n) − a2 v_n − a3 a_n
+v_{n+1} = a1 (u_{n+1} − u_n) + (1 − γ/β) v_n + dt (1 − γ/(2β)) a_n
+a0 = 1/(β dt²), a1 = γ/(β dt), a2 = 1/(β dt), a3 = 1/(2β) − 1
+K_eff = K_t + a0 M + a1 C ，  R = P − (M a + C v + f_int(u))
+```
+
+- 每步 `t_new = time + dt`，荷载按 `P(t_new)` 取（`LinearSeries`：`factor = t` → 第 k 步荷载 ∝ k·dt）。
+- 迭代初值 `u⁰ = u_n`；`Linear` 只做一次 Newton 步（线性精确）；Newton 迭代到 `‖Δu‖₂ < tol`；`ModifiedNewton` 整步复用第一次迭代的切线。
+- 收敛后写回 `vel`/`accel`；`reaction = f_int + M a + C v − P`（固定 dof 上是支座反力）。
+- 任何失败 → `FeaError`（`convergence` / `singular` / `nonFinite` …），节点 disp/vel/accel、材料/截面状态、单元查询缓存、`time` 全部回滚到上一收敛步；可继续 `run`。
+- `ConstantSeries`：荷载恒定；`LinearSeries`：按 `t_new` 线性增长。
+- 未实现：`HHT`/`TRBDF2`、`betaKinit`/`betaKcomm`、单元质量（M3-02）。
+
 ## 错误速查
 
 | 调用 | 典型错误 |
