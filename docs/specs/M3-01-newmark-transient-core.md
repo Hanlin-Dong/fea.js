@@ -14,8 +14,8 @@
 | `n.mass({ ux?, uy?, uz?, rx?, ry?, rz? })` | 节点**对角质量**（每 dof 一项；未给的 dof = 0；`< 0` → `badArgs`，NaN/Inf → `nonFinite`，未知键 → `badArgs`）。Rust：`Session::set_node_mass(tag, &[f64; ndf])` |
 | `n.vel()` · `n.accel()` | 节点速度 / 加速度（`Float64Array(ndf)`，最近一次提交的值）。Rust：`Session::node_vel/ node_accel` |
 | `m.rayleigh({ alphaM?, betaK?, betaKinit?, betaKcomm? })` | Rayleigh 阻尼 `C = alphaM·M + betaK·K`（`K` = 当前切线）。`alphaM, betaK ≥ 0` 有限（否则 `badArgs`/`nonFinite`）；未知键 → `badArgs`；`betaKinit`/`betaKcomm` 传非 0 → `unimplemented`。Rust：`Session::set_rayleigh(alpha_m, beta_k)` |
-| `new Newmark({ gamma?, beta? })` | Newmark 参数对象（默认 `0.5, 0.25` 平均加速度法）；getters `gamma beta kind="Newmark"`。校验：有限（`nonFinite`）、`beta > 0`、`gamma ≥ 0`（`badArgs`） |
-| `m.analysis("transient", { dt, integrator?, algorithm?, solver? })` | 时程分析；`dt` 必填、有限、`> 0`（缺失/≤0 → `badArgs`，NaN → `nonFinite`）；`integrator` 默认 `new Newmark()`（传 `LoadControl`/`DisplacementControl` → `badArgs`，`HHT`/`TRBDF2` → `unimplemented`）；`algorithm`：`Linear`（默认）/`NewtonRaphson`/`ModifiedNewton`；选项键白名单含 `dt`（其余未知 → `badArgs`），`numberer`/`constraints` 仍 `unimplemented` |
+| `new Newmark({ gamma?, beta? })` | Newmark 参数对象（默认 `0.5, 0.25` 平均加速度法）；getters `gamma beta kind="Newmark"`。校验：有限（`nonFinite`）、`beta > 0`、`gamma ≥ 0`（`badArgs`）；`opts` 非对象（`undefined` 以外，含 `null`）或含未知键 → `badArgs` |
+| `m.analysis("transient", { dt, integrator?, algorithm?, solver? })` | 时程分析；`dt` 必填、有限、`> 0`（缺失/≤0 → `badArgs`，NaN → `nonFinite`）；`integrator` 默认 `new Newmark()`（传 `LoadControl`/`DisplacementControl` → `badArgs`，`HHT`/`TRBDF2` → `unimplemented`）；`algorithm`：`Linear`（默认）/`NewtonRaphson`/`ModifiedNewton`；选项键白名单含 `dt`（仅 transient；static 传 `dt` → `badArgs`；其余未知键 → `badArgs`，不看值是否为 `undefined`），`numberer`/`constraints` 仍 `unimplemented` |
 | `a.run(steps)` | 连续跑 `steps` 步 Newmark；返回 `{ ok: true, steps, iterations, time }`，`time` = 结束时刻 `t`。失败 → `FeaError`（`convergence`/`singular`/`nonFinite`…）且**回滚**（节点 disp/vel/accel + 材料/截面 + 单元查询缓存 + `time` 不变） |
 | `m.analysis("static", { integrator: new Newmark() })` | `badArgs`（静力不接受 Newmark）|
 

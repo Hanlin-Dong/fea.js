@@ -168,9 +168,9 @@ export declare class Model {
   addNode(tag: number, ...coords: number[]): Node;
   addElement(el: Truss | ElasticBeamColumn2D | ElasticBeamColumn3D | ZeroLengthSection | DispBeamColumn2D | ForceBeamColumn2D): ElementRef;
   plainPattern(series?: LinearSeries | ConstantSeries): PlainPattern;
-  analysis(kind: "static", opts?: { solver?: SolverName; integrator?: LoadControl | DisplacementControl; algorithm?: Linear | NewtonRaphson | ModifiedNewton; dt?: number }): Analysis;
+  analysis(kind: "static", opts?: { solver?: SolverName; integrator?: LoadControl | DisplacementControl; algorithm?: Linear | NewtonRaphson | ModifiedNewton }): Analysis;
   analysis(kind: "transient", opts: { dt: number; solver?: SolverName; integrator?: Newmark; algorithm?: Linear | NewtonRaphson | ModifiedNewton }): Analysis;
-  rayleigh(opts?: { alphaM?: number; betaK?: number; betaKinit?: number; betaKcomm?: number }): void;
+  rayleigh(opts: { alphaM?: number; betaK?: number; betaKinit?: number; betaKcomm?: number }): void;
   reactions(): Float64Array;
   systemMatrix(): { n: number; values: Float64Array; rowIndices: Uint32Array; colIndices: Uint32Array };
 }

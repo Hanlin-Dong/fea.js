@@ -21,11 +21,11 @@ const m = new Model({ ndm: 2, ndf: 2 });
 | `addElement(spec)` | `ElementRef` | `spec` 可为 `new Truss({...})` 或 `new ElasticBeamColumn2D({...})`（按 `spec.kind` 分派；未知 kind → `badArgs`）；单元 tag 自动分配（1,2,3…）；引用的节点必须已存在（`notFound`） |
 | `plainPattern(series?)` | `PlainPattern` | 新建一个 Plain 荷载模式；`series` 可选 `new LinearSeries({factor?})`（默认）/ `new ConstantSeries({factor?})` |
 | `analysis(kind, opts?)` | `Analysis` | `kind`：`"static"`（`opts = { solver?, integrator?, algorithm? }`）或 `"transient"`（`opts = { dt, solver?, integrator?: Newmark, algorithm? }`，M3-01）；见 [api-analysis](api-analysis.md) |
-| `rayleigh(opts?)` | `void` | Rayleigh 阻尼 `C = alphaM·M + betaK·K`（`K` = 当前切线；M3-01）。`{ alphaM?, betaK? }` 均 `≥ 0`；`betaKinit`/`betaKcomm` 非 0 → `unimplemented`；未知键 → `badArgs` |
+| `rayleigh(opts)` | `void` | Rayleigh 阻尼 `C = alphaM·M + betaK·K`（`K` = 当前切线；M3-01）。`{ alphaM?, betaK? }` 均 `≥ 0`；`betaKinit`/`betaKcomm` 非 0 → `unimplemented`；未知键 → `badArgs` |
 | `reactions()` | `Float64Array` | 长度 `n_nodes · ndf`，按节点 tag 升序 × dof 顺序；自由 dof 上 ≈ 0，固定 dof 上是支座反力 |
 | `systemMatrix()` | `{ n, values, rowIndices, colIndices }` | 全局切线刚度（**完整 dof**，不消去约束；dof 编号 = 节点 tag 升序 × ndf）。坐标格式稀疏：`values/rowIndices/colIndices` 为 `Float64Array` / `Uint32Array`（同位多条相加） |
 
-> **还没做的（M2+）**：`numberer` / `constraints` 选项（传了 → `unimplemented`）；`rayleigh` / `loadConst` / `setTime` / `recorder` / `toJSON` / `dispose` 等 —— 见 [02 开发计划](../../02-feajs-开发计划.md) 里程碑。
+> **还没做的**：`numberer` / `constraints` 选项（传了 → `unimplemented`）；`loadConst` / `setTime` / `recorder` / `toJSON` / `dispose` 等 —— 见 [02 开发计划](../../02-feajs-开发计划.md) 里程碑。
 
 ### 示例
 

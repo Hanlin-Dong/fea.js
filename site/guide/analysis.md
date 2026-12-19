@@ -13,14 +13,15 @@ const res = a.run(1);   // { ok: true, steps: 1, iterations: [...], time }
 
 | 选项 | 类型 | 默认 | 说明 |
 |---|---|---|---|
-| `kind` | `"static"` | — | 目前只有静力；其他值 → `unimplemented` |
+| `kind` | `"static"` \| `"transient"` | — | 静力 / 动力时程（`"transient"` 需 `dt`）；其他值 → `unimplemented` |
+| `opts.dt` | `number` | — | 动力时程必填：时间步（`> 0`）；静力不接受（→ `badArgs`） |
 | `opts.solver` | `SolverName` | `"bandGeneral"` | 线性解法器（见下表） |
-| `opts.integrator` | `LoadControl` \| `DisplacementControl` | `new LoadControl({ stepSize: 1 })` | 荷载控制 / 位移控制 |
+| `opts.integrator` | `LoadControl` \| `DisplacementControl` \| `Newmark` | static：`new LoadControl({ stepSize: 1 })`；transient：`new Newmark()` | 荷载控制 / 位移控制 / Newmark 时程积分 |
 | `opts.algorithm` | `Linear` \| `NewtonRaphson` \| `ModifiedNewton` | `new Linear()` | 一次线性求解或 Newton 迭代 |
 
-- **未知选项键**（不在 `solver` / `integrator` / `algorithm` / `numberer` / `constraints` 内）→ `FeaError("badArgs")`。
+- **未知选项键**（不在 `solver` / `integrator` / `algorithm` / `numberer` / `constraints`，以及仅 transient 的 `dt` 之内）→ `FeaError("badArgs")`。
 - `numberer` / `constraints` 是已识别但尚未实现的选项 → `FeaError("unimplemented")`。
-- 未知 `solver` 字符串 / 未知的 `integrator` / `algorithm` 类型 → `badArgs`；已知但未实现的名字（如 `Newmark` / `HHT`）→ `unimplemented`。
+- 未知 `solver` 字符串 / 未知的 `integrator` / `algorithm` 类型 → `badArgs`；已知但未实现的名字（如 `HHT` / `TRBDF2`）→ `unimplemented`。
 
 ### 解法器 `solver`
 
@@ -137,7 +138,9 @@ const r = a.run(1);      // 1 步：t += dt
 
 | 调用 | 错误码 |
 |---|---|
-| `m.analysis("transient")` | `unimplemented` |
+| `m.analysis("transient")`（缺 `dt`） | `badArgs` |
+| `m.analysis("static", { dt: 0.1 })` | `badArgs`（`dt` 只用于 transient） |
+| `new Newmark({ beta: 0 })` | `badArgs` |
 | `m.analysis("static", { solver: "nope" })` | `badArgs` |
 | `m.analysis("static", { bogus: 1 })` | `badArgs`（未知选项） |
 | `m.analysis("static", { numberer: "rcm" })` / `{ constraints: "plain" }` | `unimplemented` |

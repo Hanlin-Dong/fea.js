@@ -177,6 +177,10 @@ describe("L3 · Newmark transient core (mass + Rayleigh αM + Newmark)", () => {
     expectFeaError(() => new Newmark({ gamma: -0.1 }), "badArgs");
     expectFeaError(() => new Newmark({ gamma: Number.NaN }), "nonFinite");
     expectFeaError(() => new Newmark({ beta: Number.POSITIVE_INFINITY }), "nonFinite");
+    expectFeaError(() => new Newmark({ bogus: 1 } as any), "badArgs");
+    expectFeaError(() => new Newmark({ bogus: undefined } as any), "badArgs");
+    expectFeaError(() => new Newmark(3 as any), "badArgs");
+    expectFeaError(() => new Newmark(null as any), "badArgs");
     // analysis("transient") 校验
     expectFeaError(() => m.analysis("transient", { dt: 0 } as any), "badArgs");
     expectFeaError(() => m.analysis("transient", { dt: -0.1 } as any), "badArgs");
@@ -186,7 +190,9 @@ describe("L3 · Newmark transient core (mass + Rayleigh αM + Newmark)", () => {
     expectFeaError(() => m.analysis("transient", { dt: 0.1, integrator: new LoadControl() } as any), "badArgs");
     expectFeaError(() => m.analysis("static", { integrator: new Newmark() } as any), "badArgs");
     expectFeaError(() => m.analysis("static", { bogus: 1 } as any), "badArgs");
+    expectFeaError(() => m.analysis("static", { dt: 0.1 } as any), "badArgs");
     expectFeaError(() => m.analysis("transient", { dt: 0.1, bogus: 1 } as any), "badArgs");
+    expectFeaError(() => m.analysis("transient", { dt: 0.1, bogus: undefined } as any), "badArgs");
     expectFeaError(() => m.analysis("model" as any), "unimplemented");
     expectFeaError(() => m.analysis("transient", { dt: 0.1, integrator: { kind: "HHT", alpha: 0.6 } } as any), "unimplemented");
     // 质量 / Rayleigh 校验
@@ -198,6 +204,11 @@ describe("L3 · Newmark transient core (mass + Rayleigh αM + Newmark)", () => {
     expectFeaError(() => m.rayleigh({ betaK: Number.NaN }), "nonFinite");
     expectFeaError(() => m.rayleigh({ betaKinit: 0.01 }), "unimplemented");
     expectFeaError(() => m.rayleigh({ bogus: 1 } as any), "badArgs");
+    expectFeaError(() => m.rayleigh({ bogus: undefined } as any), "badArgs");
+    expectFeaError(() => (m as any).rayleigh(3), "badArgs");
+    expectFeaError(() => (m as any).rayleigh(), "badArgs");
+    expectFeaError(() => (n2 as any).mass(3), "badArgs");
+    expectFeaError(() => (n2 as any).mass(true), "badArgs");
     m.rayleigh({ alphaM: 0.1, betaK: 0.01 });
     // 约束不足 / 无质量无刚度 → singular（新模型：节点 2 自由但无质量）
     const m2 = new Model({ ndm: 1, ndf: 1 });

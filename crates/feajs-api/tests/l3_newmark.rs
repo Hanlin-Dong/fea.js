@@ -3,7 +3,8 @@
 //! 端到端对拍 `tests/golden/L3_newmark.json`（oracle: openseespy 3.8.0）。
 //!
 //! 4 个 golden case：`point_mass`（无单元质点，Constant 荷载）、`point_mass_linear`（Linear 序列）、
-//! `sdof_undamped`（Truss k=100、m=1 单自由度）、`sdof_rayleigh`（同上加 αM=0.2 βK=0.02）。
+//! `sdof_undamped`（Truss k=100、m=1 单自由度）、`sdof_rayleigh`（同上加 αM=0.2 → C = 0.2·M；
+//! βK 项用闭式单步解另测：u₁ = 1/1788，见 `sdof_beta_k_damping_matches_closed_form_first_step`）。
 
 use feajs_api::{Algorithm, Constant, Linear, Newmark, Session};
 use feajs_materials::Elastic;

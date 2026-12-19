@@ -21,7 +21,7 @@ const m = new Model({ ndm: 2, ndf: 2 });
 | `addElement(spec)` | `ElementRef` | `spec` 可为 `new Truss({...})` / `new ElasticBeamColumn2D({...})` / `new ElasticBeamColumn3D({...})` / `new ZeroLengthSection({...})` / `new DispBeamColumn2D({...})` / `new ForceBeamColumn2D({...})`（按 `spec.kind` 分派；未知 kind → `badArgs`）；单元 tag 自动分配（1,2,3…）；引用的节点必须已存在（`notFound`） |
 | `plainPattern(series?)` | `PlainPattern` | 新建一个 Plain 荷载模式；`series` 可选 `new LinearSeries({factor?})`（默认）/ `new ConstantSeries({factor?})` |
 | `analysis(kind, opts?)` | `Analysis` | `"static"`（静力）或 `"transient"`（动力时程，需 `dt`）；`opts = { solver?, integrator?, algorithm?, dt? }`，见 [分析](analysis.md) |
-| `rayleigh(opts?)` | `void` | Rayleigh 阻尼 `C = alphaM·M + betaK·K`（`K` = 当前切线刚度）。`{ alphaM?, betaK? }` 均 `≥ 0`；`betaKinit` / `betaKcomm` 传非 0 值 → `unimplemented` |
+| `rayleigh(opts)` | `void` | Rayleigh 阻尼 `C = alphaM·M + betaK·K`（`K` = 当前切线刚度）。`{ alphaM?, betaK? }` 均 `≥ 0`；`betaKinit` / `betaKcomm` 传非 0 值 → `unimplemented` |
 | `reactions()` | `Float64Array` | 长度 `n_nodes · ndf`，按节点 tag 升序 × dof 顺序；自由 dof 上 ≈ 0，固定 dof 上是支座反力 |
 | `systemMatrix()` | `{ n, values, rowIndices, colIndices }` | 全局切线刚度（**完整 dof**，不消去约束；dof 编号 = 节点 tag 升序 × ndf）。坐标格式稀疏：`values/rowIndices/colIndices` 为 `Float64Array` / `Uint32Array`（同位多条相加） |
 

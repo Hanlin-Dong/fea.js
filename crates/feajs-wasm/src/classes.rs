@@ -285,23 +285,23 @@ impl Model {
                 let obj: &js_sys::Object = o.unchecked_ref();
                 for k in js_sys::Object::keys(obj).iter() {
                     if let Some(key) = k.as_string() {
-                        let known = matches!(
-                            key.as_str(),
-                            "solver"
-                                | "integrator"
-                                | "algorithm"
-                                | "numberer"
-                                | "constraints"
-                                | "dt"
-                        );
-                        if !known {
-                            let v = js_sys::Reflect::get(&o, &JsValue::from_str(&key))
-                                .unwrap_or(JsValue::UNDEFINED);
-                            if !v.is_undefined() {
-                                return Err(to_js_err(FeaError::bad_args(format!(
-                                    "analysis: unknown option {key:?} (supported: solver, integrator, algorithm, dt)"
-                                ))));
+                        let known = match key.as_str() {
+                            "solver" | "integrator" | "algorithm" | "numberer" | "constraints" => {
+                                true
                             }
+                            "dt" => is_transient,
+                            _ => false,
+                        };
+                        if !known {
+                            if key == "dt" {
+                                return Err(to_js_err(FeaError::bad_args(
+                                    "analysis: option \"dt\" is only valid for transient analysis",
+                                )));
+                            }
+                            return Err(to_js_err(FeaError::bad_args(format!(
+                                "analysis: unknown option {key:?} (supported: solver, integrator, algorithm{})",
+                                if is_transient { ", dt" } else { "" }
+                            ))));
                         }
                     }
                 }
@@ -461,18 +461,19 @@ impl Model {
                 "rayleigh: options object required (e.g. { alphaM: 0.1, betaK: 0.01 })",
             )));
         }
+        if !opts.is_object() {
+            return Err(to_js_err(FeaError::bad_args(
+                "rayleigh: options must be an object (e.g. { alphaM: 0.1, betaK: 0.01 })",
+            )));
+        }
         let obj: &js_sys::Object = opts.unchecked_ref();
         for k in js_sys::Object::keys(obj).iter() {
             if let Some(key) = k.as_string() {
                 let known = matches!(key.as_str(), "alphaM" | "betaK" | "betaKinit" | "betaKcomm");
                 if !known {
-                    let v = js_sys::Reflect::get(&opts, &JsValue::from_str(&key))
-                        .unwrap_or(JsValue::UNDEFINED);
-                    if !v.is_undefined() {
-                        return Err(to_js_err(FeaError::bad_args(format!(
-                            "rayleigh: unknown option {key:?} (supported: alphaM, betaK)"
-                        ))));
-                    }
+                    return Err(to_js_err(FeaError::bad_args(format!(
+                        "rayleigh: unknown option {key:?} (supported: alphaM, betaK)"
+                    ))));
                 }
             }
         }
@@ -613,6 +614,11 @@ impl Node {
         if opts.is_undefined() || opts.is_null() {
             return Err(to_js_err(FeaError::bad_args(
                 "mass: options object required (e.g. { ux: 1, uy: 1 })",
+            )));
+        }
+        if !opts.is_object() {
+            return Err(to_js_err(FeaError::bad_args(
+                "mass: options must be an object (e.g. { ux: 1, uy: 1 })",
             )));
         }
         let (ndm, ndf) = {
@@ -1453,9 +1459,24 @@ pub struct Newmark {
 impl Newmark {
     #[wasm_bindgen(constructor)]
     pub fn new(opts: JsValue) -> Result<Newmark, JsValue> {
-        let (gamma, beta) = if opts.is_undefined() || opts.is_null() {
+        let (gamma, beta) = if opts.is_undefined() {
             (0.5, 0.25)
         } else {
+            if opts.is_null() || !opts.is_object() {
+                return Err(to_js_err(FeaError::bad_args(
+                    "Newmark: options must be an object (e.g. { gamma: 0.5, beta: 0.25 })",
+                )));
+            }
+            let obj: &js_sys::Object = opts.unchecked_ref();
+            for k in js_sys::Object::keys(obj).iter() {
+                if let Some(key) = k.as_string() {
+                    if !matches!(key.as_str(), "gamma" | "beta") {
+                        return Err(to_js_err(FeaError::bad_args(format!(
+                            "Newmark: unknown option {key:?} (supported: gamma, beta)"
+                        ))));
+                    }
+                }
+            }
             let g = opt_f64(&opts, "gamma").map_err(to_js_err)?.unwrap_or(0.5);
             let b = opt_f64(&opts, "beta").map_err(to_js_err)?.unwrap_or(0.25);
             (g, b)

@@ -14,9 +14,9 @@ const a = m.analysis("static", { solver: "bandSPD" });
 | `opts.algorithm` | `Linear` \| `NewtonRaphson` \| `ModifiedNewton` | `new Linear()` | 线性一次求解，或 Newton 迭代（见下） |
 
 > `opts.numberer` / `opts.constraints`：未实现 → `unimplemented`（不会静默忽略）。
-> **未知选项键**（不在 `solver` / `integrator` / `algorithm` / `numberer` / `constraints` 内）→ `FeaError("badArgs")`（值为 `undefined` 的键忽略）。
+> **未知选项键**（不在 `solver` / `integrator` / `algorithm` / `numberer` / `constraints`，以及仅 transient 的 `dt` 之内）→ `FeaError("badArgs")`（不看值是否为 `undefined`，一律拒绝）。
 > 未知 solver 字符串 / 未知 `integrator` / `algorithm` 类型 → `FeaError("badArgs")`；
-> 已知但未实现（`Newmark` / `HHT` / `TRBDF2` / `KrylovNewton` …）→ `unimplemented`；`DisplacementControl` 已在 M2-03 支持（见下）。
+> 已知但未实现（`HHT` / `TRBDF2` / `KrylovNewton` …）→ `unimplemented`；`DisplacementControl`（M2-03）与 `Newmark`（M3-01）已支持（见下）。
 
 ```js
 const a = m.analysis("static", {
@@ -164,10 +164,11 @@ K_eff = K_t + a0 M + a1 C ，  R = P − (M a + C v + f_int(u))
 
 | 调用 | 典型错误 |
 |---|---|
-| `m.analysis("transient")` | `unimplemented` |
+| `m.analysis("transient")`（缺 `dt`） | `badArgs` |
 | `m.analysis("static", { solver: "nope" })` | `badArgs` |
-| `m.analysis("static", { algorithm: { kind: "NewtonRaphson" } })` | `unimplemented`（M1 只支持 `new Linear()`） |
-| `m.analysis("static", { integrator: { kind: "Newmark" } })` | `unimplemented` |
+| `m.analysis("static", { algorithm: { kind: "KrylovNewton" } })` | `unimplemented` |
+| `m.analysis("static", { integrator: { kind: "Newmark" } })` | `badArgs`（Newmark 只用于 transient） |
+| `m.analysis("static", { dt: 0.1 })` | `badArgs`（`dt` 只用于 transient） |
 | `m.analysis("static", { bogus: 1 })` | `badArgs`（未知选项，不静默忽略） |
 | `m.analysis("static", { numberer: "rcm" })` / `{ constraints: "plain" }` | `unimplemented`（rcm 暂缓） |
 | `new LoadControl({ stepSize: 0 })` / `{ stepSize: NaN }` | `badArgs` / `nonFinite` |
@@ -205,9 +206,9 @@ res.iterations;   // 本步实际迭代次数（数组，长度 = steps）
 
 > 示例：`newton_steel01`（`examples/steel01_bar.js`）— Steel01 杆 5 步：iterations = [2, 2, 3, 2, 2]（与 OpenSees 相同）。
 
-## 还没做的（M2+）
+## 还没做的（后续）
 
-- `transient` + `Newmark` / `HHT` → M3
+- `HHT` / `TRBDF2` 积分器；`UniformExcitation` / `Path` / `Trig` / `recorder`（M3+）；单元质量（M3-02）
 - `numberer: "rcm"` 真正重编号 → **暂缓**（现在固定按 tag 升序 = plain）
 - `constraints` 选项（`plain` 之外）→ 以后
 - recorder → M3+
