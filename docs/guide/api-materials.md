@@ -124,6 +124,36 @@ Et  = [ b + (1−b)/(1+|ε*|^R)^{1+1/R} ]·(σ_0 − σ_r)/(ε_0 − ε_r)
 
 **错误**：`Fy ≤ 0` / `E ≤ 0` / `b ∉ [0,1)` / `R0 ≤ 0` / `cR1 < 0` / `cR2 < 0` → `badArgs`；NaN/Inf → `nonFinite`。
 
+## `Concrete02` — Kent–Scott–Park 混凝土 + 线性受拉软化 + 循环退化（**M2-05c**）
+
+```js
+import { Concrete02 } from "fea.js";
+const c = new Concrete02({ fpc: -4, epsc0: -0.002, fpcu: -0.5, epsU: -0.02, lambda: 0.1, ft: 0.4, Ets: 200 });
+new Concrete02({ fpc: -4, epsc0: -0.002, fpcu: -0.5, epsU: -0.02 });   // lambda=0.1, ft=0.4, Ets=200（缺省）
+```
+
+| 选项 | 约束 | 说明 |
+|---|---|---|
+| `fpc` | `< 0` | 受压峰值强度 |
+| `epsc0` | `< 0` | 峰值应变 |
+| `fpcu` | `≤ 0` | 残余强度 |
+| `epsU` | `< epsc0` | 残余强度对应的应变 |
+| `lambda` | `(0, 1]`，缺省 0.1 | `epsU` 处卸载斜率与初始斜率之比 |
+| `ft` | `> 0`，缺省 `0.1·|fpc|` | 抗拉强度 |
+| `Ets` | `> 0`，缺省 `0.1·|fpc|/|epsc0|` | 受拉软化刚度（斜率绝对值） |
+
+getters：`fpc epsc0 fpcu epsU lambda ft Ets kind="Concrete02"`。
+
+**本构要点**（完整分段规则/闭式见 [`docs/specs/M2-05c-concrete02.md`](../specs/M2-05c-concrete02.md)）：
+- 受压包络 = Kent–Scott–Park（抛物线上升 → 线性下降 → 残余平台，形态同 `Concrete01`）；`E0 = 2fpc/epsc0`。
+- 循环卸载/再加载：受压极值点 `(ε_c,σ_c)` 决定残余应变 `ε_p`、再加载割线 `E_sec`（过 `(ε_p,0)` 与 `(ε_c,σ_c)`）、
+  卸载第二段 `E2 = E_sec/2`：卸载先以 `E0` 从 `(ε_c,σ_c)` 到折点 `ε_k`，再以 `E2` 指向 `(ε_p,0)`；折返回压先 `E0`
+  再沿 `E_sec(ε−ε_p)` 回到 `(ε_c,σ_c)`；`ε_c` 再刷新时参数按 `x=ε_c/epsc0` 分段闭式重算。
+- 受拉：线性上升 `E0` 到 `ft`（`ε_cr=ft/E0`）→ 线性软化 `−Ets` 至 0（`ε_tu=ε_cr+ft/Ets`）；整体随 `ε_p` 平移；
+  受拉卸载过 `(ε_p,0)`（斜率 `E_tu = σ_t/ε'_t`，跨受压循环保留）；`ε−ε_p ≥ ε_tu` 后受拉耗尽（此后恒 0）。
+- 错误：`NaN/Inf` → `nonFinite`；参数越界 → `badArgs`。可用作 `Truss` 与纤维截面 patch/layer 的 `material`。
+- 未做：`Hysteretic` → backlog。验证：`tests/golden/L2_concrete02.json`（41 点材料路径 + 76 步 truss cycle）。
+
 ## `Concrete01` — 单轴 Kent–Scott–Park 混凝土（**M2-03**）
 
 ```js
@@ -188,6 +218,6 @@ const c = new Truss({ i: n1, j: n2, A: 4, material: new Concrete01({ fpc: -4, ep
 
 ## 还没做的（M2 之后）
 
-- `Concrete02`（带受拉软化）、`Hysteretic` → 以后（M2-05c / backlog）
+- `Hysteretic`（三线性骨架 + 捏缩/损伤）→ backlog
 - 材料应变探针（`setTrialStrain` / `stress()` / `tangent()` 直接调）→ 未暴露
 - `Parallel` / `Series` 组合、截面/连续体材料 → M2+ / M4

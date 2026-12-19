@@ -212,6 +212,7 @@ name = "feajs-materials"
 version = "0.1.0-dev"
 dependencies = [
  "feajs-core",
+ "serde_json",
 ]
 
 [[package]]

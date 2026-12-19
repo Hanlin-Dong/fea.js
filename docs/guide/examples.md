@@ -15,6 +15,7 @@ node examples/pushover_column.js
 node examples/force_beam_pushover.js
 node examples/pdelta_column.js
 node examples/beam3d_frame.js
+node examples/concrete02_cycle.js
 ```
 
 | 示例 | 内容 | 测试（读同一个 golden） | golden |
@@ -30,6 +31,7 @@ node examples/beam3d_frame.js
 | [`force_beam_pushover.js`](../../examples/force_beam_pushover.js) | **M2-05b** · `ForceBeamColumn2D`（力法纤维梁，Steel01 截面，`Lobatto` 5）+ `DisplacementControl` pushover 80 步 | `tests/js/l2_force_beam.test.ts` | `tests/golden/L2_force_beam.json` |
 | [`pdelta_column.js`](../../examples/pdelta_column.js) | **M2-05b** · `PDelta2D`：`Linear2D` vs `PDelta2D` 竖柱侧移（放大比 9/8.2） | `tests/js/l2_pdelta.test.ts` | `tests/golden/L2_pdelta.json` |
 | [`beam3d_frame.js`](../../examples/beam3d_frame.js) | **M2-06** · `ElasticBeamColumn3D` + `Linear3D`（vecxz）：3 杆 3D 刚架 | `tests/js/l2_beam3d.test.ts` | `tests/golden/L2_beam3d.json` |
+| [`concrete02_cycle.js`](../../examples/concrete02_cycle.js) | **M2-05c** · `Concrete02` 单杆桁架位移控制循环 76 步（受拉软化 / 压缩包络 / 卸载退化 / 拉死） | `tests/js/l2_concrete02.test.ts` | `tests/golden/L2_concrete02.json` |
 
 ## 1. `example1_1.js` · 2D 三杆桁架
 
@@ -151,7 +153,28 @@ a.run(1);
 
 `Linear3D` 局部轴：`x = (p_j−p_i)/L`，`z = normalize(vecxz − (vecxz·x)x)`，`y = z × x`；`vecxz` 平行杆轴 → `badArgs`。
 
-## 9. 这些数字怎么来的
+## 9. `concrete02_cycle.js` · Concrete02 循环加载（M2-05c）
+
+单杆桁架（A=1, L=1，应变 = `ux(2)`）+ 竖向 Elastic(1000) 撑；`Concrete02(fpc=−4, epsc0=−0.002, fpcu=−0.5, epsU=−0.02, λ=0.1, ft=0.4, Ets=200)`
+（`E0=4000, ε_cr=0.0001, ε_tu=0.0021`）；`DisplacementControl` 分段路径 76 步：
+`+0.0005 → −0.001 → −0.002 → −0.005 → +0.001 → −0.005 → −0.003 → −0.005 → +0.003`。
+
+| step | u | N(σ) | 说明 |
+|---|---|---|---|
+| 1 | 1.0e−4 | 0.400 | 受拉到达 ft（ε_cr） |
+| 5 | 5.0e−4 | 0.320 | 受拉软化 −Ets |
+| 15 | −5.0e−4 | −1.750 | 受压抛物线包络 |
+| 24 | −2.0e−3 | −4.000 | 受压峰值 |
+| 30 | −5.0e−3 | −3.416667 | 下降段 |
+| 35 | −2.0e−3 | +0.231939 | 卸载过零 → 平移受拉包络（ε_p=−0.00294032） |
+| 40 | +1.0e−3 | 0 | 拉死（ε′ > ε_tu） |
+| 50 | −5.0e−3 | −3.416667 | 反向再加载：受拉零段 → 再加载割线 → 回到 ε_c |
+| 55 | −3.0e−3 | −0.049510 | 卸载 E2 段 |
+| 76 | +3.0e−3 | 0 | 再次卸载到受拉，拉死 |
+
+全部 76 步 `{u, N, t}` 与 `tests/golden/L2_concrete02.json`（openseespy 3.8.0）一致。
+
+## 10. 这些数字怎么来的
 
 - `oracle/cases/L1_*.py` 用 OpenSeesPy 3.8.0 建同一个模型 → `oracle/gen.py` 写出 `tests/golden/*.json`（仅开发机，不入发布物）。
 - Rust 集成测试 `crates/feajs-api/tests/l1_*.rs` 与 JS 测试 `tests/js/l1_*.test.ts`（`pnpm test` / vitest）都读同一份 golden 做断言。

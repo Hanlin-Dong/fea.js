@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! feajs-materials — 内置材料与截面（M1：`Elastic`；M2：`Steel01` · `Concrete01` · `FiberSection2D` ·
-//! `ElasticPP` · `Steel02`）。
+//! feajs-materials — 内置材料与截面（M1：`Elastic`；M2：`Steel01` · `Concrete01` · `Concrete02` ·
+//! `FiberSection2D` · `ElasticPP` · `Steel02`）。
 
 #![forbid(unsafe_code)]
 
 pub mod concrete01;
+pub mod concrete02;
 pub mod elastic_pp;
 pub mod fiber_section;
 pub mod steel01;
@@ -12,6 +13,7 @@ pub mod steel02;
 pub mod uniaxial;
 
 pub use concrete01::Concrete01;
+pub use concrete02::Concrete02;
 pub use elastic_pp::ElasticPP;
 pub use fiber_section::{
     circ_patch_fibers, rect_patch_fibers, straight_layer_fibers, FiberInput, FiberSection2D,

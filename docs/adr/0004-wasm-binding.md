@@ -89,3 +89,11 @@
 - facade `addElement`：`kind === "ElasticBeamColumn3D"` → 直接透传 wasm 类（无需 facade 数据类）；导出列表加 `Linear3D` / `ElasticBeamColumn3D`。
 - 3D 单元沿用现有 `ElementRef` 查询（`basicForce/basicDeformation/force/axialForce`，12 元）；核心 `Domain`/`Session`/`dof_names(3,6)` 无需改动。
 
+## M2 落地补充 7（2026-12-19，M2-05c）
+
+- 新 wasm 材料类 `Concrete02`（`{fpc, epsc0, fpcu, epsU, lambda?, ft?, Ets?}`；缺省 `lambda=0.1`、`ft=0.1·|fpc|`、`Ets=0.1·|fpc|/|epsc0|`；
+  getters `fpc epsc0 fpcu epsU lambda ft Ets kind`；`#[allow(non_snake_case)]` 用于 `epsU` / `Ets` getter）。
+- `MatSpec` 增 `Concrete02` 变体（`from_js` 用 `opt_f64(...).unwrap_or(缺省)` 读可选参数）——`Truss` 与 patch/layer 自动可用。
+- `feajs-materials` 增 dev-dependency `serde_json = "1"`（`concrete02` 单测直接读 `tests/golden/L2_concrete02.json` 的 41 点材料路径）。
+- 错误模型不变；`Concrete02` 结构字段较多，`new(...)` 7 参数 → `#[allow(clippy::too_many_arguments)]`。
+

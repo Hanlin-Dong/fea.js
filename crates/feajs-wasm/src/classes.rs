@@ -14,8 +14,8 @@ use feajs_api::{Algorithm, IntegrationRule, Integrator, Linear3D as CoreLinear3D
 use feajs_core::{Constant as CoreConstant, FeaError, Linear as CoreLinear, UniaxialMaterial};
 use feajs_materials::{
     circ_patch_fibers, rect_patch_fibers, straight_layer_fibers, Concrete01 as CoreConcrete01,
-    Elastic as CoreElastic, ElasticPP as CoreElasticPP, FiberInput, FiberSection2D,
-    Steel01 as CoreSteel01, Steel02 as CoreSteel02,
+    Concrete02 as CoreConcrete02, Elastic as CoreElastic, ElasticPP as CoreElasticPP, FiberInput,
+    FiberSection2D, Steel01 as CoreSteel01, Steel02 as CoreSteel02,
 };
 use feajs_numerics::SolverKind;
 use wasm_bindgen::prelude::*;
@@ -708,6 +708,15 @@ enum MatSpec {
         fpcu: f64,
         epsu: f64,
     },
+    Concrete02 {
+        fpc: f64,
+        epsc0: f64,
+        fpcu: f64,
+        epsu: f64,
+        lambda: f64,
+        ft: f64,
+        ets: f64,
+    },
     ElasticPP {
         e: f64,
         epsy_p: f64,
@@ -730,7 +739,7 @@ impl MatSpec {
             .and_then(|k| k.as_string())
             .ok_or_else(|| {
                 FeaError::bad_args(
-                    "material: expected Elastic / Steel01 / Steel02 / Concrete01 / ElasticPP",
+                    "material: expected Elastic / Steel01 / Steel02 / Concrete01 / Concrete02 / ElasticPP",
                 )
             })?;
         Ok(match kind.as_str() {
@@ -757,6 +766,25 @@ impl MatSpec {
                     epsc0,
                     fpcu,
                     epsu,
+                }
+            }
+            "Concrete02" => {
+                let fpc = get_f64(v, "fpc")?;
+                let epsc0 = get_f64(v, "epsc0")?;
+                let fpcu = get_f64(v, "fpcu")?;
+                let epsu = get_f64(v, "epsU")?;
+                let lambda = opt_f64(v, "lambda")?.unwrap_or(0.1);
+                let ft = opt_f64(v, "ft")?.unwrap_or(0.1 * fpc.abs());
+                let ets = opt_f64(v, "Ets")?.unwrap_or(0.1 * fpc.abs() / epsc0.abs());
+                CoreConcrete02::new(fpc, epsc0, fpcu, epsu, lambda, ft, ets)?;
+                MatSpec::Concrete02 {
+                    fpc,
+                    epsc0,
+                    fpcu,
+                    epsu,
+                    lambda,
+                    ft,
+                    ets,
                 }
             }
             "ElasticPP" => {
@@ -791,7 +819,7 @@ impl MatSpec {
             }
             other => {
                 return Err(FeaError::bad_args(format!(
-                    "material: unsupported kind {other:?} (expected Elastic / Steel01 / Steel02 / Concrete01 / ElasticPP)"
+                    "material: unsupported kind {other:?} (expected Elastic / Steel01 / Steel02 / Concrete01 / Concrete02 / ElasticPP)"
                 )))
             }
         })
@@ -807,6 +835,17 @@ impl MatSpec {
                 fpcu,
                 epsu,
             } => Box::new(CoreConcrete01::new(*fpc, *epsc0, *fpcu, *epsu)?),
+            MatSpec::Concrete02 {
+                fpc,
+                epsc0,
+                fpcu,
+                epsu,
+                lambda,
+                ft,
+                ets,
+            } => Box::new(CoreConcrete02::new(
+                *fpc, *epsc0, *fpcu, *epsu, *lambda, *ft, *ets,
+            )?),
             MatSpec::ElasticPP {
                 e,
                 epsy_p,
@@ -1491,6 +1530,89 @@ impl Concrete01 {
     #[wasm_bindgen(getter)]
     pub fn kind(&self) -> String {
         "Concrete01".to_string()
+    }
+}
+
+/// `new Concrete02({ fpc, epsc0, fpcu, epsU, lambda?, ft?, Ets? })` — 单轴混凝土（M2-05c；线性受拉软化 + 循环退化）。
+/// `lambda` 缺省 0.1；`ft` 缺省 0.1·|fpc|；`Ets` 缺省 0.1·|fpc|/|epsc0|（OpenSees 缺省值）。
+#[wasm_bindgen]
+pub struct Concrete02 {
+    fpc: f64,
+    epsc0: f64,
+    fpcu: f64,
+    epsu: f64,
+    lambda: f64,
+    ft: f64,
+    ets: f64,
+}
+
+#[wasm_bindgen]
+impl Concrete02 {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<Concrete02, JsValue> {
+        let fpc = get_f64(&opts, "fpc").map_err(to_js_err)?;
+        let epsc0 = get_f64(&opts, "epsc0").map_err(to_js_err)?;
+        let fpcu = get_f64(&opts, "fpcu").map_err(to_js_err)?;
+        let epsu = get_f64(&opts, "epsU").map_err(to_js_err)?;
+        let lambda = opt_f64(&opts, "lambda").map_err(to_js_err)?.unwrap_or(0.1);
+        let ft = opt_f64(&opts, "ft")
+            .map_err(to_js_err)?
+            .unwrap_or(0.1 * fpc.abs());
+        let ets = opt_f64(&opts, "Ets")
+            .map_err(to_js_err)?
+            .unwrap_or(0.1 * fpc.abs() / epsc0.abs());
+        CoreConcrete02::new(fpc, epsc0, fpcu, epsu, lambda, ft, ets).map_err(to_js_err)?;
+        Ok(Concrete02 {
+            fpc,
+            epsc0,
+            fpcu,
+            epsu,
+            lambda,
+            ft,
+            ets,
+        })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn fpc(&self) -> f64 {
+        self.fpc
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn epsc0(&self) -> f64 {
+        self.epsc0
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn fpcu(&self) -> f64 {
+        self.fpcu
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn epsU(&self) -> f64 {
+        self.epsu
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn lambda(&self) -> f64 {
+        self.lambda
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn ft(&self) -> f64 {
+        self.ft
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn Ets(&self) -> f64 {
+        self.ets
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "Concrete02".to_string()
     }
 }
 

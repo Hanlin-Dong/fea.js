@@ -15,6 +15,7 @@
 | [`force_beam_pushover.js`](force_beam_pushover.js) | **M2-05b** · `ForceBeamColumn2D`（力法纤维梁，Steel01 截面，`Lobatto` 5）+ `DisplacementControl`：全钢柱侧向 pushover 80 步（ux→4.0） | `tests/js/l2_force_beam.test.ts` | `tests/golden/L2_force_beam.json` |
 | [`pdelta_column.js`](pdelta_column.js) | **M2-05b** · `PDelta2D` 几何变换：`Linear2D` vs `PDelta2D` 竖柱侧移对照（放大比 `9/8.2 = 1.097561`） | `tests/js/l2_pdelta.test.ts` | `tests/golden/L2_pdelta.json` |
 | [`beam3d_frame.js`](beam3d_frame.js) | **M2-06** · `ElasticBeamColumn3D` + `Linear3D`（vecxz）：3 杆 3D 刚架（柱 + 两梁），节点位移 / 反力 / 杆端力 | `tests/js/l2_beam3d.test.ts` | `tests/golden/L2_beam3d.json` |
+| [`concrete02_cycle.js`](concrete02_cycle.js) | **M2-05c** · `Concrete02`：单杆桁架位移控制循环（受拉软化 → 受压 → 卸载过零 → 拉死 → 再加载），76 步 | `tests/js/l2_concrete02.test.ts` | `tests/golden/L2_concrete02.json` |
 
 ## 运行
 
@@ -32,6 +33,7 @@ node examples/pushover_column.js
 node examples/force_beam_pushover.js
 node examples/pdelta_column.js
 node examples/beam3d_frame.js
+node examples/concrete02_cycle.js
 ```
 
 ## 预期输出
@@ -158,4 +160,22 @@ R1    [ux uy uz rx ry rz] :   -4.0000e+0   -5.0000e+0    2.0000e+0    4.9700e+2 
 col  localForce (12)      :    2.0000e+0    5.0000e+0   -4.0000e+0   -9.2000e+2    6.3400e+2    4.9700e+2   -2.0000e+0   -5.0000e+0    4.0000e+0    9.2000e+2   -2.3400e+2    3.0000e+0
 beamX localForce (12)     :    0.0000e+0   -5.0000e+0    2.0000e+0   -3.0000e+0   -2.4000e+2   -6.0000e+2    0.0000e+0    5.0000e+0   -2.0000e+0    3.0000e+0  -2.2737e-13    3.6380e-12
 beamY localForce (12)     :    0.0000e+0   -4.0000e+0   3.5527e-15   -6.0000e+0  -3.4106e-13   -3.2000e+2    0.0000e+0    4.0000e+0  -3.5527e-15    6.0000e+0   1.1369e-13    0.0000e+0
+```
+
+```
+$ node examples/concrete02_cycle.js
+step      u        N(σ)      t=荷载因子
+   1   1.0000e-4    0.400000    0.400000
+   5   5.0000e-4    0.320000    0.320000
+  10  2.7105e-20    0.000000    0.000000
+  15  -5.0000e-4   -1.750000   -1.750000
+  20  -1.0000e-3   -3.000000   -3.000000
+  24  -2.0000e-3   -4.000000   -4.000000
+  30  -5.0000e-3   -3.416667   -3.416667
+  35  -2.0000e-3    0.231939    0.231939
+  40   1.0000e-3    0.000000    0.000000
+  50  -5.0000e-3   -3.416667   -3.416667
+  60  -5.0000e-3   -3.416667   -3.416667
+  76   3.0000e-3    0.000000    0.000000
+total steps = 76; final u = 0.003, N = 0
 ```
