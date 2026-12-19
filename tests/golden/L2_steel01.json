@@ -1,0 +1,51 @@
+{
+  "case": "L2_steel01",
+  "oracle": "openseespy 3.8.0",
+  "generated": "2026-12-19",
+  "tolerance": {
+    "rtol": 1e-10,
+    "atol": 1e-12
+  },
+  "values": {
+    "params": {
+      "fy": 10.0,
+      "E": 1000.0,
+      "b": 0.05,
+      "A": 1.0,
+      "L": 10.0,
+      "p": 5.0
+    },
+    "steps": [
+      {
+        "time": 1.0,
+        "ux": 0.05,
+        "axial": 5.0,
+        "iterations": 2
+      },
+      {
+        "time": 2.0,
+        "ux": 0.1,
+        "axial": 10.0,
+        "iterations": 2
+      },
+      {
+        "time": 3.0,
+        "ux": 1.1,
+        "axial": 15.0,
+        "iterations": 3
+      },
+      {
+        "time": 4.0,
+        "ux": 2.1,
+        "axial": 20.0,
+        "iterations": 2
+      },
+      {
+        "time": 5.0,
+        "ux": 3.1,
+        "axial": 25.0,
+        "iterations": 2
+      }
+    ]
+  }
+}

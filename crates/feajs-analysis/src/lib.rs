@@ -5,4 +5,6 @@
 
 pub mod static_analysis;
 
-pub use static_analysis::{assemble_tangent, run_static_step, RunStats};
+pub use static_analysis::{
+    assemble_tangent, run_newton_step, run_static_step, Algorithm, RunStats,
+};

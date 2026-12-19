@@ -11,10 +11,10 @@ new Truss({ i, j, A, material })
 | `i` | `Node` | 起点节点（`addNode` 的返回值），必须属于同一个 `Model` |
 | `j` | `Node` | 终点节点 |
 | `A` | `number` | 截面面积，有限且 `> 0` |
-| `material` | `Elastic` | 单轴材料（`Elastic` 实例） |
+| `material` | `Elastic` \| `Steel01` | 单轴材料（`new Elastic({E})` 或 `new Steel01({Fy,E,b})`；按 `material.kind` 判别） |
 
 **错误**：`A ≤ 0` → `badArgs`；`A` 为 `NaN`/`Inf` → `nonFinite`；`i`/`j` 不是 `Node` 句柄 → `badArgs`；
-`material` 不是 `Elastic` → `badArgs`。
+`material` 不是 `Elastic`/`Steel01`（或没有 `kind`）→ `badArgs`。非线性材料（`Steel01`）需配合 `NewtonRaphson`/`ModifiedNewton` 算法（`Linear` 算法只做一次求解，不能跟踪屈服）。
 `addElement` 时若节点不存在 → `notFound`；若两节点重合（长度 0）→ 运行时 `badArgs`。
 
 `Truss` 是**规格对象**（只存 `i.tag`、`j.tag`、`A`、`E`）；真正的单元在 `m.addElement(truss)` 时进入模型并拿到 tag。

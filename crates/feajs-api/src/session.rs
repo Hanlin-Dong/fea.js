@@ -4,7 +4,7 @@
 //! M1 第一片：`new` · `add_node` · `fix_node` · `add_truss` · `plain_pattern` ·
 //! `nodal_load` · `run_static` · 结果读取（位移 / 反力 / 轴力）。
 
-use feajs_analysis::{assemble_tangent, run_static_step, RunStats};
+use feajs_analysis::{assemble_tangent, run_newton_step, run_static_step, Algorithm, RunStats};
 use feajs_core::{Domain, ElemCtx, FeaError, Linear, Tag, TimeSeries, UniaxialMaterial, Vector};
 use feajs_elements::{ElasticBeamColumn2D, Truss};
 use feajs_numerics::SolverKind;
@@ -152,15 +152,39 @@ impl Session {
         Ok(())
     }
 
-    /// 一步 LoadControl：`t += stepSize` → 施加 `P(t)` → 求解 → 提交。
+    /// 一步 LoadControl（线性算法）：`t += stepSize` → 施加 `P(t)` → 求解 → 提交。
     ///
     /// （OpenSees 实测语义：静力 `LoadControl` 每步伪时间 `t += stepSize`（默认 1）；
-    /// 荷载 = `pattern_factor · series.factor_at(t) · p`，没有额外的 λ 乘子。
-    /// `Linear` 序列 ⇒ 荷载 ∝ t ⇒ 线性静力下位移逐步线性增长；`Constant` ⇒ 荷载恒定。）
+    /// 荷载 = `pattern_factor · series.factor_at(t) · p`，没有额外的 λ 乘子。）
     pub fn run_static_step(
         &mut self,
         solver: SolverKind,
         step_size: f64,
+    ) -> Result<RunStats, FeaError> {
+        self.run_static_with(solver, 1, step_size, Algorithm::Linear)
+    }
+
+    /// 连续 `steps` 步（`a.run(n)`），步长 `step_size`（LoadControl），线性算法。
+    pub fn run_static(
+        &mut self,
+        solver: SolverKind,
+        steps: usize,
+        step_size: f64,
+    ) -> Result<RunStats, FeaError> {
+        self.run_static_with(solver, steps, step_size, Algorithm::Linear)
+    }
+
+    /// 连续 `steps` 步（`a.run(n)`），步长 `step_size`，算法 `algorithm`
+    /// （`Linear` / `NewtonRaphson { tol, max_iter }` / `ModifiedNewton { tol, max_iter }`）。
+    ///
+    /// 每步：`t += step_size` → 施加 `P(t)` → 求解（线性一次 / Newton 迭代到 `‖Δu‖₂ < tol`）→ 提交。
+    /// 求解失败（奇异 / 不收敛）→ domain 回滚 + `time` 退回 + 返回错误。
+    pub fn run_static_with(
+        &mut self,
+        solver: SolverKind,
+        steps: usize,
+        step_size: f64,
+        algorithm: Algorithm,
     ) -> Result<RunStats, FeaError> {
         if !step_size.is_finite() {
             return Err(FeaError::NonFinite(format!(
@@ -170,33 +194,26 @@ impl Session {
         if step_size == 0.0 {
             return Err(FeaError::bad_args("LoadControl: stepSize must be non-zero"));
         }
-        self.time += step_size;
-        let p = self.assemble_load_vector()?;
-        match run_static_step(&mut self.domain, &p, solver) {
-            Ok(mut stats) => {
-                stats.time = self.time;
-                Ok(stats)
-            }
-            Err(e) => {
-                // 求解失败：domain 已由 run_static_step 回滚；伪时间也退回上一步
-                self.time -= step_size;
-                Err(e)
-            }
-        }
-    }
-
-    /// 连续 `steps` 步（`a.run(n)`），步长 `step_size`（LoadControl）。
-    pub fn run_static(
-        &mut self,
-        solver: SolverKind,
-        steps: usize,
-        step_size: f64,
-    ) -> Result<RunStats, FeaError> {
         let mut total = RunStats::default();
         for _ in 0..steps {
-            let s = self.run_static_step(solver, step_size)?;
-            total.steps += 1;
-            total.iterations.extend(s.iterations);
+            self.time += step_size;
+            let p = self.assemble_load_vector()?;
+            let step = match algorithm {
+                Algorithm::Linear => run_static_step(&mut self.domain, &p, solver),
+                alg => run_newton_step(&mut self.domain, &p, solver, alg),
+            };
+            match step {
+                Ok(mut s) => {
+                    s.time = self.time;
+                    total.steps += 1;
+                    total.iterations.extend(s.iterations);
+                }
+                Err(e) => {
+                    // 求解失败：domain 已回滚；伪时间也退回上一步
+                    self.time -= step_size;
+                    return Err(e);
+                }
+            }
         }
         total.time = self.time;
         Ok(total)

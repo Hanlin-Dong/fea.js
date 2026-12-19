@@ -11,7 +11,7 @@ const a = m.analysis("static", { solver: "bandSPD" });
 | `kind` | `"static"` | — | M1 仅此一种；其他值 → `unimplemented` |
 | `opts.solver` | string | `"bandGeneral"` | 线性解法器，可选值见下表 |
 | `opts.integrator` | `LoadControl` | `new LoadControl({ stepSize: 1 })` | 静力荷载控制：每步 `t += stepSize`（`stepSize` 必须非 0 且有限） |
-| `opts.algorithm` | `Linear` | `new Linear()` | 线性（一次求解）算法 |
+| `opts.algorithm` | `Linear` \| `NewtonRaphson` \| `ModifiedNewton` | `new Linear()` | 线性一次求解，或 Newton 迭代（见下） |
 
 > `opts.numberer` / `opts.constraints`：M1 未实现 → `unimplemented`（不会静默忽略）。
 > 未知 solver 字符串 / 未知 `integrator` / `algorithm` 类型 → `FeaError("badArgs")`；
@@ -105,12 +105,36 @@ m.systemMatrix();       // { n, values, rowIndices, colIndices } 全局切线刚
 | `new LoadControl({ stepSize: 0 })` / `{ stepSize: NaN }` | `badArgs` / `nonFinite` |
 | `m.analysis("static", { integrator: 42 })` | `badArgs` |
 | `a.run(1)`（约束不足） | `singular` |
+| `a.run(1)`（Newton 不收敛） | `convergence`（状态回滚到上一收敛步） |
 | `a.run(1)`（荷载含 NaN） | `nonFinite` |
 | `a.run(NaN)` / `a.run(-1)` | `nonFinite` / `badArgs` |
 
+## 非线性静力（M2-02）
+
+```js
+import { NewtonRaphson, ModifiedNewton } from "fea.js";
+const a = m.analysis("static", { algorithm: new NewtonRaphson({ tol: 1e-10, maxIter: 30 }) });
+const res = a.run(1);
+res.iterations;   // 本步实际迭代次数（数组，长度 = steps）
+```
+
+| 算法 | 构造 | 说明 |
+|---|---|---|
+| `Linear`（默认） | `new Linear()` | 一次求解，不做迭代；`iterations = [1]` |
+| `NewtonRaphson` | `new NewtonRaphson({ tol?, maxIter? })` | 全 Newton：每迭代重算切线；默认 `tol = 1e-10`、`maxIter = 30` |
+| `ModifiedNewton` | `new ModifiedNewton({ tol?, maxIter? })` | 修正 Newton：每步复用该步第 1 次迭代的切线（收敛慢，弹性步/连续塑性步仍为 2 次） |
+
+- **收敛判据 `NormDispIncr`**：自由 dof 位移增量 2-范数 `‖Δu‖₂ < tol`（绝对值）。
+- 一步内的迭代：`K_t = K(u)` → `R = P − f_int(u)` → 解 `K_ff Δu = R` → `u += Δu` → 判 `‖Δu‖₂ < tol`。
+- **不收敛**（迭代 `maxIter` 次仍未满足）→ 回滚到上一收敛步（位移 / 材料状态 / `time`）→ 抛 `FeaError("convergence")`。
+  之后可以改算法或参数重试：`m.analysis("static", { algorithm: new NewtonRaphson({ maxIter: 50 }) }).run(1)`。
+- 线性步用 Newton 也成立：第 1 次给出精确解，第 2 次 `Δu ≈ 0` → `iterations = [2]`（与 OpenSees 一致）。
+- 其它算法名（`KrylovNewton` / `NewtonLineSearch` / `BFGS` / `Broyden`）→ `unimplemented`；未知 kind → `badArgs`；`tol ≤ 0` / `maxIter < 1`（或非整数）→ `badArgs`，`tol = NaN` / `maxIter = Inf` → `nonFinite`。
+
+> 示例：`newton_steel01`（`examples/steel01_bar.js`）— Steel01 杆 5 步：iterations = [2, 2, 3, 2, 2]（与 OpenSees 相同）。
+
 ## 还没做的（M2+）
 
-- `NewtonRaphson` / `ModifiedNewton` / 收敛判据（`normDispIncr`…）→ M2
 - `DisplacementControl` → M2
 - `transient` + `Newmark` / `HHT` → M3
 - `numberer: "rcm"` 真正重编号 → **暂缓**（现在固定按 tag 升序 = plain）

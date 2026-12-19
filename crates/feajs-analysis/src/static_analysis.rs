@@ -54,6 +54,90 @@ pub fn assemble_tangent(domain: &mut Domain) -> Result<Vec<(usize, usize, f64)>,
     Ok(triplets)
 }
 
+/// 静力步的收敛算法（M2-02）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Algorithm {
+    /// 线性：一次求解、不做迭代（`iterations = [1]`）。
+    Linear,
+    /// 全 Newton-Raphson：每迭代重算切线；`‖Δu‖₂ < tol` 判收敛。
+    NewtonRaphson {
+        /// 收敛容差（绝对，`‖Δu‖₂ < tol`）。
+        tol: f64,
+        /// 每步最大迭代次数。
+        max_iter: usize,
+    },
+    /// 修正 Newton：每步内复用该步第一次迭代的切线（初始刚度）。
+    ModifiedNewton {
+        /// 收敛容差（绝对，`‖Δu‖₂ < tol`）。
+        tol: f64,
+        /// 每步最大迭代次数。
+        max_iter: usize,
+    },
+}
+
+/// 装配全局内力向量 `f_int = Σ_e f_e(u)`（会按当前 trial 位移调用 `el.update()`）。
+fn assemble_internal_force(
+    domain: &mut Domain,
+    pos: &BTreeMap<Tag, usize>,
+) -> Result<Vec<f64>, FeaError> {
+    let ndm = domain.ndm;
+    let ndf = domain.ndf;
+    let mut f = vec![0.0f64; domain.node_order().len() * ndf];
+    {
+        let Domain {
+            nodes, elements, ..
+        } = domain;
+        let mut ctx = ElemCtx { nodes, ndm, ndf };
+        for el in elements.values_mut() {
+            el.update(&mut ctx)?;
+            let nd = el.num_dof();
+            let mut fe = Vector::zeros(nd);
+            el.resisting_force(&mut ctx, &mut fe)?;
+            let tags = el.node_tags();
+            for a in 0..nd {
+                let ga = pos[&tags[a / ndf]] * ndf + (a % ndf);
+                f[ga] += fe[a];
+            }
+        }
+    }
+    Ok(f)
+}
+
+/// 写反力：`R = f_int − P`。
+fn write_reactions(
+    domain: &mut Domain,
+    order: &[Tag],
+    f_int: &[f64],
+    load_vector: &[f64],
+) -> Result<(), FeaError> {
+    let ndf = domain.ndf;
+    for (i, tag) in order.iter().enumerate() {
+        let n = domain.node_mut(*tag)?;
+        for d in 0..ndf {
+            n.reaction[d] = f_int[i * ndf + d] - load_vector[i * ndf + d];
+        }
+    }
+    Ok(())
+}
+
+/// 自由 dof 表：`None` = 固定；`Some(k)` = 缩减后的第 k 个自由 dof。
+fn free_dof_map(domain: &Domain, order: &[Tag]) -> Result<(Vec<Option<usize>>, usize), FeaError> {
+    let ndf = domain.ndf;
+    let ndof = order.len() * ndf;
+    let mut free_of: Vec<Option<usize>> = vec![None; ndof];
+    let mut nfree = 0usize;
+    for (i, tag) in order.iter().enumerate() {
+        let n = domain.node(*tag)?;
+        for d in 0..ndf {
+            if !n.fixed[d] {
+                free_of[i * ndf + d] = Some(nfree);
+                nfree += 1;
+            }
+        }
+    }
+    Ok((free_of, nfree))
+}
+
 /// 一步线性静力（`P` 为**本步**的全局荷载向量，按节点 tag 升序 × ndf 排列）。
 ///
 /// 固定 dof 的位移保持 0（不参与求解）。结束后提交状态（nodes + elements）。
@@ -62,11 +146,9 @@ pub fn run_static_step(
     load_vector: &[f64],
     solver: SolverKind,
 ) -> Result<RunStats, FeaError> {
-    let ndm = domain.ndm;
     let ndf = domain.ndf;
     let order: Vec<Tag> = domain.node_order();
-    let nn = order.len();
-    let ndof = nn * ndf;
+    let ndof = order.len() * ndf;
     if load_vector.len() != ndof {
         return Err(FeaError::bad_args(format!(
             "run_static_step: load vector length {} != ndof {ndof}",
@@ -79,19 +161,7 @@ pub fn run_static_step(
 
     // tag → 节点在 order 里的位置
     let pos: BTreeMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
-
-    // 固定 dof → None；自由 dof → Some(缩减序号)
-    let mut free_of: Vec<Option<usize>> = vec![None; ndof];
-    let mut nfree = 0usize;
-    for (i, tag) in order.iter().enumerate() {
-        let n = domain.node(*tag)?;
-        for d in 0..ndf {
-            if !n.fixed[d] {
-                free_of[i * ndf + d] = Some(nfree);
-                nfree += 1;
-            }
-        }
-    }
+    let (free_of, nfree) = free_dof_map(domain, &order)?;
 
     // ---- 装配 K（完整 dof），再筛出自由 dof 的项 ----
     let all = assemble_tangent(domain)?;
@@ -125,34 +195,9 @@ pub fn run_static_step(
         }
     }
 
-    // ---- 反力 R = Σ_e f_e − P ----
-    let mut r_global = vec![0.0f64; ndof];
-    {
-        let Domain {
-            nodes, elements, ..
-        } = domain;
-        let mut ctx = ElemCtx { nodes, ndm, ndf };
-        for el in elements.values_mut() {
-            el.update(&mut ctx)?;
-            let nd = el.num_dof();
-            let mut fe = Vector::zeros(nd);
-            el.resisting_force(&mut ctx, &mut fe)?;
-            let tags = el.node_tags();
-            for a in 0..nd {
-                let ga = pos[&tags[a / ndf]] * ndf + (a % ndf);
-                r_global[ga] += fe[a];
-            }
-        }
-    }
-    for (g, r) in r_global.iter_mut().enumerate() {
-        *r -= load_vector[g];
-    }
-    for (i, tag) in order.iter().enumerate() {
-        let n = domain.node_mut(*tag)?;
-        for d in 0..ndf {
-            n.reaction[d] = r_global[i * ndf + d];
-        }
-    }
+    // ---- 反力 R = f_int − P ----
+    let f_int = assemble_internal_force(domain, &pos)?;
+    write_reactions(domain, &order, &f_int, load_vector)?;
 
     // ---- 提交（nodes + elements） ----
     domain.commit_state()?;
@@ -160,6 +205,133 @@ pub fn run_static_step(
     Ok(RunStats {
         steps: 1,
         iterations: vec![1],
+        time: 0.0,
+    })
+}
+
+/// 一步非线性静力（Newton-Raphson / ModifiedNewton）。
+///
+/// 迭代结构与 OpenSees 的 NewtonRaphson 同构：每迭代
+/// `K_t = assemble_tangent(u)`（ModifiedNewton 只在第 1 次迭代算）→ `R = P − f_int(u)` →
+/// 解 `K_ff Δu = R_f` → `u ← u + Δu` → `‖Δu‖₂ < tol` 则收敛。
+/// 超过 `max_iter` 未收敛 → 回滚到上一收敛步并返回 `FeaError::Convergence`。
+/// 收敛后写反力 `R = f_int − P` 并提交。
+pub fn run_newton_step(
+    domain: &mut Domain,
+    load_vector: &[f64],
+    solver: SolverKind,
+    algorithm: Algorithm,
+) -> Result<RunStats, FeaError> {
+    let (tol, max_iter, modified) = match algorithm {
+        Algorithm::NewtonRaphson { tol, max_iter } => (tol, max_iter, false),
+        Algorithm::ModifiedNewton { tol, max_iter } => (tol, max_iter, true),
+        Algorithm::Linear => return run_static_step(domain, load_vector, solver),
+    };
+    if !tol.is_finite() {
+        return Err(FeaError::NonFinite(format!("convergence tol = {tol}")));
+    }
+    if tol <= 0.0 {
+        return Err(FeaError::bad_args(format!(
+            "convergence tol must be > 0, got {tol}"
+        )));
+    }
+    if max_iter == 0 {
+        return Err(FeaError::bad_args("max_iter must be >= 1"));
+    }
+
+    let ndf = domain.ndf;
+    let order: Vec<Tag> = domain.node_order();
+    let ndof = order.len() * ndf;
+    if load_vector.len() != ndof {
+        return Err(FeaError::bad_args(format!(
+            "run_newton_step: load vector length {} != ndof {ndof}",
+            load_vector.len()
+        )));
+    }
+    if load_vector.iter().any(|v| !v.is_finite()) {
+        return Err(FeaError::NonFinite("load vector".to_string()));
+    }
+    let pos: BTreeMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
+    let (free_of, nfree) = free_dof_map(domain, &order)?;
+
+    let mut iterations = 0usize;
+    let mut last_norm = f64::INFINITY;
+    let mut converged = false;
+    let mut k_first: Option<Vec<(usize, usize, f64)>> = None;
+
+    while iterations < max_iter {
+        // ---- 切线刚度（完整 dof） ----
+        let k_full: Vec<(usize, usize, f64)> = if modified {
+            match &k_first {
+                Some(k) => k.clone(),
+                None => {
+                    let k = assemble_tangent(domain)?;
+                    k_first = Some(k.clone());
+                    k
+                }
+            }
+        } else {
+            assemble_tangent(domain)?
+        };
+
+        // ---- 内力 f_int(u)（按当前 trial 位移刷新单元状态） ----
+        let f_int = assemble_internal_force(domain, &pos)?;
+
+        // ---- 缩减残差 R_f = (P − f_int)_free ----
+        let mut rhs = vec![0.0f64; nfree];
+        for g in 0..ndof {
+            if let Some(f) = free_of[g] {
+                rhs[f] = load_vector[g] - f_int[g];
+            }
+        }
+
+        // ---- 解 K_ff Δu = R_f ----
+        let mut trip: Vec<(usize, usize, f64)> = Vec::with_capacity(k_full.len());
+        for (i, j, v) in &k_full {
+            if let (Some(a), Some(b)) = (free_of[*i], free_of[*j]) {
+                trip.push((a, b, *v));
+            }
+        }
+        let du = feajs_numerics::solve(solver, nfree, &trip, &rhs)?;
+
+        // ---- u ← u + Δu ----
+        let mut norm2 = 0.0f64;
+        for (i, tag) in order.iter().enumerate() {
+            let n = domain.node_mut(*tag)?;
+            for (d, disp) in n.disp.iter_mut().enumerate() {
+                let g = i * ndf + d;
+                if let Some(f) = free_of[g] {
+                    *disp += du[f];
+                    norm2 += du[f] * du[f];
+                }
+            }
+        }
+        iterations += 1;
+        last_norm = norm2.sqrt();
+        if last_norm < tol {
+            converged = true;
+            break;
+        }
+    }
+
+    if !converged {
+        // 不收敛 → 回滚到上一收敛步
+        domain.revert_to_last_commit()?;
+        return Err(FeaError::Convergence {
+            iter: iterations,
+            norm: last_norm,
+            test: "NormDispIncr",
+        });
+    }
+
+    // ---- 反力 R = f_int − P，再提交 ----
+    let f_int = assemble_internal_force(domain, &pos)?;
+    write_reactions(domain, &order, &f_int, load_vector)?;
+    domain.commit_state()?;
+
+    Ok(RunStats {
+        steps: 1,
+        iterations: vec![iterations],
         time: 0.0,
     })
 }

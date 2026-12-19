@@ -7,5 +7,8 @@ pub mod session;
 
 pub use session::{NodalLoad, PlainPattern, Session, SystemMatrix};
 
+// 静力算法（M2-02）
+pub use feajs_analysis::Algorithm;
+
 // 时间序列（M1 静力用）
 pub use feajs_core::{Constant, Linear, TimeSeries};

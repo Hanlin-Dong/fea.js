@@ -113,8 +113,9 @@ describe("L1 · multi-step LoadControl + TimeSeries", () => {
   it("bad options → badArgs / unimplemented / nonFinite", () => {
     const { m } = build(undefined);
     expectFeaError(() => m.analysis("static", { integrator: { kind: "Newmark" } } as any), "unimplemented");
+    // M2-02 起 NewtonRaphson/ModifiedNewton 已支持（见 l2_steel01.test.ts）；这里用仍未实现的算法
     expectFeaError(
-      () => m.analysis("static", { algorithm: { kind: "NewtonRaphson" } } as any),
+      () => m.analysis("static", { algorithm: { kind: "KrylovNewton" } } as any),
       "unimplemented",
     );
     expectFeaError(() => m.analysis("static", { numberer: "rcm" } as any), "unimplemented");

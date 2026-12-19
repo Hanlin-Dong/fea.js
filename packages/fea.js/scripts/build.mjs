@@ -2,6 +2,7 @@
 // Build fea.js: wasm-pack (node + web targets) → dist/, plus the thin JS entries.
 // M1: `version()` + Model/Node/Elastic/Truss/PlainPattern/Analysis/ElementRef + series/integrator/algorithm.
 // M2-01: Linear2D + ElasticBeamColumn2D (+ facade addElement dispatch).
+// M2-02: Steel01 + NewtonRaphson + ModifiedNewton.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -66,7 +67,7 @@ import * as wasm from "./wasm-node/feajs_wasm.js";
 ${fixShim}
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, Truss, Linear2D, ElasticBeamColumn2D, LinearSeries, ConstantSeries, LoadControl, Linear, PlainPattern, Analysis, ElementRef, version } = wasm;
+export const { Elastic, Steel01, Truss, Linear2D, ElasticBeamColumn2D, LinearSeries, ConstantSeries, LoadControl, Linear, NewtonRaphson, ModifiedNewton, PlainPattern, Analysis, ElementRef, version } = wasm;
 `,
 );
 
@@ -79,7 +80,7 @@ ${fixShim}
 export { init };
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, Truss, Linear2D, ElasticBeamColumn2D, LinearSeries, ConstantSeries, LoadControl, Linear, PlainPattern, Analysis, ElementRef, version } = wasm;
+export const { Elastic, Steel01, Truss, Linear2D, ElasticBeamColumn2D, LinearSeries, ConstantSeries, LoadControl, Linear, NewtonRaphson, ModifiedNewton, PlainPattern, Analysis, ElementRef, version } = wasm;
 `,
 );
 
@@ -92,7 +93,7 @@ export declare class Model {
   addNode(tag: number, ...coords: number[]): Node;
   addElement(el: Truss | ElasticBeamColumn2D): ElementRef;
   plainPattern(series?: LinearSeries | ConstantSeries): PlainPattern;
-  analysis(kind: "static", opts?: { solver?: SolverName; integrator?: LoadControl; algorithm?: Linear }): Analysis;
+  analysis(kind: "static", opts?: { solver?: SolverName; integrator?: LoadControl; algorithm?: Linear | NewtonRaphson | ModifiedNewton }): Analysis;
   reactions(): Float64Array;
   systemMatrix(): { n: number; values: Float64Array; rowIndices: Uint32Array; colIndices: Uint32Array };
 }
@@ -107,9 +108,17 @@ export declare class Node {
 export declare class Elastic {
   constructor(opts: { E: number });
   readonly E: number;
+  readonly kind: "Elastic";
+}
+export declare class Steel01 {
+  constructor(opts: { Fy: number; E: number; b: number });
+  readonly Fy: number;
+  readonly E: number;
+  readonly b: number;
+  readonly kind: "Steel01";
 }
 export declare class Truss {
-  constructor(opts: { i: Node; j: Node; A: number; material: Elastic });
+  constructor(opts: { i: Node; j: Node; A: number; material: Elastic | Steel01 });
   readonly kind: "Truss";
 }
 export declare class Linear2D {
@@ -138,6 +147,18 @@ export declare class LoadControl {
 export declare class Linear {
   constructor();
   readonly kind: "Linear";
+}
+export declare class NewtonRaphson {
+  constructor(opts?: { tol?: number; maxIter?: number });
+  readonly tol: number;
+  readonly maxIter: number;
+  readonly kind: "NewtonRaphson";
+}
+export declare class ModifiedNewton {
+  constructor(opts?: { tol?: number; maxIter?: number });
+  readonly tol: number;
+  readonly maxIter: number;
+  readonly kind: "ModifiedNewton";
 }
 export declare class PlainPattern {
   nodalLoad(node: Node, opts: { fx?: number; fy?: number; fz?: number; mx?: number; my?: number; mz?: number }): void;

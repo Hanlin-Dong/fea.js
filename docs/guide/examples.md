@@ -9,6 +9,7 @@ node examples/truss_3d.js
 node examples/multistep_loadcontrol.js
 node examples/queries.js
 node examples/cantilever_beam2d.js
+node examples/steel01_bar.js
 ```
 
 | 示例 | 内容 | 测试（读同一个 golden） | golden |
@@ -18,6 +19,7 @@ node examples/cantilever_beam2d.js
 | [`multistep_loadcontrol.js`](../../examples/multistep_loadcontrol.js) | 多步 LoadControl：`LinearSeries` / `ConstantSeries` / factor | `tests/js/l1_multistep.test.ts` | `tests/golden/L1_multistep.json` |
 | [`queries.js`](../../examples/queries.js) | 查询：`isFixed` / `systemMatrix` / `force` | `tests/js/l1_queries.test.ts` | —（解析值） |
 | [`cantilever_beam2d.js`](../../examples/cantilever_beam2d.js) | **M2** · `ElasticBeamColumn2D` + `Linear2D` 悬臂梁（`PL³/3EI`） | `tests/js/l2_beam2d.test.ts` | `tests/golden/L2_beam2d.json` |
+| [`steel01_bar.js`](../../examples/steel01_bar.js) | **M2-02** · `Steel01` + `NewtonRaphson` 单杆 5 步拉伸 | `tests/js/l2_steel01.test.ts` | `tests/golden/L2_steel01.json` |
 
 ## 1. `example1_1.js` · 2D 三杆桁架
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! wasm-bindgen 类导出（M1 第一片）：`Model` · `Node` · `Elastic` · `Truss` ·
-//! `PlainPattern` · `Analysis` · `ElementRef`。
+//! wasm-bindgen 类导出（M1 + M2）：`Model` · `Node` · `Elastic` · `Steel01` · `Truss` · `Linear2D` ·
+//! `ElasticBeamColumn2D` · `PlainPattern` · `Analysis` · `ElementRef` · 时间序列 / 积分器 / 算法对象。
 //!
 //! 设计（ADR-0004）：
 //! - 句柄 = `Rc<RefCell<Session>>` + tag；
@@ -10,9 +10,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use feajs_api::Session;
+use feajs_api::{Algorithm, Session};
 use feajs_core::{Constant as CoreConstant, FeaError, Linear as CoreLinear};
-use feajs_materials::Elastic as CoreElastic;
+use feajs_materials::{Elastic as CoreElastic, Steel01 as CoreSteel01};
 use feajs_numerics::SolverKind;
 use wasm_bindgen::prelude::*;
 
@@ -66,11 +66,11 @@ impl Model {
     /// `m.addTruss(new Truss({...})) → ElementRef`（通常经 facade `addElement(spec)` 按 `spec.kind` 分派）
     #[wasm_bindgen(js_name = addTruss)]
     pub fn add_truss_el(&self, el: &Truss) -> Result<ElementRef, JsValue> {
-        let material = CoreElastic::new(el.e).map_err(to_js_err)?;
+        let material = el.material().map_err(to_js_err)?;
         let tag = self
             .inner
             .borrow_mut()
-            .add_truss(el.i, el.j, el.a, Box::new(material))
+            .add_truss(el.i, el.j, el.a, material)
             .map_err(to_js_err)?;
         Ok(ElementRef {
             model: Rc::clone(&self.inner),
@@ -148,6 +148,7 @@ impl Model {
         }
         let mut solver = SolverKind::BandGeneral;
         let mut step_size = 1.0f64;
+        let mut algorithm = Algorithm::Linear;
         if let Some(o) = opts {
             if !o.is_undefined() && !o.is_null() {
                 if let Some(s) = get_prop(&o, "solver") {
@@ -204,18 +205,23 @@ impl Model {
                             ))
                         })?;
                     match k.as_str() {
-                        "Linear" => {}
+                        "Linear" => algorithm = Algorithm::Linear,
+                        "NewtonRaphson" => {
+                            let (tol, max_iter) =
+                                parse_algo_opts(Some(alg.clone()), "NewtonRaphson")?;
+                            algorithm = Algorithm::NewtonRaphson { tol, max_iter };
+                        }
+                        "ModifiedNewton" => {
+                            let (tol, max_iter) =
+                                parse_algo_opts(Some(alg.clone()), "ModifiedNewton")?;
+                            algorithm = Algorithm::ModifiedNewton { tol, max_iter };
+                        }
                         other
-                            if [
-                                "NewtonRaphson",
-                                "ModifiedNewton",
-                                "KrylovNewton",
-                                "NewtonLineSearch",
-                            ]
-                            .contains(&other) =>
+                            if ["KrylovNewton", "NewtonLineSearch", "BFGS", "Broyden"]
+                                .contains(&other) =>
                         {
                             return Err(to_js_err(FeaError::Unimplemented(format!(
-                                "algorithm {other:?}: M1 supports only Linear (nonlinear algorithms land in M2)"
+                                "algorithm {other:?}: not implemented yet (Linear / NewtonRaphson / ModifiedNewton only)"
                             ))));
                         }
                         other => {
@@ -239,6 +245,7 @@ impl Model {
             model: Rc::clone(&self.inner),
             solver,
             step_size,
+            algorithm,
         })
     }
 
@@ -376,19 +383,81 @@ impl Elastic {
     pub fn E(&self) -> f64 {
         self.e
     }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "Elastic".to_string()
+    }
+}
+
+/// `new Steel01({ Fy, E, b })` — 单轴双线性随动硬化钢（bilinear kinematic hardening）。
+#[wasm_bindgen]
+pub struct Steel01 {
+    fy: f64,
+    e: f64,
+    b: f64,
+}
+
+#[wasm_bindgen]
+impl Steel01 {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<Steel01, JsValue> {
+        let fy = get_f64(&opts, "Fy").map_err(to_js_err)?;
+        let e = get_f64(&opts, "E").map_err(to_js_err)?;
+        let b = get_f64(&opts, "b").map_err(to_js_err)?;
+        CoreSteel01::new(fy, e, b).map_err(to_js_err)?; // 校验
+        Ok(Steel01 { fy, e, b })
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn Fy(&self) -> f64 {
+        self.fy
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn E(&self) -> f64 {
+        self.e
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn b(&self) -> f64 {
+        self.b
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "Steel01".to_string()
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Truss
 // ---------------------------------------------------------------------------
 
-/// `new Truss({ i, j, A, material })` — 桁架单元规格对象。
+/// `Truss` 规格对象里存下的材料参数（`Elastic{ E }` 或 `Steel01{ Fy, E, b }`）。
+enum TrussMat {
+    Elastic { e: f64 },
+    Steel01 { fy: f64, e: f64, b: f64 },
+}
+
+/// `new Truss({ i, j, A, material })` — 桁架单元规格对象（`material`: `Elastic` 或 `Steel01`）。
 #[wasm_bindgen]
 pub struct Truss {
     i: i32,
     j: i32,
     a: f64,
-    e: f64,
+    mat: TrussMat,
+}
+
+impl Truss {
+    fn material(&self) -> Result<Box<dyn feajs_core::UniaxialMaterial>, FeaError> {
+        match &self.mat {
+            TrussMat::Elastic { e } => Ok(Box::new(CoreElastic::new(*e)?)),
+            TrussMat::Steel01 { fy, e, b } => Ok(Box::new(CoreSteel01::new(*fy, *e, *b)?)),
+        }
+    }
 }
 
 fn node_tag_from(v: &JsValue, what: &str) -> Result<i32, FeaError> {
@@ -422,16 +491,49 @@ impl Truss {
         let mat = get_prop(&opts, "material").ok_or_else(|| {
             to_js_err(FeaError::bad_args("Truss: option \"material\" is required"))
         })?;
-        let e = match get_prop(&mat, "E").and_then(|v| v.as_f64()) {
-            Some(e) => e,
-            None => {
-                return Err(to_js_err(FeaError::bad_args(
-                    "Truss: material must be an Elastic instance",
-                )))
+        let kind = get_prop(&mat, "kind")
+            .and_then(|v| v.as_string())
+            .ok_or_else(|| {
+                to_js_err(FeaError::bad_args(
+                    "Truss: material must be an Elastic or Steel01 instance",
+                ))
+            })?;
+        let mat = match kind.as_str() {
+            "Elastic" => {
+                let e = get_prop(&mat, "E")
+                    .and_then(|v| v.as_f64())
+                    .ok_or_else(|| {
+                        to_js_err(FeaError::bad_args("Truss: Elastic material needs E"))
+                    })?;
+                CoreElastic::new(e).map_err(to_js_err)?;
+                TrussMat::Elastic { e }
+            }
+            "Steel01" => {
+                let fy = get_prop(&mat, "Fy")
+                    .and_then(|v| v.as_f64())
+                    .ok_or_else(|| {
+                        to_js_err(FeaError::bad_args("Truss: Steel01 material needs Fy"))
+                    })?;
+                let e = get_prop(&mat, "E")
+                    .and_then(|v| v.as_f64())
+                    .ok_or_else(|| {
+                        to_js_err(FeaError::bad_args("Truss: Steel01 material needs E"))
+                    })?;
+                let b = get_prop(&mat, "b")
+                    .and_then(|v| v.as_f64())
+                    .ok_or_else(|| {
+                        to_js_err(FeaError::bad_args("Truss: Steel01 material needs b"))
+                    })?;
+                CoreSteel01::new(fy, e, b).map_err(to_js_err)?;
+                TrussMat::Steel01 { fy, e, b }
+            }
+            other => {
+                return Err(to_js_err(FeaError::bad_args(format!(
+                    "Truss: unsupported material kind {other:?} (expected Elastic or Steel01)"
+                ))))
             }
         };
-        CoreElastic::new(e).map_err(to_js_err)?;
-        Ok(Truss { i, j, a, e })
+        Ok(Truss { i, j, a, mat })
     }
 
     #[wasm_bindgen(getter)]
@@ -603,6 +705,7 @@ pub struct Analysis {
     model: Rc<RefCell<Session>>,
     solver: SolverKind,
     step_size: f64,
+    algorithm: Algorithm,
 }
 
 #[wasm_bindgen]
@@ -623,7 +726,7 @@ impl Analysis {
         let stats = self
             .model
             .borrow_mut()
-            .run_static(self.solver, steps as usize, self.step_size)
+            .run_static_with(self.solver, steps as usize, self.step_size, self.algorithm)
             .map_err(to_js_err)?;
 
         let obj = js_sys::Object::new();
@@ -811,6 +914,111 @@ pub(crate) fn single_dof(v: &JsValue, ndm: usize, ndf: usize) -> Result<usize, F
     Err(FeaError::bad_args(
         "dof must be a string name or 1-based number",
     ))
+}
+
+// ---------------------------------------------------------------------------
+// 非线性算法对象（M2-02）：NewtonRaphson / ModifiedNewton
+// ---------------------------------------------------------------------------
+
+/// 解析 `{ tol?, maxIter? }`：默认 `tol = 1e-10`、`maxIter = 30`。
+fn parse_algo_opts(opts: Option<JsValue>, what: &str) -> Result<(f64, usize), JsValue> {
+    let mut tol = 1e-10f64;
+    let mut max_iter = 30usize;
+    if let Some(o) = opts {
+        if !o.is_undefined() && !o.is_null() {
+            if let Some(v) = opt_f64(&o, "tol").map_err(to_js_err)? {
+                tol = v;
+            }
+            if let Some(v) = opt_f64(&o, "maxIter").map_err(to_js_err)? {
+                if !v.is_finite() {
+                    return Err(to_js_err(FeaError::NonFinite(format!(
+                        "{what}: maxIter = {v}"
+                    ))));
+                }
+                if v.fract() != 0.0 || v < 1.0 {
+                    return Err(to_js_err(FeaError::bad_args(format!(
+                        "{what}: maxIter must be an integer >= 1, got {v}"
+                    ))));
+                }
+                max_iter = v as usize;
+            }
+        }
+    }
+    if !tol.is_finite() {
+        return Err(to_js_err(FeaError::NonFinite(format!(
+            "{what}: tol = {tol}"
+        ))));
+    }
+    if tol <= 0.0 {
+        return Err(to_js_err(FeaError::bad_args(format!(
+            "{what}: tol must be > 0, got {tol}"
+        ))));
+    }
+    Ok((tol, max_iter))
+}
+
+/// `new NewtonRaphson({ tol?, maxIter? })` — 全 Newton-Raphson（默认 tol=1e-10, maxIter=30）。
+#[wasm_bindgen]
+pub struct NewtonRaphson {
+    tol: f64,
+    max_iter: usize,
+}
+
+#[wasm_bindgen]
+impl NewtonRaphson {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: Option<JsValue>) -> Result<NewtonRaphson, JsValue> {
+        let (tol, max_iter) = parse_algo_opts(opts, "NewtonRaphson")?;
+        Ok(NewtonRaphson { tol, max_iter })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn tol(&self) -> f64 {
+        self.tol
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn maxIter(&self) -> f64 {
+        self.max_iter as f64
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "NewtonRaphson".to_string()
+    }
+}
+
+/// `new ModifiedNewton({ tol?, maxIter? })` — 修正 Newton（每步复用第一次迭代的切线）。
+#[wasm_bindgen]
+pub struct ModifiedNewton {
+    tol: f64,
+    max_iter: usize,
+}
+
+#[wasm_bindgen]
+impl ModifiedNewton {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: Option<JsValue>) -> Result<ModifiedNewton, JsValue> {
+        let (tol, max_iter) = parse_algo_opts(opts, "ModifiedNewton")?;
+        Ok(ModifiedNewton { tol, max_iter })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn tol(&self) -> f64 {
+        self.tol
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn maxIter(&self) -> f64 {
+        self.max_iter as f64
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "ModifiedNewton".to_string()
+    }
 }
 
 // ---------------------------------------------------------------------------
