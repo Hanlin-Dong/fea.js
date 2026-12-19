@@ -1,0 +1,16 @@
+{
+  "name": "feajs-monorepo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:js": "pnpm --filter fea.js build",
+    "dev:web": "pnpm --filter feajs-web dev",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "fea.js": "workspace:*",
+    "vitest": "^5.1.2"
+  },
+  "packageManager": "pnpm@12.15.0"
+}

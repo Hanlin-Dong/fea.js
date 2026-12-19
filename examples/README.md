@@ -1,0 +1,59 @@
+# fea.js examples
+
+可运行示例（ESM，`import ... from "fea.js"`）。每个示例都有对应的 golden 对拍测试。
+
+| 文件 | 内容 | 测试 | golden |
+|---|---|---|---|
+| [`example1_1.js`](example1_1.js) | Example 1.1 · 2D 三杆桁架（`ndm=2, ndf=2`），单步线弹性静力 | `tests/js/l1_example1_1.test.ts` | `tests/golden/L1_example1_1.json` |
+| [`truss_3d.js`](truss_3d.js) | 3D 三脚架桁架（`ndm=3, ndf=3`），单步线弹性静力 | `tests/js/l1_truss_3d.test.ts` | `tests/golden/L1_truss_3d.json` |
+| [`multistep_loadcontrol.js`](multistep_loadcontrol.js) | 多步 LoadControl：`LinearSeries`（默认）/ `ConstantSeries` / `LinearSeries({factor})` 时间序列 | `tests/js/l1_multistep.test.ts` | `tests/golden/L1_multistep.json` |
+| [`queries.js`](queries.js) | 查询类 API：`n.isFixed()` · `m.systemMatrix()` · `e.force()` | `tests/js/l1_queries.test.ts` | —（解析值 + golden 反力） |
+
+## 运行
+
+```bash
+# 一次：装 JS 依赖 + 构建 wasm 包（需要 ~/.cargo/bin 在 PATH 里）
+pnpm install
+pnpm build:js
+
+node examples/example1_1.js
+node examples/truss_3d.js
+```
+
+## 预期输出
+
+```text
+$ node examples/example1_1.js
+run(1): ok=true steps=1 iterations=[1]
+node 4 disp  : [0.530093, -0.177894]
+reactions    : [-26.361113, -35.148151, -34.527793, 46.037058, -39.111093, 39.111093]  (nodes 1,2,3 × ux,uy; node 4 free ⇒ ≈0)
+axial forces : [43.935189, -57.546322, -55.311439]  (tension +)
+```
+
+```
+$ node examples/truss_3d.js
+apex disp (ux, uy, uz): [0.002015, 0.000437, -0.001344]
+reactions (nodes 1–3) : [0.625000, 0.625000, 1.250000, -12.500000, 7.500000, 15.000000, 1.875000, -3.125000, 3.750000]
+axial forces          : [-1.5309, -20.9165, -5.2291]
+```
+
+```
+$ node examples/multistep_loadcontrol.js
+LinearSeries (default)   : [ 1, 2, 3 ]
+ConstantSeries           : [ 1, 1, 1 ]
+LinearSeries({factor: 2}) : [ 2, 4, 6 ]
+```
+
+```
+$ node examples/queries.js
+n1.isFixed('ux') = true   n1.isFixed(2) = true
+n2.isFixed('ux') = false   n2.isFixed('uy') = true
+systemMatrix: n=4, triplets=4
+  K[0, 0] = 50
+  K[0, 2] = -50
+  K[2, 0] = -50
+  K[2, 2] = 50
+n2.disp()      = [ 1, 0 ]
+e.axialForce() = 50
+e.force()      = [ -50, 0, 50, 0 ]
+```

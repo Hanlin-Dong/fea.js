@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! 核心 trait：`UniaxialMaterial`、`Element` + 元素求解上下文 `ElemCtx`。
+//!
+//! 约定见 `docs/02-feajs-开发计划.md` §3.4：
+//! - 填缓冲（`out: &mut Matrix/Vector`）而不是返回引用；
+//! - `clone_box` 对应 OpenSees 的 `getCopy`；
+//! - 单元只存 `Tag`，不持有节点/材料引用；上下文由 `Domain` 拆字段借出。
+
+use std::collections::BTreeMap;
+
+use crate::{FeaError, Matrix, Node, Tag, Vector};
+
+/// 元素求解上下文（可变：材料 trial 状态会变；节点位移可读可写）。
+pub struct ElemCtx<'a> {
+    pub nodes: &'a mut BTreeMap<Tag, Node>,
+    pub ndm: usize,
+    pub ndf: usize,
+}
+
+/// 单轴材料（Elastic / Steel01 / Concrete01 / …）。
+pub trait UniaxialMaterial: Send {
+    fn type_name(&self) -> &'static str;
+    fn set_trial_strain(&mut self, strain: f64, rate: f64) -> Result<(), FeaError>;
+    fn strain(&self) -> f64;
+    fn stress(&self) -> f64;
+    fn tangent(&self) -> f64;
+    fn initial_tangent(&self) -> f64;
+    fn commit_state(&mut self) -> Result<(), FeaError>;
+    fn revert_to_last_commit(&mut self) -> Result<(), FeaError>;
+    fn revert_to_start(&mut self) -> Result<(), FeaError>;
+    fn clone_box(&self) -> Box<dyn UniaxialMaterial>;
+}
+
+/// 单元（Truss / ElasticBeamColumn / …）。
+pub trait Element: Send {
+    fn type_name(&self) -> &'static str;
+    fn tag(&self) -> Tag;
+    fn node_tags(&self) -> Vec<Tag>;
+    /// 单元自由度数（= node_tags().len() · ndf）。
+    fn num_dof(&self) -> usize;
+    /// 由节点 trial 位移更新单元内部状态（含材料的 trial 应变）。
+    fn update(&mut self, ctx: &mut ElemCtx) -> Result<(), FeaError>;
+    /// 切线刚度矩阵（全局坐标，`num_dof × num_dof`，行主序，写进 `out`）。
+    fn tangent_stiff(&mut self, ctx: &mut ElemCtx, out: &mut Matrix) -> Result<(), FeaError>;
+    /// 抗力向量（长度 `num_dof`）：`K_e·d` 的等价节点力（见 spec 式 (4)）。
+    fn resisting_force(&mut self, ctx: &mut ElemCtx, out: &mut Vector) -> Result<(), FeaError>;
+    fn commit_state(&mut self) -> Result<(), FeaError>;
+    fn revert_to_last_commit(&mut self) -> Result<(), FeaError>;
+    fn revert_to_start(&mut self) -> Result<(), FeaError>;
+    /// 杆轴力（受拉为正）—— 仅一维单元（truss）有；其他类型返回 None。
+    fn axial_force(&self) -> Option<f64> {
+        None
+    }
+    fn clone_box(&self) -> Box<dyn Element>;
+}

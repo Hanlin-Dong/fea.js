@@ -1,0 +1,27 @@
+# ADR-0004 · wasm 绑定：wasm-bindgen 类 + 薄 TS facade，单线程
+
+- 状态：**Accepted**（2026-12-18）
+- 相关：[`../02-feajs-开发计划.md`](../02-feajs-开发计划.md) §3.10
+
+## 决策
+
+- `#[wasm_bindgen]` 导出类：`Model`、`Node`、`Element` 句柄、材料/截面类、`FeaError`。
+- 句柄内部：`Rc<RefCell<Session>>` + `Tag`；每个方法 `borrow()` 一次，不持借回调 JS。
+- 选项对象经 `serde-wasm-bindgen`；错误 `Result<T, FeaError>` → JS 异常（`js_sys::Error` + `name="FeaError"` + `code`）。
+- `Vec<f64>` → `Float64Array`（复制）；批量读接口减少跨界。
+- wasm-bindgen 不支持类继承 → 一个类型一个类；TS facade 保留精确类型。
+- 单线程 wasm（无 COOP/COEP）；求解放 Web Worker。
+- 体积预算：`opt-level="z"` + lto + `wasm-opt -Oz` + `panic="abort"`；raw ≤1.5 MB / gz ≤500 KB（M5 门槛）。
+
+## M1 落地补充（2026-12-18）
+
+- 句柄类：`Model/Node/PlainPattern/Analysis/ElementRef` 持 `Rc<RefCell<Session>>`（`ElementRef` 另带 tag）；`Elastic/Truss` 是无状态的规格对象。
+- wasm-bindgen 0.2.130 **导出函数不支持变参 `&[JsValue]`** → 变参由 JS facade 收成数组（`Node.__fix`、`Model.addNode(tag, arr)`）。
+- `&Truss` / `&Node` 作为方法参数可用（不需要 clone 句柄）。
+- 错误：`to_js_err` 造 `js_sys::Error`，`name="FeaError"`、`code=err.code()`。
+
+## M1 落地补充 2（2026-12-19）
+
+- 新导出类：`LinearSeries` / `ConstantSeries`（TimeSeries）· `LoadControl`（integrator）· `Linear`（algorithm）；均带 `kind` getter，供 Rust 侧用 `Reflect::get(..,"kind")` 判别。
+- 删除 M0 探针 `spike_llt`（wasm 体积/速度 spike 已定稿，见 ADR-0002）；基准保留为 `crates/feajs-numerics/examples/bench_sparse.rs`。
+- JS 测试改用 **vitest**：`tests/js/*.test.ts`（`pnpm test`，root `vitest.config.ts`）；旧 `node tests/js/*.mjs` 脚本已删。

@@ -1,0 +1,17 @@
+[package]
+name = "feajs-wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasm-bindgen.workspace = true
+js-sys.workspace = true
+feajs-core.workspace = true
+feajs-materials.workspace = true
+feajs-numerics.workspace = true
+feajs-api.workspace = true

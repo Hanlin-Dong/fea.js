@@ -1,0 +1,5 @@
+# Python 3.12 (openseespy 3.8.0.0 on Windows links python312.dll)
+# Dev-only oracle environment — NOT shipped, NOT a runtime dependency.
+openseespy==3.8.0.0
+openseespywin==3.8.0.0 ; sys_platform == "win32"
+numpy>=2.0

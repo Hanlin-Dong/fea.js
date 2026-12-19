@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! `Session` — 引擎门面（typed 方法）；`feajs-wasm` 与未来的 CLI 共用。
+//!
+//! M1 第一片：`new` · `add_node` · `fix_node` · `add_truss` · `plain_pattern` ·
+//! `nodal_load` · `run_static` · 结果读取（位移 / 反力 / 轴力）。
+
+use feajs_analysis::{assemble_tangent, run_static_step, RunStats};
+use feajs_core::{Domain, ElemCtx, FeaError, Linear, Tag, TimeSeries, UniaxialMaterial, Vector};
+use feajs_elements::Truss;
+use feajs_numerics::SolverKind;
+
+/// 坐标格式的稀疏矩阵：`(n, [(row, col, value)])`（0-based；同一位置可多条，相加）。
+pub type SystemMatrix = (usize, Vec<(usize, usize, f64)>);
+
+/// 节点荷载（`values` 长度 = ndf）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodalLoad {
+    pub node: Tag,
+    pub values: Vec<f64>,
+}
+
+/// Plain 荷载模式：`P(t) = load_factor · series.factor_at(t) · p_load`。
+pub struct PlainPattern {
+    /// 模式因子（`-fact`，默认 1）。
+    pub load_factor: f64,
+    /// 时间序列（`Linear` 默认：factor(t) = t）。
+    pub series: Box<dyn TimeSeries>,
+    pub loads: Vec<NodalLoad>,
+}
+
+/// 引擎会话：模型 + 荷载模式 + 分析参数。
+pub struct Session {
+    pub domain: Domain,
+    pub patterns: Vec<PlainPattern>,
+    /// 伪时间 t（LoadControl 每步 +stepSize；v0.1 固定 +1）。
+    pub time: f64,
+    next_elem_tag: Tag,
+}
+
+impl Session {
+    /// 新建模型（`ndm` 1..=3，`ndf` 1..=6）。
+    pub fn new(ndm: usize, ndf: usize) -> Result<Self, FeaError> {
+        Ok(Self {
+            domain: Domain::new(ndm, ndf)?,
+            patterns: Vec::new(),
+            time: 0.0,
+            next_elem_tag: 1,
+        })
+    }
+
+    /// `addNode(tag, ...coords)`。
+    pub fn add_node(&mut self, tag: Tag, coords: &[f64]) -> Result<(), FeaError> {
+        self.domain.add_node(tag, coords.to_vec())
+    }
+
+    /// 固定节点的若干 dof（0-based）。
+    pub fn fix_node(&mut self, tag: Tag, dofs: &[usize]) -> Result<(), FeaError> {
+        let node = self.domain.node_mut(tag)?;
+        for &d in dofs {
+            if d >= node.ndf {
+                return Err(FeaError::bad_args(format!(
+                    "node {tag}: dof index {d} out of range (ndf = {})",
+                    node.ndf
+                )));
+            }
+            node.fixed[d] = true;
+        }
+        Ok(())
+    }
+
+    /// 添加 `Truss` 单元（自动分配 tag：1, 2, 3…）；材料按 `clone_box` 归单元所有。
+    pub fn add_truss(
+        &mut self,
+        i: Tag,
+        j: Tag,
+        a: f64,
+        material: Box<dyn UniaxialMaterial>,
+    ) -> Result<Tag, FeaError> {
+        let tag = self.next_elem_tag;
+        let ndm = self.domain.ndm;
+        let ndf = self.domain.ndf;
+        let truss = Truss::new(tag, i, j, a, ndm, ndf, material)?;
+        self.domain.add_element(Box::new(truss))?;
+        self.next_elem_tag += 1;
+        Ok(tag)
+    }
+
+    /// 新建一个 Plain 荷载模式（默认时间序列 `Linear{factor:1}`），返回其下标。
+    pub fn plain_pattern(&mut self) -> usize {
+        self.plain_pattern_with(Box::new(Linear::default()))
+    }
+
+    /// 新建一个 Plain 荷载模式，指定时间序列（`Linear` / `Constant`）。
+    pub fn plain_pattern_with(&mut self, series: Box<dyn TimeSeries>) -> usize {
+        self.patterns.push(PlainPattern {
+            load_factor: 1.0,
+            series,
+            loads: Vec::new(),
+        });
+        self.patterns.len() - 1
+    }
+
+    /// 在某个 Plain 模式上加节点荷载。`values` 长度必须 = ndf。
+    pub fn nodal_load(
+        &mut self,
+        pattern: usize,
+        node: Tag,
+        values: Vec<f64>,
+    ) -> Result<(), FeaError> {
+        let ndf = self.domain.ndf;
+        if values.len() != ndf {
+            return Err(FeaError::bad_args(format!(
+                "nodal_load: expected {ndf} values, got {}",
+                values.len()
+            )));
+        }
+        if values.iter().any(|v| !v.is_finite()) {
+            return Err(FeaError::NonFinite("nodal load".to_string()));
+        }
+        self.domain.node(node)?; // 节点必须存在
+        self.patterns
+            .get_mut(pattern)
+            .ok_or_else(|| FeaError::bad_args(format!("unknown pattern {pattern}")))?
+            .loads
+            .push(NodalLoad { node, values });
+        Ok(())
+    }
+
+    /// 一步 LoadControl：`t += stepSize` → 施加 `P(t)` → 求解 → 提交。
+    ///
+    /// （OpenSees 实测语义：静力 `LoadControl` 每步伪时间 `t += stepSize`（默认 1）；
+    /// 荷载 = `pattern_factor · series.factor_at(t) · p`，没有额外的 λ 乘子。
+    /// `Linear` 序列 ⇒ 荷载 ∝ t ⇒ 线性静力下位移逐步线性增长；`Constant` ⇒ 荷载恒定。）
+    pub fn run_static_step(
+        &mut self,
+        solver: SolverKind,
+        step_size: f64,
+    ) -> Result<RunStats, FeaError> {
+        if !step_size.is_finite() {
+            return Err(FeaError::NonFinite(format!(
+                "LoadControl: stepSize = {step_size}"
+            )));
+        }
+        if step_size == 0.0 {
+            return Err(FeaError::bad_args("LoadControl: stepSize must be non-zero"));
+        }
+        self.time += step_size;
+        let p = self.assemble_load_vector()?;
+        match run_static_step(&mut self.domain, &p, solver) {
+            Ok(mut stats) => {
+                stats.time = self.time;
+                Ok(stats)
+            }
+            Err(e) => {
+                // 求解失败：domain 已由 run_static_step 回滚；伪时间也退回上一步
+                self.time -= step_size;
+                Err(e)
+            }
+        }
+    }
+
+    /// 连续 `steps` 步（`a.run(n)`），步长 `step_size`（LoadControl）。
+    pub fn run_static(
+        &mut self,
+        solver: SolverKind,
+        steps: usize,
+        step_size: f64,
+    ) -> Result<RunStats, FeaError> {
+        let mut total = RunStats::default();
+        for _ in 0..steps {
+            let s = self.run_static_step(solver, step_size)?;
+            total.steps += 1;
+            total.iterations.extend(s.iterations);
+        }
+        total.time = self.time;
+        Ok(total)
+    }
+
+    /// 装配当前时刻的全局荷载向量：`P = Σ_patterns load_factor · series.factor_at(time) · p_load`
+    /// （节点 tag 升序 × ndf）。
+    fn assemble_load_vector(&self) -> Result<Vec<f64>, FeaError> {
+        let ndf = self.domain.ndf;
+        let order = self.domain.node_order();
+        let mut p = vec![0.0f64; order.len() * ndf];
+        let pos: std::collections::BTreeMap<Tag, usize> =
+            order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
+        for pat in &self.patterns {
+            let f = pat.load_factor * pat.series.factor_at(self.time);
+            for ld in &pat.loads {
+                let idx = pos[&ld.node];
+                for d in 0..ndf {
+                    p[idx * ndf + d] += f * ld.values[d];
+                }
+            }
+        }
+        Ok(p)
+    }
+
+    /// 当前位移（trial = 已提交值；长度 ndf）。
+    pub fn node_disp(&self, tag: Tag) -> Result<Vec<f64>, FeaError> {
+        Ok(self.domain.node(tag)?.disp.clone())
+    }
+
+    /// 反力向量：节点 tag 升序 × ndf。
+    pub fn reactions(&self) -> Vec<f64> {
+        let mut r = Vec::with_capacity(self.domain.num_dof());
+        for n in self.domain.nodes.values() {
+            r.extend_from_slice(&n.reaction);
+        }
+        r
+    }
+
+    /// 杆轴力（受拉为正）。
+    pub fn axial_force(&self, tag: Tag) -> Result<f64, FeaError> {
+        let el = self.domain.elements.get(&tag).ok_or(FeaError::NotFound {
+            kind: "element",
+            tag,
+        })?;
+        el.axial_force().ok_or_else(|| {
+            FeaError::Unimplemented(format!(
+                "element {tag} ({}) has no axialForce",
+                el.type_name()
+            ))
+        })
+    }
+
+    /// 单元的全局节点力向量（`K_e d`，长度 `2·ndf`；仅前 `ndm` 个平动分量非零）。
+    ///
+    /// 对 `Truss`：`[−N c; +N c]`（与 `axialForce()` 同状态）。
+    pub fn element_force(&mut self, tag: Tag) -> Result<Vec<f64>, FeaError> {
+        let Domain {
+            nodes,
+            elements,
+            ndm,
+            ndf,
+            ..
+        } = &mut self.domain;
+        let (ndm_v, ndf_v) = (*ndm, *ndf);
+        let el = elements.get_mut(&tag).ok_or(FeaError::NotFound {
+            kind: "element",
+            tag,
+        })?;
+        let mut ctx = ElemCtx {
+            nodes,
+            ndm: ndm_v,
+            ndf: ndf_v,
+        };
+        let nd = el.num_dof();
+        let mut f = Vector::zeros(nd);
+        el.resisting_force(&mut ctx, &mut f)?;
+        Ok(f.as_slice().to_vec())
+    }
+
+    /// 全局切线刚度（**完整 dof**：节点 tag 升序 × ndf）→ `(n, triplets)`。
+    ///
+    /// 会调用每个单元的 `update`（按当前位移刷新材料 trial 状态）；不改 commit 状态。
+    pub fn system_matrix(&mut self) -> Result<SystemMatrix, FeaError> {
+        let n = self.domain.num_dof();
+        let triplets = assemble_tangent(&mut self.domain)?;
+        Ok((n, triplets))
+    }
+
+    /// 某节点的某个 dof（0-based）是否固定。
+    pub fn is_fixed(&self, tag: Tag, dof: usize) -> Result<bool, FeaError> {
+        let n = self.domain.node(tag)?;
+        if dof >= n.ndf {
+            return Err(FeaError::bad_args(format!(
+                "node {tag}: dof {dof} out of range (ndf = {})",
+                n.ndf
+            )));
+        }
+        Ok(n.fixed[dof])
+    }
+}

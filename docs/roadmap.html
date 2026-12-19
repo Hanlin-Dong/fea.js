@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fea.js · 开发路线图</title>
+<style>
+  :root{
+    --bg:#f5f6f8; --panel:#ffffff; --ink:#17202a; --muted:#5b6775; --line:#dfe3e8;
+    --accent:#0f766e; --accent2:#4338ca; --warn:#b45309; --ok:#15803d;
+    --chip:#eef2f7; --code:#f0f3f7;
+    --shadow:0 1px 2px rgba(16,24,40,.05),0 8px 24px rgba(16,24,40,.06);
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#0e1319; --panel:#151c25; --ink:#e7edf4; --muted:#93a1b3; --line:#26313d;
+      --accent:#2dd4bf; --accent2:#a5b4fc; --warn:#fbbf24; --ok:#4ade80;
+      --chip:#1c2632; --code:#101821;
+      --shadow:0 1px 2px rgba(0,0,0,.5),0 10px 30px rgba(0,0,0,.35);
+    }
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);
+    font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    font-size:15px;line-height:1.55;-webkit-font-smoothing:antialiased}
+  main{max-width:1060px;margin:0 auto;padding:28px 22px 64px}
+  header.hero{padding:8px 0 22px;border-bottom:1px solid var(--line)}
+  .kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--accent);font-weight:700}
+  h1{font-size:34px;line-height:1.15;margin:6px 0 6px;letter-spacing:-.01em}
+  h1 small{font-size:15px;font-weight:500;color:var(--muted);letter-spacing:0}
+  .sub{color:var(--muted);max-width:830px;margin:0}
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:10px;margin:20px 0 4px}
+  .stat{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px;box-shadow:var(--shadow)}
+  .stat b{display:block;font-size:24px;line-height:1.1;font-variant-numeric:tabular-nums}
+  .stat span{font-size:12px;color:var(--muted)}
+  h2{font-size:20px;margin:38px 0 4px;letter-spacing:-.01em}
+  h2 .n{display:inline-block;font-size:12px;color:var(--accent);border:1px solid currentColor;border-radius:6px;padding:1px 6px;margin-right:8px;vertical-align:2px;font-weight:600}
+  .lead{color:var(--muted);margin:0 0 14px}
+  .cards4{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 16px;box-shadow:var(--shadow)}
+  .card h3{margin:0 0 4px;font-size:15px}
+  .card p{margin:0;color:var(--muted);font-size:13.5px}
+  .card .tag{font-size:11px;font-weight:700;color:var(--accent);letter-spacing:.06em}
+  .arch{display:grid;gap:8px;margin-top:6px}
+  .layer{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:10px;padding:10px 14px;box-shadow:var(--shadow)}
+  .layer .lt{font-weight:700;font-size:14px}
+  .layer .ld{color:var(--muted);font-size:13px}
+  .layer.consumer{border-left-color:var(--accent2)}
+  .layer.core{border-left-color:var(--ok)}
+  .layer.num{border-left-color:var(--warn)}
+  .arch .arrow{text-align:center;color:var(--muted);font-size:12px;line-height:1;margin:-2px 0}
+  .mono{font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;font-size:12.5px;background:var(--code);padding:1px 5px;border-radius:5px}
+  pre.code{background:var(--code);border:1px solid var(--line);border-radius:12px;padding:12px 14px;overflow:auto;font-size:12.5px;line-height:1.5;margin:8px 0 0}
+  pre.code code{font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace}
+  .road{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-top:8px}
+  .ms{position:relative;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 14px 12px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:6px}
+  .ms .top{display:flex;align-items:baseline;gap:8px}
+  .ms .id{font-weight:800;font-size:18px;color:var(--accent)}
+  .ms .wk{margin-left:auto;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+  .ms h4{margin:0;font-size:15px}
+  .ms p{margin:0;font-size:13px;color:var(--muted)}
+  .ms .gate{font-size:12.5px;border-top:1px dashed var(--line);padding-top:6px;margin-top:auto;color:var(--ink)}
+  .ms .gate b{color:var(--ok);font-weight:700}
+  .ms.m1{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent),var(--shadow)}
+  .ms.m7{border-style:dashed;opacity:.92}
+  .bar{height:8px;border-radius:99px;background:var(--chip);overflow:hidden}
+  .bar i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),var(--accent2))}
+  .tblwrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--panel);box-shadow:var(--shadow)}
+  table{border-collapse:collapse;width:100%;font-size:13.5px}
+  th,td{padding:8px 12px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;font-weight:700}
+  tr:last-child td{border-bottom:0}
+  td.lv{font-weight:700;white-space:nowrap}
+  .pill{display:inline-block;font-size:11.5px;font-weight:700;padding:1px 7px;border-radius:99px;background:var(--chip);white-space:nowrap}
+  .pill.on{background:var(--accent);color:#fff}
+  @media (prefers-color-scheme: dark){ .pill.on{color:#06201d} }
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  @media (max-width:720px){ .two{grid-template-columns:1fr} h1{font-size:27px} }
+  .klist{margin:6px 0 0;padding-left:18px;color:var(--muted);font-size:13.5px}
+  .klist b{color:var(--ink)}
+  footer{margin-top:44px;padding-top:14px;border-top:1px solid var(--line);color:var(--muted);font-size:12.5px}
+</style>
+</head>
+<body>
+<main>
+
+<header class="hero">
+  <div class="kicker">fea.js · v0.1 路线图 · 计划 v0.2（2026-12-18）</div>
+  <h1>在浏览器里 <span class="mono" style="font-size:.6em">new Model()</span> 就能算结构 <small>· fea.js：Rust 内核 → WASM → npm 有限元库</small></h1>
+  <p class="sub">用 Rust 渐进式重写 OpenSees 的可计算内核子集，编译到 WASM，做成 npm 包 <b>fea.js</b>。<b>JS 类 API 是唯一对外接口</b>（wasm-bindgen 类 + 薄 TS facade）——没有命令解析器、没有 OpenSeesPy 兼容层、没有 Python 绑定。目标商用；内核 clean-room 独立实现。</p>
+  <pre class="code"><code>import { Model, Elastic, Truss } from "fea.js";
+
+const m = new Model({ ndm: 2, ndf: 2 });
+const n1 = m.addNode(1, 0, 0), n2 = m.addNode(2, 100, 0), n3 = m.addNode(3, 200, 0);
+n1.fix("ux", "uy");
+m.addElement(new Truss({ i: n1, j: n2, A: 10, material: new Elastic({ E: 29000 }) }));
+m.addElement(new Truss({ i: n2, j: n3, A: 10, material: new Elastic({ E: 29000 }) }));
+m.plainPattern().nodalLoad(n3, { fx: 10 });
+const r = m.analysis("static").run(1);   // { ok: true, steps: 1, iterations: [...], time }
+n3.disp();                                // Float64Array(2)</code></pre>
+  <div class="stats">
+    <div class="stat"><b>6,385</b><span>上游文件 / 162 MB 工作树</span></div>
+    <div class="stat"><b>1.36M</b><span>SRC 行数（C++/H，wc -l）</span></div>
+    <div class="stat"><b>318</b><span>Element 类（46 组）</span></div>
+    <div class="stat"><b>80</b><span>UniaxialMaterial 类</span></div>
+    <div class="stat"><b>235</b><span>原 OpenSeesPy 命令（→ 只作功能核对）</span></div>
+    <div class="stat"><b>23 周</b><span>单人全职到 v0.1（含缓冲 ≈28 周）</span></div>
+    <div class="stat"><b>0</b><span>命令解析器 · Python 绑定（全部砍掉）</span></div>
+  </div>
+</header>
+
+<h2><span class="n">1</span>四条策略</h2>
+<p class="lead">为什么不是「先把类都写出来」：318 个单元、80 个材料，横向铺开是一条没有验证的长隧道。</p>
+<div class="cards4">
+  <div class="card"><div class="tag">VERTICAL SLICE</div><h3>纵向切片</h3><p>M1 只做 <span class="mono">Truss</span> + <span class="mono">Elastic</span> + Static + Linear + LoadControl，但整条链路打通。每片可独立交付、随时停下。</p></div>
+  <div class="card"><div class="tag">ORACLE DIFF</div><h3>测试阶梯 + 对拍</h3><p>自写测试（Rust 单测 + vitest）。数值用 OpenSeesPy 生成 golden 对拍（仅开发环境）。上游 tests 只当场景清单，不移植、不分发。</p></div>
+  <div class="card"><div class="tag">TRAIT + REGISTRY</div><h3>trait 为轴、插件为翼</h3><p>8 个核心 trait 是唯一扩展点。内置实现 = 编译进二进制的插件；外部 = dylib / WASM / JS class，走同一张注册表。</p></div>
+  <div class="card"><div class="tag">JS CLASS API ONLY</div><h3>JS 类 API —— 唯一接口</h3><p><span class="mono">new Model({ndm, ndf})</span> → <span class="mono">m.addNode(…)</span> → <span class="mono">m.addElement(new Truss({…}))</span> → <span class="mono">m.analysis("static").run(1)</span>。<span class="mono">Float64Array</span> 返回值，<span class="mono">FeaError</span> 异常。</p></div>
+</div>
+
+<h2><span class="n">2</span>架构（一张图）</h2>
+<div class="arch">
+  <div class="layer consumer"><div class="lt">消费层</div><div class="ld">apps/web（TS + Three.js + Web Worker）· npm 用户代码 · feajs-cli（原生，跑 JS/JSON 模型）· Node 22+</div></div>
+  <div class="arrow">▲ wasm-bindgen 类导出 + 薄 TS facade（选项对象 / 类型 / .d.ts）</div>
+  <div class="layer"><div class="lt">feajs-wasm</div><div class="ld"><span class="mono">#[wasm_bindgen]</span> 类：<span class="mono">Model</span> / <span class="mono">Node</span> / <span class="mono">Element</span> / 材料 / 截面 … · <span class="mono">FeaError</span> · 句柄 = <span class="mono">Rc&lt;RefCell&lt;Session&gt;&gt;</span> + tag</div></div>
+  <div class="layer"><div class="lt">feajs-api —— 引擎门面</div><div class="ld"><span class="mono">Session</span> 的 typed 方法（add_node / add_element / analysis / run …）· wasm 与 CLI 共用 · <b>无命令解析</b></div></div>
+  <div class="layer"><div class="lt">feajs-analysis —— 分析编排</div><div class="ld">Analysis（Static / Transient）· Integrator · SolutionAlgorithm · ConvergenceTest · ConstraintHandler · Numberer · AnalysisModel · FE_Element · DOF_Group</div></div>
+  <div class="layer core"><div class="lt">feajs-core —— Domain 与 trait</div><div class="ld">Node · Element* · UniaxialMaterial* · NDMaterial* · Section* · CrdTransf · LoadPattern · TimeSeries · Response · FeaError · LogSink · Registry</div></div>
+  <div class="layer num"><div class="lt">feajs-numerics</div><div class="ld">Vector / Matrix（dense）· banded LU · banded Cholesky · skyline · sparse LU / LDLᵀ（faer，纯 Rust）· SOE 族</div></div>
+  <div class="layer"><div class="lt">builtin &amp; 插件</div><div class="ld">feajs-materials · feajs-elements · feajs-io（recorder / 系统矩阵 / save-restore）· feajs-plugin-abi + feajs-plugin-sdk（dylib / WASM / JS class）</div></div>
+</div>
+<p class="lead" style="margin-top:10px">所有权模型：<b>arena（slotmap）+ Tag 索引 + 调用时传「上下文视图」</b>（把 Model 的不相交字段拆开借），元素只存 tag 不存引用。不用 <span class="mono">Rc&lt;RefCell&lt;dyn Element&gt;&gt;</span>，也不 unsafe。</p>
+
+<h2><span class="n">3</span>路线图：M0 – M7（23 周）</h2>
+<p class="lead">周数 = 单人全职；缓冲 20% 后 ≈28 周。每个里程碑有硬 Gate（DoD）：测试全绿 + wasm 构建 + 对拍数字 + <span class="mono">MILESTONE-Mx.md</span>。</p>
+<div class="road">
+
+  <div class="ms">
+    <div class="top"><span class="id">M0</span><span class="wk">1.5 周</span></div>
+    <h4>基础设施</h4>
+    <p>workspace 11 crate · packages/fea.js · CI（含 cargo-deny）· oracle 管线（openseespy → golden JSON）· wasm hello · ADR 0001–0004</p>
+    <div class="bar"><i style="width:6%"></i></div>
+    <div class="gate"><b>Gate</b> cargo test 绿 · wasm-pack build 成功 · npm 包可 import <span class="mono">version()</span></div>
+  </div>
+
+  <div class="ms m1">
+    <div class="top"><span class="id">M1</span><span class="wk">3 周 · 4.5</span></div>
+    <h4>静力线弹性骨架 ★</h4>
+    <p>第一批 JS 类：<span class="mono">Model</span> · <span class="mono">Node</span> · <span class="mono">Elastic</span> · <span class="mono">Truss</span> · <span class="mono">LoadControl</span> · <span class="mono">Linear</span> + bandGeneral / bandSPD / fullGeneral / diagonal · PlainHandler · FE_Element · domainChanged stamp · NaN 守卫</p>
+    <div class="bar"><i style="width:19.6%"></i></div>
+    <div class="gate"><b>Gate</b> Example1.1 对拍 1e-12 · NaN → <span class="mono">FeaError("nonFinite")</span> · vitest 绿 · wasm 同值</div>
+  </div>
+
+  <div class="ms">
+    <div class="top"><span class="id">M2</span><span class="wk">4 周 · 8.5</span></div>
+    <h4>梁 · 几何变换 · 纤维截面</h4>
+    <p>ElasticBeamColumn / ForceBeamColumn / DispBeamColumn（2D/3D）· Linear / PDelta · FiberSection + RectPatch/CircPatch/StraightLayer · Steel01/02 · Concrete01/02 · ElasticPP · Hysteretic · NewtonRaphson · DisplacementControl · Transformation · RCM · SparseGeneral</p>
+    <div class="bar"><i style="width:37%"></i></div>
+    <div class="gate"><b>Gate</b> 悬臂梁 <span class="mono">PL³/3EI</span> · Example 2.1 / 3.1 / 3.2 对拍 ≤1e-8 · 迭代次数一致（±1）</div>
+  </div>
+
+  <div class="ms">
+    <div class="top"><span class="id">M3</span><span class="wk">3 周 · 11.5</span></div>
+    <h4>动力时程</h4>
+    <p>Node.mass · rayleigh · Newmark / HHT · Transient · UniformExcitation · GroundMotion · Path/Trig 时间序列 · recorder · systemMatrix（binary）· loadConst</p>
+    <div class="bar"><i style="width:50%"></i></div>
+    <div class="gate"><b>Gate</b> 单节点质点解析解 · ground motion 对拍 ≤1e-6 · systemMatrix 逐位 · 1000 dof×1000 步 &lt; 2 s（wasm）</div>
+  </div>
+
+  <div class="ms">
+    <div class="top"><span class="id">M4</span><span class="wk">4.5 周 · 16</span></div>
+    <h4>连续体单元</h4>
+    <p>FourNodeQuad · Tri31 · SSPquad · Brick · SSPbrick · ShellMITC4 · ElasticMembranePlateSection · ElasticIsotropic · rigidDiaphragm · eleLoad · 形函数 / 高斯积分</p>
+    <div class="bar"><i style="width:70%"></i></div>
+    <div class="gate"><b>Gate</b> Example 6.1 / 7.1 / 8.1 对拍 ≤1e-8 · Tri31 应变 · 壳剪力墙 · patch test 1e-12</div>
+  </div>
+
+  <div class="ms">
+    <div class="top"><span class="id">M5</span><span class="wk">4 周 · 20</span></div>
+    <h4>WASM 绑定 + 前端模拟器 v0.1</h4>
+    <p>feajs-wasm 全量类导出 + <span class="mono">packages/fea.js</span> facade + .d.ts · Worker 跑 JS 脚本 · Monaco 编辑器 · Three.js 视图 · 变形动画 · 图表 · 示例库（1.1 / 3.1 / 3.3 / 6.1）</p>
+    <div class="bar"><i style="width:87%"></i></div>
+    <div class="gate"><b>Gate</b> Playwright E2E 绿 · 浏览器跑通 Example1.1 / 3.3 · wasm ≤1.5 MB raw / ≤500 KB gz</div>
+  </div>
+
+  <div class="ms">
+    <div class="top"><span class="id">M6</span><span class="wk">3 周 · 23（+M6.5）</span></div>
+    <h4>插件体系（+ save/restore）</h4>
+    <p>Registry（实例级，builtin 同构）· C ABI dylib（libloading）· WASM 插件 SDK（<span class="mono">#[feajs_plugin]</span> 宏 + 模板 + manifest）· JS class 注册 · 示例 my-damper / truss2 · M6.5：save/restore</p>
+    <div class="bar"><i style="width:100%"></i></div>
+    <div class="gate"><b>Gate</b> 同一材料四种形态（Rust 内置 / dylib / wasm / JS）→ 一致 ≤1e-14 · 浏览器运行时加载 .wasm 插件成功</div>
+  </div>
+
+  <div class="ms m7">
+    <div class="top"><span class="id">M7</span><span class="wk">∞ · backlog</span></div>
+    <h4>扩展（滚动）</h4>
+    <p>ArcLength · eigen / 模态 · HystereticSM · SteelDRC · Pinching4 · BoucWen · TRBDF2 / GeneralizedAlpha · KrylovNewton / BFGS · u-p 单元（SSPquadUP / brickUP）· equalDOF / rigidLink · imposedMotion · responseSpectrum · Corotational</p>
+    <div class="bar"><i style="width:100%"></i></div>
+    <div class="gate"><b>原则</b> 每个新单元/材料 ≥2 个对拍用例才准进；DDM 灵敏度 / 可靠度 / 并行 / PFEM / IGA / Tcl / OpenSeesPy 兼容 = 明确不做</div>
+  </div>
+
+  <div class="ms m7" style="border-style:dotted">
+    <div class="top"><span class="id">M8</span><span class="wk">讨论中 · v0.1 不做</span></div>
+    <h4>GPU / WebGPU 后端</h4>
+    <p>WGSL 无 f64 → <b>混合精度</b>：CPU f64 外层（残差/迭代改进/直接分解）+ GPU f32 内层（PCG · SpMV · matrix-free）+ 显式动力学 batch kernels · 自动回退 + DOF 阈值</p>
+    <div class="bar"><i style="width:100%"></i></div>
+    <div class="gate"><b>先 spike</b> 100k DOF 比 CPU 快 ≥3× 才立项（6–8 周）· 见 <span class="mono">05-GPU-WebGPU-加速路线.md</span></div>
+  </div>
+</div>
+
+<h2><span class="n">4</span>测试阶梯 L0–L6（全部自写）</h2>
+<div class="tblwrap">
+<table>
+  <thead><tr><th>级别</th><th>内容</th><th>工具</th><th>归属</th></tr></thead>
+  <tbody>
+    <tr><td class="lv">L0</td><td>解析解 + 切线有限差分（每加一个类就配）</td><td>cargo test</td><td><span class="pill on">M1 起</span></td></tr>
+    <tr><td class="lv">L1</td><td>3 杆桁架（Example1.1）· 3D 桁架 · 多工况 · 4 种 solver · <b>NaN 守卫 → FeaError</b></td><td>vitest（node）</td><td><span class="pill on">M1</span></td></tr>
+    <tr><td class="lv">L2</td><td>悬臂梁 PL³/3EI · MomentCurvature · Example 3.1/3.2 pushover · ForceBeam vs DispBeam 对拍</td><td>vitest</td><td><span class="pill on">M2</span></td></tr>
+    <tr><td class="lv">L3</td><td>单节点质点（Newmark 解析解）· 弹性梁 ground motion · recorder · systemMatrix</td><td>vitest</td><td><span class="pill on">M3</span></td></tr>
+    <tr><td class="lv">L4</td><td>Tri31 应变 · 壳剪力墙（ShellMITC4 + rigidDiaphragm）· Example 6.1/7.1/8.1 · patch test</td><td>vitest</td><td><span class="pill on">M4</span></td></tr>
+    <tr><td class="lv">L5</td><td>插件四形态一致性</td><td>vitest + Rust</td><td><span class="pill on">M6</span></td></tr>
+    <tr><td class="lv">L6</td><td>浏览器 E2E + wasm 与 native 同值</td><td>Playwright + wasm-bindgen-test</td><td><span class="pill on">M5</span></td></tr>
+  </tbody>
+</table>
+</div>
+<p class="lead" style="margin-top:8px">上游 tests 不再能直接跑（API 不同）→ 只当「场景清单」用 fea.js API 重写；数值断言读 golden（oracle 仅开发环境，不进发布物）。</p>
+
+<h2><span class="n">5</span>关键设计决策（ADR 摘要）</h2>
+<div class="two">
+  <div class="card"><div class="tag">ADR-0001 · OWNERSHIP</div><h3>arena + Tag + Ctx 视图</h3>
+    <p><span class="mono">Model</span> 拥有全部对象（<span class="mono">SlotMap&lt;Tag, Box&lt;dyn Element&gt;&gt;</span>…）；元素只记 <span class="mono">Tag</span>；调用时 <span class="mono">let Model{ nodes, elements, … } = self;</span> 字段级拆分借出 <span class="mono">ElemCtx</span>。零 unsafe、Send、无 RefCell 恐慌。JS 侧 <span class="mono">Model</span> 句柄 = <span class="mono">Rc&lt;RefCell&lt;Session&gt;&gt;</span>。</p></div>
+  <div class="card"><div class="tag">ADR-0002 · NUMERICS</div><h3>纯 Rust 线性代数（WASM 友好）</h3>
+    <p><span class="mono">faer</span>（稠密 LU、稀疏 LU/LDLᵀ，SIMD）+ 自写 banded LU / Cholesky / skyline。永不引 C/Fortran（LAPACK / SuperLU / UMFPACK 是 wasm 的毒药）。<span class="mono">solver: "bandGeneral"</span> → 内核枚举映射。</p></div>
+  <div class="card"><div class="tag">ADR-0003 · JS CLASS API</div><h3>唯一接口 —— 类 + 选项对象</h3>
+    <p><span class="mono">new Model({ndm, ndf})</span> · <span class="mono">m.addNode(tag, …coords)</span> → <span class="mono">Node</span> · <span class="mono">new Truss({ i, j, A, material })</span> · <span class="mono">m.analysis("static", { integrator, algorithm, solver, … }).run(1)</span>。数值一律 <span class="mono">Float64Array</span>；错误一律 <span class="mono">FeaError{code}</span>；无全局单例。</p></div>
+  <div class="card"><div class="tag">ADR-0004 · WASM BINDING</div><h3>wasm-bindgen + 薄 TS facade</h3>
+    <p>一个类型一个类（无继承）；<span class="mono">Vec&lt;f64&gt;</span> → <span class="mono">Float64Array</span>；<span class="mono">Result&lt;T, FeaError&gt;</span> → JS 异常；选项对象经 <span class="mono">serde-wasm-bindgen</span>。facade 负责重载与 <span class="mono">.d.ts</span> 精修。单线程 wasm（不需要 COOP/COEP）。</p></div>
+</div>
+
+<h2><span class="n">6</span>三条红线（许可证 / 契约 / 数值）</h2>
+<ul class="klist">
+  <li><b>许可证不是开源</b>：UC Regents 非商业许可（内部使用可以、销售要 UC OTL 授权）→ <b>clean-room 重写</b>：不逐行翻译 C++；每个材料/单元注明论文公式出处；对外用 <span class="mono">fea.js</span>，README 写「not affiliated with UC Berkeley / PEER」；代码许可 MIT OR Apache-2.0。</li>
+  <li><b>JS API 契约</b>：类 + 选项对象；<span class="mono">Float64Array</span> 返回值；<span class="mono">FeaError</span>（<span class="mono">badArgs · notFound · nonFinite · singular · convergence · unimplemented · disposed · abiMismatch</span>）；不返回错误码；未知选项/类型 → 抛错，绝不静默忽略；<span class="mono">dispose()</span> 后句柄失效。</li>
+  <li><b>数值细节</b>：三态状态机（trial / lastCommit / start：commit / revertToLastCommit / revertToStart）；<span class="mono">domainChanged</span> stamp 机制；不收敛 → 回滚到上一收敛态 + 抛 <span class="mono">FeaError("convergence")</span>；systemMatrix 二进制 = int64×4 头 + int32 rows + int32 cols + f64 values（逐位一致）。</li>
+</ul>
+
+<footer>
+  依据：<span class="mono">OpenSees/OpenSees</span> @ master（tag v3.8.0）· 6,841 条树条目 · 210 个脚本的频次实测 · <span class="mono">SRC/</span> 1,358,914 行。<br>
+  文档：<span class="mono">docs/01-OpenSees-仓库分析.md</span> · <span class="mono">docs/02-feajs-开发计划.md</span>（v0.2）· <span class="mono">docs/03-商用路线-CleanRoom与改名.md</span> · <span class="mono">docs/04-feajs-JS-API设计.md</span> · 本页 <span class="mono">docs/roadmap.html</span>
+</footer>
+</main>
+</body>
+</html>

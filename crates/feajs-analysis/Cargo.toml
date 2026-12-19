@@ -1,0 +1,14 @@
+[package]
+name = "feajs-analysis"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+feajs-core.workspace = true
+feajs-numerics.workspace = true
+
+[dev-dependencies]
+feajs-elements.workspace = true
+feajs-materials.workspace = true

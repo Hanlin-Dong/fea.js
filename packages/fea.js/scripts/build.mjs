@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Build fea.js: wasm-pack (node + web targets) → dist/, plus the thin JS entries.
+// M1: `version()` + Model/Node/Elastic/Truss/PlainPattern/Analysis/ElementRef + series/integrator/algorithm.
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const root = path.resolve(pkgDir, "..", "..");
+const crate = path.join(root, "crates", "feajs-wasm");
+const dist = path.join(pkgDir, "dist");
+const mode = process.argv.includes("--release") ? "--release" : "--dev";
+
+mkdirSync(dist, { recursive: true });
+// NOTE: no rmSync(dist) here — wasm-pack overwrites its out-dir in place.
+
+const wasmPack = process.platform === "win32" ? "wasm-pack.exe" : "wasm-pack";
+for (const [target, out] of [
+  ["nodejs", "wasm-node"],
+  ["web", "wasm-web"],
+]) {
+  execFileSync(
+    wasmPack,
+    ["build", crate, "--target", target, "--out-dir", path.join(dist, out), "--out-name", "feajs_wasm", mode],
+    { stdio: "inherit" },
+  );
+}
+
+// The variadic `n.fix("ux", "uy")` → wasm `__fix(array)` shim (wasm-bindgen has no
+// variadic exports). Shared by both entries.
+const fixShim = `
+// facade: variadic n.fix("ux", "uy") → wasm __fix(array)
+const Node_ = wasm.Node;
+const __fix = Node_.prototype.__fix;
+Node_.prototype.fix = function (...dofs) {
+  return __fix.call(this, dofs.length === 1 && Array.isArray(dofs[0]) ? dofs[0] : dofs);
+};
+// facade: variadic m.addNode(tag, x, y) → wasm addNode(tag, [x, y])
+const Model_ = wasm.Model;
+const __addNode = Model_.prototype.addNode;
+Model_.prototype.addNode = function (tag, ...coords) {
+  const arr = coords.length === 1 && (Array.isArray(coords[0]) || ArrayBuffer.isView(coords[0])) ? coords[0] : coords;
+  return __addNode.call(this, tag, arr);
+};
+`;
+
+writeFileSync(
+  path.join(dist, "index.js"),
+  `// SPDX-License-Identifier: MIT OR Apache-2.0
+// node entry (M1)
+import * as wasm from "./wasm-node/feajs_wasm.js";
+${fixShim}
+export const Node = Node_;
+export const Model = Model_;
+export const { Elastic, Truss, LinearSeries, ConstantSeries, LoadControl, Linear, PlainPattern, Analysis, ElementRef, version } = wasm;
+`,
+);
+
+writeFileSync(
+  path.join(dist, "fea.js"),
+  `// SPDX-License-Identifier: MIT OR Apache-2.0
+// browser entry (M1)
+import init, * as wasm from "./wasm-web/feajs_wasm.js";
+${fixShim}
+export { init };
+export const Node = Node_;
+export const Model = Model_;
+export const { Elastic, Truss, LinearSeries, ConstantSeries, LoadControl, Linear, PlainPattern, Analysis, ElementRef, version } = wasm;
+`,
+);
+
+writeFileSync(
+  path.join(dist, "index.d.ts"),
+  `// SPDX-License-Identifier: MIT OR Apache-2.0
+export declare function version(): string;
+export declare class Model {
+  constructor(opts: { ndm: number; ndf: number });
+  addNode(tag: number, ...coords: number[]): Node;
+  addElement(el: Truss): ElementRef;
+  plainPattern(series?: LinearSeries | ConstantSeries): PlainPattern;
+  analysis(kind: "static", opts?: { solver?: SolverName; integrator?: LoadControl; algorithm?: Linear }): Analysis;
+  reactions(): Float64Array;
+  systemMatrix(): { n: number; values: Float64Array; rowIndices: Uint32Array; colIndices: Uint32Array };
+}
+export type SolverName = "bandGeneral" | "bandSPD" | "fullGeneral" | "profileSPD" | "sparseGeneral" | "sparseSYM" | "diagonal";
+export declare class Node {
+  readonly tag: number;
+  fix(...dofs: Array<string | number>): void;
+  isFixed(dof: string | number): boolean;
+  disp(): Float64Array;
+  coords(): Float64Array;
+}
+export declare class Elastic {
+  constructor(opts: { E: number });
+  readonly E: number;
+}
+export declare class Truss {
+  constructor(opts: { i: Node; j: Node; A: number; material: Elastic });
+}
+export declare class LinearSeries {
+  constructor(opts?: { factor?: number });
+  readonly factor: number;
+  readonly kind: "Linear";
+}
+export declare class ConstantSeries {
+  constructor(opts?: { factor?: number });
+  readonly factor: number;
+  readonly kind: "Constant";
+}
+export declare class LoadControl {
+  constructor(opts?: { stepSize?: number });
+  readonly stepSize: number;
+  readonly kind: "LoadControl";
+}
+export declare class Linear {
+  constructor();
+  readonly kind: "Linear";
+}
+export declare class PlainPattern {
+  nodalLoad(node: Node, opts: { fx?: number; fy?: number; fz?: number; mx?: number; my?: number; mz?: number }): void;
+}
+export declare class Analysis {
+  run(steps: number): { ok: true; steps: number; iterations: number[]; time: number };
+}
+export declare class ElementRef {
+  readonly tag: number;
+  axialForce(): number;
+  force(): Float64Array;
+}
+`,
+);
+
+console.log("fea.js dist built:", dist);

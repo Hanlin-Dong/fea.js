@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! feajs-wasm — JS 类 API 的 wasm-bindgen 导出。
+//!
+//! M1：`Model` · `Node` · `Elastic` · `Truss` · `PlainPattern` · `Analysis` · `ElementRef` ·
+//! `LinearSeries` / `ConstantSeries` · `LoadControl` / `Linear`（算法）。
+
+#![forbid(unsafe_code)]
+
+pub mod classes;
+mod convert;
+
+pub use classes::{
+    Analysis, ConstantSeries, Elastic, ElementRef, Linear, LinearSeries, LoadControl, Model, Node,
+    PlainPattern, Truss,
+};
+use wasm_bindgen::prelude::*;
+
+/// fea.js 的版本号（来自 Cargo.toml）。
+#[wasm_bindgen]
+pub fn version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn version_is_not_empty() {
+        assert!(!super::version().is_empty());
+    }
+}

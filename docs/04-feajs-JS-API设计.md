@@ -1,0 +1,287 @@
+# fea.js · JS 类 API 设计（v0.1 草案）
+
+> 状态：草案 —— **ADR-0003** 的输入。M1 开工前冻结；之后按 semver 演进（0.x 也守）。
+> 配套：[`02-feajs-开发计划.md`](./02-feajs-开发计划.md)（§3.7 / §3.10）
+
+---
+
+## 0. 定位
+
+**fea.js 的对外接口只有一种：JS 类 API。** 没有命令字符串、没有 flag 方言、没有 Python 兼容层。
+核心（Rust）→ wasm-bindgen 导出类 → 薄 TS facade（选项对象归一化 + 类型）。
+
+```js
+import { Model, Elastic, Truss } from "fea.js";
+```
+
+---
+
+## 1. 设计原则（10 条）
+
+1. **唯一入口 `Model`**：`new Model({ ndm, ndf })`；**无全局单例**。多个 `Model` 互不影响；`model.dispose()` 释放 wasm 内存。
+2. **类 + 选项对象**：`new Elastic({ E: 29000 })`。不做位置参数魔法、不做 `'-ndm'` 字符串 flag。
+3. **对象即句柄**：`addNode()` 返回 `Node`；`addElement(el)` 返回同一个 `el`。方法直调：`n.disp()`、`el.force()`。
+4. **材料/截面/变换是「可复用规格对象」**：`const steel = new Steel01({…})` 可以同时传给多个单元/截面（Rust 侧 `clone_box`），**不消耗**、不绑 tag。
+5. **数值一律 `Float64Array`**：输入 `number | number[] | Float64Array` 皆可；矩阵**行主序**（文档写明）。
+6. **错误即异常**：`FeaError`（`name`, `code`, `message`）；`analysis.run()` 不返回错误码。
+7. **配置与运行分离**：`const a = m.analysis("static", cfg)` → `a.run(n)`（可 `a.run(1)` 逐步；`a.run(n, { onStep })` 回调）。
+8. **失败 = 回滚 + 抛错**：不收敛时模型回到上一收敛态，异常 `code === "convergence"`。
+9. **TS 类型第一等**：`.d.ts` 由 wasm-bindgen 生成 + facade 精修；编辑器补全即文档。
+10. **小步可记**：`a.iterations()` / `a.testNorms()` / `m.log()` 可读（调试用）。
+
+---
+
+## 2. 类总览
+
+### 2.1 顶层 / 容器
+
+| 类 | 构造 | 方法（v0.1） |
+|---|---|---|
+| `Model` | `new Model({ ndm: 1\|2\|3, ndf })` | `addNode(tag, ...coords) → Node` · `addElement(el) → el` · `plainPattern(series?) → PlainPattern` · `addPattern(p)` · `analysis(type, cfg?) → Analysis` · `rayleigh(opts)` · `loadConst()` · `setTime(t)` · `reactions() → Float64Array` · `systemMatrix(opts?)` · `recorder(opts) → Recorder` · `toJSON()/fromJSON()` · `log()` · `dispose()` |
+| `Analysis` | 由 `m.analysis()` 返回 | `run(n, {onStep}?) → Result` · `iterations() → number[]` · `testNorms() → number[]` · `time` · `loadFactor` |
+| `Result` | 由 `run()` 返回 | `{ ok: true, steps: n, iterations: number[], time: number }` |
+
+### 2.2 节点 / 边界
+
+| 类 | 构造 | 方法 |
+|---|---|---|
+| `Node` | `m.addNode(tag, ...coords)` → 返回 | `fix(...dofs)`（`"ux" "uy" "rz"`… 或 `"all"`）· `mass(opts)` · `disp() → Float64Array` · `vel()` · `accel()` · `reaction()` · `coord()` · `tag` · `isFixed(dof)` |
+
+dof 名字（按 `ndm`/`ndf`）：`"ux" "uy" "uz" "rx" "ry" "rz"`（1-based 索引：`"ux"=1, "uy"=2, …`）。
+
+### 2.3 材料（`UniaxialMaterial`）
+
+| 类 | 选项（主要） |
+|---|---|
+| `Elastic` | `{ E }` |
+| `ElasticPP` | `{ E, epsy, epss? }`  (`epss` 默认 `epsy` → 只受拉/压) |
+| `Steel01` | `{ fy, E, b }` |
+| `Steel02` | `{ fy, E, b, R0, cR1, cR2 }` |
+| `Concrete01` | `{ fpc, epsc0, fpcu, epsU }` |
+| `Concrete02` | `{ fpc, epsc0, fpcu, epsU, lam, ft, Ets }` |
+| `Hysteretic` | `{ pinchX, pinchY, damage1, damage2, beta, envelopes }` |
+| `Parallel` / `Series` | `{ materials: [...] }` |
+
+材料可脱离模型单独做「应变探针」（M2 起）：
+
+```js
+const s = new Steel01({ fy: 60, E: 29000, b: 0.02 });
+s.setTrialStrain(0.002); s.stress(); s.tangent();
+```
+
+### 2.4 截面 / 几何变换 / 梁积分
+
+| 类 | 选项 |
+|---|---|
+| `ElasticSection` | 2D `{ E, A, I }`；3D `{ E, G, A, J, Iy, Iz }` |
+| `FiberSection` | `{ patches: Patch[], layers: Layer[] }` |
+| `RectPatch` | `{ yI, zI, yJ, zJ, ny, nz, material }` |
+| `CircPatch` | `{ yC, zC, r, nCirc, nRad, material }` |
+| `StraightLayer` | `{ n, area, y, z: number[] \| [z0, z1], material }` |
+| `ElasticMembranePlateSection` | `{ E, nu, h }` |
+| `Linear2D` / `Linear3D` | `{}` / `{ vecxz?: [x,y,z] }` |
+| `PDelta2D` / `PDelta3D` | 同上 |
+| `Lobatto` / `Legendre` / `NewtonCotes` / `Radau` | `{ points }` |
+
+### 2.5 单元（`Element`）—— 构造选项
+
+| 类 | 选项 |
+|---|---|
+| `Truss` | `{ i, j, A, material, mass?, rho? }` |
+| `CorotTruss` | 同上 |
+| `ElasticBeamColumn2D` | `{ i, j, A, E, I, transform, mass?, consistent? }` |
+| `ElasticBeamColumn3D` | `{ i, j, A, E, G, J, Iy, Iz, transform, … }` |
+| `ForceBeamColumn2D` / `3D` | `{ i, j, section, transform, integration }` |
+| `DispBeamColumn2D` / `3D` | 同上 |
+| `ZeroLength` | `{ i, j, materials: [{ material, dir }] }` |
+| `ZeroLengthSection` | `{ i, j, section }` |
+| `TwoNodeLink` | `{ i, j, materials: [{ material, dir }] }` |
+| `FourNodeQuad` / `Tri31` / `SSPquad` | `{ nodes: [n1..], material, thickness?, … }` |
+| `Brick` / `SSPbrick` | `{ nodes: [n1..n8], material }` |
+| `ShellMITC4` | `{ nodes: [n1..n4], section }` |
+
+**通用方法**（Element 句柄）：`force() → Float64Array` · `basicForce()` · `basicDeformation()` · `sectionForce()` · `sectionDeformation()` · `stress()` / `strain()`（连续体）· `nodes()` · `typeName()` · `tag`。
+
+### 2.6 荷载 / 时间序列
+
+| 类 | 选项 |
+|---|---|
+| `ConstantSeries` / `LinearSeries`（TimeSeries；0.1-dev 定名：`Linear` 让给算法类） | `{ factor? }` |
+| `Path` | `{ dt, values: Float64Array \| number[], factor? }` |
+| `Trig` | `{ tStart, tEnd, period, factor?, shift?, … }` |
+| `PlainPattern` | 由 `m.plainPattern(series?)` 获得 → `nodalLoad(node, { fx?, fy?, fz?, mx?, my?, mz? })` · `eleLoad(el, opts)` |
+| `UniformExcitation` | `new UniformExcitation({ direction: "ux" \| 1, series })` → `m.addPattern(p)` |
+
+### 2.7 分析（Integrator / Algorithm 类）
+
+| 类 | 选项 |
+|---|---|
+| `LoadControl` | `{ stepSize }` |
+| `DisplacementControl` | `{ node, dof: "ux" \| 1, step }` |
+| `Newmark` | `{ gamma, beta }` |
+| `HHT` | `{ alpha }` |
+| `TRBDF2` | `{}`（M3 可后置） |
+| `Linear` | `{}`（算法） |
+| `NewtonRaphson` | `{ tol?, maxIter?, test?: "normDispIncr" \| "normUnbalance" \| "energyIncr" \| "fixedNumIter" }` |
+| `ModifiedNewton` | 同上（默认 `test: "normUnbalance"`） |
+
+`m.analysis(type, cfg)` 的 `cfg` 字段：
+
+```ts
+{
+  integrator?: LoadControl | DisplacementControl | Newmark | HHT | TRBDF2,   // 默认: static→LoadControl(1), transient→Newmark(0.5,0.25)
+  algorithm?:  Linear | NewtonRaphson | ModifiedNewton,                    // 默认: Linear
+  solver?:     "bandGeneral" | "bandSPD" | "fullGeneral" | "profileSPD" | "sparseGeneral" | "sparseSYM" | "diagonal",  // 默认 bandGeneral
+  numberer?:   "plain" | "rcm",                                            // 默认 rcm
+  constraints?:"plain" | "transformation" | "penalty",                     // 默认 plain
+}
+```
+
+---
+
+## 3. 三段可运行的示例（也是验收用例）
+
+### 3.1 M1 —— 最小：3 杆桁架
+
+```js
+import { Model, Elastic, Truss } from "fea.js";
+
+const m = new Model({ ndm: 2, ndf: 2 });
+const n1 = m.addNode(1, 0, 0);
+const n2 = m.addNode(2, 120, 0);
+const n3 = m.addNode(3, 240, 0);
+n1.fix("ux", "uy");
+
+const steel = new Elastic({ E: 29000 });
+m.addElement(new Truss({ i: n1, j: n2, A: 10, material: steel }));
+m.addElement(new Truss({ i: n2, j: n3, A: 10, material: steel }));
+
+m.plainPattern().nodalLoad(n3, { fx: 10 });
+
+const a = m.analysis("static");          // 默认：LoadControl(1) + Linear + bandGeneral
+const r = a.run(1);                      // { ok: true, steps: 1, iterations: [1], time: 0 }
+console.log(r.ok, n3.disp()[0]);         // true, 0.248…（= 2·F·L/(A·E)）
+```
+
+### 3.2 M2 —— 纤维截面 + Newton + DisplacementControl
+
+```js
+import { Model, Steel01, Concrete01, FiberSection, RectPatch, StraightLayer,
+         ForceBeamColumn2D, Linear2D, Lobatto, DisplacementControl, NewtonRaphson } from "fea.js";
+
+const m = new Model({ ndm: 2, ndf: 3 });            // ux, uy, rz
+
+const n1 = m.addNode(1, 0, 0), n2 = m.addNode(2, 0, 144), n3 = m.addNode(3, 0, 288);
+n1.fix("all");
+n2.fix("ux");                                        // 只放开 y、rz
+
+const conc  = new Concrete01({ fpc: -4.0, epsc0: -0.002, fpcu: -0.5, epsU: -0.02 });
+const steel = new Steel01({ fy: 60, E: 29000, b: 0.02 });
+
+const sec = new FiberSection({
+  patches: [ new RectPatch({ yI: -12, zI: -12, yJ: 12, zJ: 12, ny: 20, nz: 2, material: conc }) ],
+  layers:  [ new StraightLayer({ n: 3, area: 1.0, y: 9, z: [-9, 0, 9], material: steel }) ],
+});
+
+for (const [i, j] of [[n1, n2], [n2, n3]]) {
+  m.addElement(new ForceBeamColumn2D({
+    i, j, section: sec,
+    transform: new Linear2D(),
+    integration: new Lobatto({ points: 5 }),
+  }));
+}
+
+m.plainPattern().nodalLoad(n3, { fx: 100 });
+
+const a = m.analysis("static", {
+  integrator: new DisplacementControl({ node: n3, dof: "ux", step: 0.01 }),
+  algorithm:  new NewtonRaphson({ tol: 1e-8, maxIter: 50 }),
+  solver: "bandGeneral", numberer: "rcm", constraints: "transformation",
+});
+
+for (let i = 0; i < 20; i++) {
+  const r = a.run(1);
+  console.log(n3.disp()[0], m.reactions()[0]);
+}
+```
+
+### 3.3 M3 —— 动力时程（UniformExcitation + Newmark）
+
+```js
+import { Model, Elastic, ElasticBeamColumn2D, Linear2D, Path, UniformExcitation, Newmark } from "fea.js";
+
+const m = new Model({ ndm: 2, ndf: 3 });
+const n1 = m.addNode(1, 0, 0), n2 = m.addNode(2, 0, 120), n3 = m.addNode(3, 0, 240);
+n1.fix("all");
+
+const E = 29000, A = 20, I = 800;
+for (const [i, j] of [[n1, n2], [n2, n3]]) {
+  m.addElement(new ElasticBeamColumn2D({ i, j, A, E, I, transform: new Linear2D(), mass: 0.8 }));
+}
+
+const accel = new Float64Array(2000);                 // 一开始可以放解析/文件数据
+const gm = new Path({ dt: 0.02, values: accel });
+m.addPattern(new UniformExcitation({ direction: "ux", series: gm }));
+m.rayleigh({ alphaM: 0.01, betaK: 0.001 });
+
+const a = m.analysis("transient", { integrator: new Newmark({ gamma: 0.5, beta: 0.25 }) });
+for (let i = 0; i < 500; i++) a.run(1);
+console.log(n3.disp()[0], n3.accel()[0]);
+```
+
+---
+
+## 4. 约定细节
+
+| 话题 | 约定 |
+|---|---|
+| **tags** | `addNode(tag, ...coords)` 必带整数 tag（和数值对拍/报告一致）；`m.nextNodeTag()` 可给下一个可用号 |
+| **dof 名** | `ux, uy, uz, rx, ry, rz`；也接受 1-based 数字（`"ux"=1`）；`fix("all")` = 全固定 |
+| **单位** | 无内置单位检查：用户自洽（建议 N-m、kN-m 之类）；文档示例统一写清 |
+| **突变参数** | 构造时校验（`E > 0`、`A > 0`、`maxIter ≥ 1`…）→ 不行抛 `FeaError("badArgs")` |
+| **数值** | 所有向量返回 **新** `Float64Array`（copy，不改内部状态） |
+| **矩阵** | `systemMatrix()` 返回 `{ n, values, rowIndices, colIndices }`（稀疏）或稠密 `Float64Array`（行主序） |
+| **dispose** | `m.dispose()` 后所有 `Node/Element` 句柄失效 → 调用抛 `FeaError("disposed")`；重复 dispose 无害 |
+| **多 model** | 互不影响；句柄各自绑定自己的 `Model`（不能拿 A 的 node 给 B 用 → `badArgs`） |
+| **Worker** | 无 DOM 依赖：`new Worker(new URL("./worker.js", import.meta.url), {type:"module"})` 里直接 import |
+| **版本** | `import { version } from "fea.js"`（= wasm 与 npm 包版本） |
+| **错误码** | `badArgs` · `notFound` · `nonFinite` · `singular` · `convergence` · `unimplemented` · `disposed` · `abiMismatch` |
+| **扩展** | `feajs.registerUniaxialMaterial(name, obj)` 等（M6） |
+
+---
+
+## 5. 与 OpenSeesPy 的术语对照（只作理解，不是兼容目标）
+
+| OpenSeesPy（已弃） | fea.js |
+|---|---|
+| `ops.model('basic','-ndm',2,'-ndf',3)` | `new Model({ ndm: 2, ndf: 3 })` |
+| `ops.node(1,0,0)` | `const n1 = m.addNode(1, 0, 0)` |
+| `ops.fix(1,1,1,0)` | `n1.fix("ux","uy")` |
+| `ops.uniaxialMaterial('Steel01',1,60,29000,0.02)` | `new Steel01({ fy: 60, E: 29000, b: 0.02 })` |
+| `ops.section('Fiber',1)` + `ops.fiber(...)` + `ops.patch(...)` + `ops.layer(...)` | `new FiberSection({ patches:[new RectPatch({…})], layers:[new StraightLayer({…})] })` |
+| `ops.geomTransf('Linear',1)` | `new Linear2D()` / `new Linear3D()` |
+| `ops.beamIntegration('Lobatto',1,1,5)` | `new Lobatto({ points: 5 })` |
+| `ops.element('truss',1,1,2,20,1)` | `m.addElement(new Truss({ i: n1, j: n2, A: 20, material: steel }))` |
+| `ops.timeSeries('Path',1,'-dt',0.02,'-values',...)` | `new Path({ dt: 0.02, values })` |
+| `ops.pattern('UniformExcitation',1,1,'-accel',1)` | `m.addPattern(new UniformExcitation({ direction: "ux", series: gm }))` |
+| `ops.load(2, 10, 0, 0)` | `pattern.nodalLoad(n2, { fx: 10 })` |
+| `ops.system('BandGeneral')` / `ops.numberer('RCM')` / `ops.constraints('Transformation')` | `m.analysis("static", { solver:"bandGeneral", numberer:"rcm", constraints:"transformation" })` |
+| `ops.integrator('LoadControl',1)` / `ops.algorithm('Newton')` / `ops.test('NormDispIncr',1e-8,30)` | `new LoadControl({stepSize:1})` / `new NewtonRaphson({tol:1e-8,maxIter:30})` |
+| `ops.analysis('Static')` + `ops.analyze(1)` | `m.analysis("static").run(1)` |
+| `ops.nodeDisp(2,2)` | `n2.disp()[1]` |
+| `ops.reactions()` | `m.reactions()` |
+| `ops.eleForce(1)` | `el.force()` |
+| `ops.printA('-ret')` | `m.systemMatrix()` |
+
+---
+
+## 6. 待定问题（ADR-0003 里定稿）
+
+| # | 问题 | 候选 |
+|---|---|---|
+| Q1 | `addNode` 的坐标用 variadic 还是 `{x,y,z}` 对象？ | ① `addNode(tag, x, y)`（草案）② `addNode({tag, x, y})` |
+| Q2 | `n.fix()` 用 dof 名还是布尔数组？ | ① `fix("ux","uy")`（草案）② `fix([1,1,0])` ③ 都支持 |
+| Q3 | 收敛判据放在 `algorithm` 选项里，还是独立的 `convergence` 对象？ | 草案：放 algorithm 选项里；若有人要自定义 `convergence: {...}` 再加 |
+| Q4 | 单元构造时 `i`/`j` 传 `Node` 对象还是 tag？ | 草案：传 `Node` 对象（`addElement` 时再解析成 tag） |
+| Q5 | `EleLoad` 的入口：`pattern.eleLoad(el, opts)` 还是 `el.load(opts)`？ | 草案：pattern 上；`element.load` 可作糖 |
+| Q6 | 时间序列是类（`new Path({...})`）还是 `pattern` 的可选项？ | 草案：类 |

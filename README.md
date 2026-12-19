@@ -1,0 +1,62 @@
+# fea.js
+
+> **状态：M1 完成（2026-12-19）** —— Truss + Elastic + Static 全套（2D/3D、多步 LoadControl/TimeSeries、查询 API、FeaError、vitest）；`rcm` 暂缓；下一步 **M2**（梁 / 纤维截面 / 非线性）。
+> **产品名：`fea.js`**（npm 包 `fea.js`，Rust crate 前缀 `feajs-`；内部代号 `OpenSeesRust` 已弃用）。
+> **商业路线**：目标商用 → 内核 **clean-room 独立实现**（不复制、不逐行翻译 OpenSees 源码）。
+> **只做 JS 直调类 API**：不做 OpenSeesPy 兼容层、不做命令解析器、不做 Python 绑定。
+
+用 Rust 重写 OpenSees 的「可计算内核子集」→ 编译到 WASM → npm 包 **`fea.js`**：
+**在浏览器里 `new Model()` 就能建模、求解、取结果的有限元库**。前端模拟器（`apps/web`）是它的第一个消费者。
+
+```js
+import { Model, Elastic, Truss } from "fea.js";
+
+const m = new Model({ ndm: 2, ndf: 2 });
+const n1 = m.addNode(1, 0, 0), n2 = m.addNode(2, 100, 0), n3 = m.addNode(3, 200, 0);
+n1.fix("ux", "uy");
+m.addElement(new Truss({ i: n1, j: n2, A: 10, material: new Elastic({ E: 29000 }) }));
+m.addElement(new Truss({ i: n2, j: n3, A: 10, material: new Elastic({ E: 29000 }) }));
+m.plainPattern().nodalLoad(n3, { fx: 10 });
+const r = m.analysis("static").run(1);   // { ok: true, steps: 1 }
+n3.disp();                                // Float64Array(2)
+```
+
+## 文档
+
+| 文件 | 内容 |
+|---|---|
+| [`docs/00-开发路径.md`](docs/00-开发路径.md) | **交接/进度**：定案一览、文档地图、M0 checklist、环境备忘、下一步 |
+| [`docs/01-OpenSees-仓库分析.md`](docs/01-OpenSees-仓库分析.md) | 上游 `OpenSees/OpenSees` @ v3.8.0 的结构分析：模块表、LOC 实测、类统计、核心抽象、命令层、数值库、测试资产、许可证 |
+| [`docs/02-feajs-开发计划.md`](docs/02-feajs-开发计划.md) | **v0.2 开发计划**：目标/边界、总体架构（所有权模型、trait、分析主循环、JS 类 API、wasm-bindgen、插件体系、前端）、M0–M7 路线图、测试策略、风险、工时、第一周 checklist、频次选型 |
+| [`docs/03-商用路线-CleanRoom与改名.md`](docs/03-商用路线-CleanRoom与改名.md) | 商用合规：许可证官方口径、clean-room 规则、改名决策（已定 `fea.js`）、增量工作清单 |
+| [`docs/04-feajs-JS-API设计.md`](docs/04-feajs-JS-API设计.md) | JS 类 API 设计草案（ADR-0003）：10 条原则、类总览、三段可运行示例、与 OpenSeesPy 的术语对照、待定问题 |
+| [`docs/05-GPU-WebGPU-加速路线.md`](docs/05-GPU-WebGPU-加速路线.md) | 能否用浏览器 GPU 加速：WebGPU 支持现状、WGSL 无 f64 → 混合精度方案、适合/不适合 GPU 的内核、量级估算、`gpuCg` 接入设计、M8 路线（spike 先行） |
+| [`docs/06-Rust科学计算库与WebGPU对比.md`](docs/06-Rust科学计算库与WebGPU对比.md) | 成熟 Rust 科学计算库（faer / nalgebra / ndarray / sprs / diffsol…）盘点与 WebGPU 的对比：**v0.1 全用 faer（删掉自写 banded/skyline）**，GPU 仍是 M8 可选 |
+| [`docs/roadmap.html`](docs/roadmap.html) | 一页纸可视化路线图（在预览窗格中打开） |
+| [`docs/specs/M1-01-truss-elastic-static.md`](docs/specs/M1-01-truss-elastic-static.md) | **第一份实现 spec**：Truss + Elastic + Static（公式/出处、符号约定、solver 映射、测试向量） |
+| [`docs/MILESTONE-M1.md`](docs/MILESTONE-M1.md) | **M1 里程碑报告**：实现清单、对拍数字、OpenSees 语义对齐、已知缺口、复现命令 |
+| [`docs/guide/`](docs/guide/README.md) | **用户文档**（将来做成文档站）：快速上手 · 概念 · `Model`/`Node` · `Elastic` · `Truss` · 分析 · 示例 |
+| [`docs/adr/`](docs/adr) | ADR 0001 所有权（arena+Tag）· 0002 数值层（faer）· 0003 JS 类 API · 0004 wasm 绑定 |
+
+## 一分钟版本
+
+- **唯一的对外接口是 JS 类 API**：`new Model({ndm, ndf})` → `m.addNode(...)` → `m.addElement(new Truss({...}))` → `m.analysis("static", {...}).run(1)`。
+  wasm-bindgen 导出类 + 薄 TS facade；`Float64Array` 返回值；`FeaError` 异常；无全局单例、无命令解析器、无 Python 绑定。
+- **策略**：纵向切片 + 测试阶梯（L0–L6，自写）+ OpenSeesPy 数值对拍（golden，仅开发环境）+ trait 为轴 / 插件为翼。
+- **里程碑**：M0 基建（1.5 周）→ M1 静力线弹性骨架（3）→ M2 梁/纤维截面（4）→ M3 动力时程（3）→ M4 连续体（4.5）→ M5 WASM + 前端 v0.1（4）→ M6 插件（3，+M6.5 save/restore）→ M7 扩展 backlog。
+- **工期**：单人全职 ≈ **23 周**（含 20% 缓冲 ≈ 28 周）到 v0.1。
+- **数值栈**：v0.1 全用成熟库——**faer 0.24**（sparse LU/LLT/LDLT + AMD、dense LU；纯 Rust、f64、可 wasm）+ 自写对角/CG 小核；**自写 banded/skyline 删掉**（06 文档）。
+- **GPU**：v0.1 不做（wasm SIMD128 + faer 纯 Rust 稀疏直接解）；**M8 后置**——WebGPU 混合精度（CPU f64 外层 + GPU f32 PCG/SpMV/显式动力学），spike 达标才立项，见 05 文档。
+- **红线**：许可证是 UC Regents 非商业许可（内部使用可以、销售要 UC OTL 授权）→ **只能 clean-room 重写**、对外不叫 OpenSees；
+  NaN 输入抛 `FeaError("nonFinite")` 而不是崩溃；未实现的选项/类型抛 `FeaError("badArgs")`，绝不静默忽略。
+
+## 进度（M0 · 2026-12-18）
+
+- ✅ 工具链：rustc/cargo **1.100.1**（x86_64-pc-windows-gnu）· `wasm32-unknown-unknown` · rustfmt/clippy · **wasm-pack 0.15.2** · **wasm-bindgen 0.2.130** · pnpm 12.15.0
+- ✅ workspace：11 个 `feajs-*` crate（`feajs-core` 有 Tag/Vector/Matrix/FeaError/Response/LogSink）· CI 文件 · 4 篇 ADR · `CONTRIBUTING.md`
+- ✅ npm 包 `fea.js`：`import { version } from "fea.js"` → `0.1.0-dev`（node 实测）· `apps/web` Vite hello（真实浏览器里 wasm 加载成功）
+- ✅ oracle：Python 3.12 venv + openseespy **3.8.0** → `oracle/gen.py` + `L1_example1_1` → **`tests/golden/L1_example1_1.json`**
+- ✅ 第一份 spec：`docs/specs/M1-01-truss-elastic-static.md`
+- ✅ faer 0.24 wasm spike（+255 KB / 10k DOF 0.11 s / 100k DOF 1.5 s）→ `docs/adr/0002-numerics-faer.md`
+- ✅ **M1 完成**：2D/3D `Truss` + `Elastic` + 线性静力（6 直接法过 golden）· 多步 LoadControl + `LinearSeries`/`ConstantSeries` · 查询 API（`isFixed` / `force` / `systemMatrix`）· `LoadControl`/`Linear` 对象 · **vitest 26** / Rust **37** tests · `examples/` 4 个 · `docs/guide/` 8 页 + `docs/MILESTONE-M1.md`；rcm 暂缓 → 下一步 M2
+- 详细 checklist 与踩坑：`docs/00-开发路径.md`

@@ -1,0 +1,70 @@
+# 示例（Examples）
+
+所有示例都是可运行的 ESM 文件，位于仓库根目录 [`examples/`](../../examples/)：
+
+```bash
+pnpm install && pnpm build:js   # 一次
+node examples/example1_1.js
+node examples/truss_3d.js
+node examples/multistep_loadcontrol.js
+node examples/queries.js
+```
+
+| 示例 | 内容 | 测试（读同一个 golden） | golden |
+|---|---|---|---|
+| [`example1_1.js`](../../examples/example1_1.js) | Example 1.1 · 2D 三杆桁架，`ndm=2, ndf=2` | `tests/js/l1_example1_1.test.ts` | `tests/golden/L1_example1_1.json` |
+| [`truss_3d.js`](../../examples/truss_3d.js) | 3D 三脚架桁架，`ndm=3, ndf=3` | `tests/js/l1_truss_3d.test.ts` | `tests/golden/L1_truss_3d.json` |
+| [`multistep_loadcontrol.js`](../../examples/multistep_loadcontrol.js) | 多步 LoadControl：`LinearSeries` / `ConstantSeries` / factor | `tests/js/l1_multistep.test.ts` | `tests/golden/L1_multistep.json` |
+| [`queries.js`](../../examples/queries.js) | 查询：`isFixed` / `systemMatrix` / `force` | `tests/js/l1_queries.test.ts` | —（解析值） |
+
+## 1. `example1_1.js` · 2D 三杆桁架
+
+模型：节点 1 (0,0)、2 (144,0)、3 (168,0) 固定，节点 4 (72,96) 自由；三根杆 `E=3000`，`A = 10 / 5 / 5`；
+节点 4 受 `(Fx, Fy) = (100, −50)`。
+
+```js
+const m = new Model({ ndm: 2, ndf: 2 });
+const n1 = m.addNode(1, 0, 0);
+const n2 = m.addNode(2, 144, 0);
+const n3 = m.addNode(3, 168, 0);
+const n4 = m.addNode(4, 72, 96);
+n1.fix("ux", "uy"); n2.fix("ux", "uy"); n3.fix("ux", "uy");
+
+const steel = new Elastic({ E: 3000 });
+const e1 = m.addElement(new Truss({ i: n1, j: n4, A: 10, material: steel }));
+const e2 = m.addElement(new Truss({ i: n2, j: n4, A: 5,  material: steel }));
+const e3 = m.addElement(new Truss({ i: n3, j: n4, A: 5,  material: steel }));
+
+const p = m.plainPattern();
+p.nodalLoad(n4, { fx: 100, fy: -50 });
+
+const a = m.analysis("static", { solver: "bandSPD" });
+a.run(1);
+```
+
+**输出**（OpenSeesPy 3.8.0 对拍，rtol 1e-10）：
+
+| 量 | 值 |
+|---|---|
+| `n4.disp()` | `[0.5300927771322838, −0.1778936384693177]` |
+| `m.reactions()`（节点 1–3） | `(−26.361113, −35.148151)`, `(−34.527793, 46.037058)`, `(−39.111093, 39.111093)` |
+| `e1/e2/e3.axialForce()` | `43.935189`（拉）, `−57.546322`（压）, `−55.311439`（压） |
+
+## 2. `truss_3d.js` · 3D 三脚架桁架
+
+节点 1 (0,0,0)、2 (4,0,0)、3 (0,4,0) 固定；顶点 4 (1.5,1.5,3) 自由；杆 `E=29000`，`A = 2 / 1.5 / 1.5`；
+节点 4 受 `(10, −5, −20)`。
+
+**输出**：
+
+| 量 | 值 |
+|---|---|
+| `n4.disp()` | `[0.0020145866915523463, 0.0004368334087564064, −0.0013444891863884745]` |
+| `e1/e2/e3.axialForce()` | `−1.530931`, `−20.916501`, `−5.229125` |
+| Σ 反力 | `(−10, +5, +20)`（与荷载平衡） |
+
+## 3. 这些数字怎么来的
+
+- `oracle/cases/L1_*.py` 用 OpenSeesPy 3.8.0 建同一个模型 → `oracle/gen.py` 写出 `tests/golden/*.json`（仅开发机，不入发布物）。
+- Rust 集成测试 `crates/feajs-api/tests/l1_*.rs` 与 JS 测试 `tests/js/l1_*.test.ts`（`pnpm test` / vitest）都读同一份 golden 做断言。
+- 每条 golden 都带 `tolerance: { rtol, atol }` 与 `oracle: "openseespy 3.8.0"`。

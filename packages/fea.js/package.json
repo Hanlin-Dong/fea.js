@@ -1,0 +1,24 @@
+{
+  "name": "fea.js",
+  "version": "0.1.0-dev",
+  "description": "Structural analysis in the browser — a finite element library.",
+  "type": "module",
+  "license": "MIT OR Apache-2.0",
+  "keywords": ["finite-element", "structural-analysis", "fem", "wasm", "engineering"],
+  "files": ["dist"],
+  "main": "./dist/index.js",
+  "module": "./dist/fea.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "node": "./dist/index.js",
+      "default": "./dist/fea.js"
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:release": "node scripts/build.mjs --release",
+    "test": "vitest run"
+  }
+}
