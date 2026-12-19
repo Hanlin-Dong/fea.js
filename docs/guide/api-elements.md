@@ -1,4 +1,4 @@
-# API · 单元（`Truss` · `ElasticBeamColumn2D` · `DispBeamColumn2D` · `ZeroLengthSection` · `ElementRef`）
+# API · 单元（`Truss` · `ElasticBeamColumn2D` · `DispBeamColumn2D` · `ForceBeamColumn2D` · `ZeroLengthSection` · `ElementRef`）
 
 ## `Truss` — 2D/3D 线弹性桁架单元
 
@@ -41,7 +41,7 @@ const el = m.addElement(new ElasticBeamColumn2D({
 | `A` | `number` | 截面面积，`> 0` |
 | `E` | `number` | 弹性模量，`> 0` |
 | `I` | `number` | 截面惯性矩（`Iz`），`> 0` |
-| `transform` | `Linear2D` | 几何变换；省略 = `Linear2D`。`PDelta2D` → `unimplemented`（M2 后段） |
+| `transform` | `Linear2D` \| `PDelta2D` | 几何变换；省略 = `Linear2D`。`PDelta2D` → P-Δ 几何刚度（M2-05b，见下） |
 
 **要求模型 `ndm = 2, ndf = 3`**（dof 顺序 `[ux, uy, rz]`）；否则 `addElement` → `badArgs`。
 `A/E/I ≤ 0`、零长度 → `badArgs`；`NaN/Inf` → `nonFinite`；`transform` 未知 kind → `badArgs`；节点不存在 → `notFound`。
@@ -57,7 +57,29 @@ new Linear2D()     // kind = "Linear2D"；无选项
 ```
 
 局部坐标：x 轴沿 i→j，`c = dx/L`、`s = dy/L`；`T` 把全局 `[ux, uy, θz] × 2` 旋到局部。
-`K_global = Tᵀ k_local T`。`PDelta2D`（几何刚度）→ M2 后段。
+`K_global = Tᵀ k_local T`。
+
+## `PDelta2D` — 2D P-Δ 几何变换（**M2-05b**）
+
+```js
+import { PDelta2D } from "fea.js";
+new PDelta2D()     // kind = "PDelta2D"；无选项
+```
+
+传给 `ElasticBeamColumn2D` / `DispBeamColumn2D` / `ForceBeamColumn2D` 的 `transform`：`new PDelta2D()`（省略或 `new Linear2D()` = 线性）。
+基本系统与 `Linear2D` **完全相同**（小位移、未变形构形平衡）；在此基础上追加（`N` = 基本轴力，拉为正；`L` 杆长；
+`Δ = h·d = v_j' − v_i'` 局部横向相对位移；`h = [s, −c, 0, −s, c, 0]`，全局 dof 序 `[u_i, v_i, θ_i, u_j, v_j, θ_j]`）：
+
+```
+f_global += (N/L)·Δ·h
+K_global += (N/L)·h·hᵀ
+```
+
+受压 `N < 0` 几何软化（侧向刚度减小），受拉硬化。竖柱（`c=0, s=1`）解析核对：侧向刚度 `3EI/L³ + N/L`
+（例：`3EI/L³ = 9`、`N/L = −0.8` → 位移放大 `9/8.2 = 1.097561`；见 `examples/pdelta_column.js`）。
+`N` 取当前基本轴力（`ElasticBeamColumn2D`：`EA/L·δ`；`DispBeamColumn2D`：`q[0]`；`ForceBeamColumn2D`：收敛的 `Q[0]`）。
+与 OpenSees 一致：切线不含 `∂N/∂d` 项。验证：`tests/golden/L2_pdelta.json`（3 种单元 × 2 变换 全字段对拍），
+详见 [`docs/specs/M2-05b-force-beam-and-pdelta.md`](../specs/M2-05b-force-beam-and-pdelta.md) §2。
 
 ## 纤维截面规格（**M2-03**）
 
@@ -128,7 +150,7 @@ import { DispBeamColumn2D, Lobatto } from "fea.js";
 const el = m.addElement(new DispBeamColumn2D({
   i: n1, j: n2, section: sec,                       // sec: FiberSection（见上）
   integration: new Lobatto({ points: 5 }),          // 可省略 → Legendre({ points: 3 })
-  // transform: new Linear2D()                      // 仅 Linear2D；PDelta2D → unimplemented
+  // transform: new Linear2D()                      // 可省略；或 new PDelta2D()（M2-05b）
 }));
 ```
 
@@ -137,7 +159,7 @@ const el = m.addElement(new DispBeamColumn2D({
 | `i` / `j` | `Node` | 端节点（不能重合；非 `Node` → `badArgs`） |
 | `section` | `FiberSection` | 纤维截面原型：**按积分点数克隆**，每个积分点独立状态 |
 | `integration` | `Legendre` \| `Lobatto` | 沿杆长积分规则；省略 = `Legendre({ points: 3 })` |
-| `transform` | `Linear2D` | 可省略；其他 kind → `badArgs`（`PDelta2D` → `unimplemented`） |
+| `transform` | `Linear2D` \| `PDelta2D` | 可省略（= `Linear2D`）；其他 kind → `badArgs` |
 
 **要求模型 `ndm = 2, ndf = 3`**；节点不存在 → `notFound`；零长度 / `i === j` → `badArgs`。
 
@@ -150,6 +172,44 @@ const el = m.addElement(new DispBeamColumn2D({
   `el.sectionDeformation()` → `Float64Array(2·nIP)` = `[ε0_0, κ0, …]`；`el.axialForce()` = `N`。
 - 退出/回滚：`Analysis.run` 失败时节点位移、各积分点截面/纤维状态、`time` 全部回到上一收敛步。
 - 示例：`examples/pushover_column.js`（纤维柱侧向 pushover）。
+
+## `ForceBeamColumn2D` — 力法（柔度法）纤维梁柱单元（**M2-05b**）
+
+```js
+import { ForceBeamColumn2D, Lobatto, PDelta2D } from "fea.js";
+
+const el = m.addElement(new ForceBeamColumn2D({
+  i: n1, j: n2, section: sec,                       // sec: FiberSection（按积分点数克隆）
+  integration: new Lobatto({ points: 5 }),          // 可省略 → Lobatto({ points: 3 })
+  // transform: new PDelta2D()                      // 可省略（Linear2D）
+}));
+```
+
+| 选项 | 类型 | 说明 |
+|---|---|---|
+| `i` / `j` | `Node` | 端节点（不能重合；非 `Node` → `badArgs`） |
+| `section` | `FiberSection` | 纤维截面原型：按积分点数克隆，每点独立状态 |
+| `integration` | `Legendre` \| `Lobatto` | 省略 = **`Lobatto({ points: 3 })`**（与 `DispBeamColumn2D` 的 `Legendre 3` 缺省不同） |
+| `transform` | `Linear2D` \| `PDelta2D` | 可省略（= `Linear2D`） |
+
+**要求 `ndm = 2, ndf = 3`**；`i === j` / 零长度 / 点数越界 → `badArgs`；缺节点 → `notFound`。
+
+- **力法**：基本未知量 = 基本力 `Q = [N, M_i, M_j]`；截面力由**平衡插值**严格给出
+  `N_s(ξ) = N`、`M_s(ξ) = −(1−ξ)·M_i + ξ·M_j`（`s(ξ) = b(ξ)·Q`，`b = [[1,0,0],[0,−(1−ξ),ξ]]`）；
+  每个积分点的截面变形 `e = [ε0, κ]` 由截面本构**反解** `s(e) = b(ξ)Q`（逐点 Newton）。
+- **单元状态确定**（`update` 内）：解相容方程 `g(Q) = L·Σ w bᵀ e_k(Q) − q = 0`（`q = [δ, θ_i', θ_j']`），
+  Newton 方向 `ΔQ = F⁻¹ g`、`F = L·Σ w bᵀ f_k b`（`f_k = D_k⁻¹`），配**初值预测** `Q₀ = Q_c + K_b,c (q − q_c)`
+  与 **Armijo 回溯线搜索**；收敛 `‖g‖₂ ≤ 1e−13·(1+‖q‖₂)`（≤ 60 次）。
+  收敛后 `K_b = F⁻¹`、`f = GᵀQ`、`K = Gᵀ K_b G`（`G = A·T` 同位移法）。
+- 查询：`el.basicForce()` = `[N, M_i, M_j]`；`el.basicDeformation()` = `[δ, θ_i', θ_j']`；
+  `el.sectionForce()` = `[N0, M0, …, N_{n−1}, M_{n−1}]`；`el.sectionDeformation()` = `[ε0_0, κ_0, …]`；`el.axialForce()` = `N`。
+- 错误：截面切线奇异 → `singular`（stage `sectionTangent`）；柔度奇异 → `singular`（`flexibility`）；
+  内迭代不收敛 → `convergence`（test `stateDetermination` / `sectionInverse`）；失败时 `Analysis.run` 回滚到上一收敛步。
+- 与 `DispBeamColumn2D` 的差别：力法严格满足单元内平衡（截面力由 `Q` 插值），柔度积分对弹性/软化更精确；
+  代价是 `update` 内有内迭代。OpenSees 力法在混凝土软化段（`Concrete01` pushover）自身难收敛（约 u≈3.7 处失败），
+  golden 改用全钢 `Steel01` 截面：`tests/golden/L2_force_beam.json`（Lobatto 5 / Legendre 5 两规则，80 步）。
+- 示例：`examples/force_beam_pushover.js`；公式/验证见
+  [`docs/specs/M2-05b-force-beam-and-pdelta.md`](../specs/M2-05b-force-beam-and-pdelta.md) §1。
 
 ## `ZeroLengthSection` — 零长度截面单元（**M2-03**）
 
@@ -188,11 +248,11 @@ b.basicDeformation(); // Float64Array(3) = [δ, θ_i', θ_j']
 | 成员 | 单元 | 说明 |
 |---|---|---|
 | `el.tag` | 全部 | 单元 tag（number） |
-| `el.axialForce()` | `Truss` / `ElasticBeamColumn2D` | 轴力，**受拉为正**；`ZeroLengthSection` → `unimplemented` |
+| `el.axialForce()` | `Truss` / `ElasticBeamColumn2D` / `DispBeamColumn2D` / `ForceBeamColumn2D` | 轴力，**受拉为正**；`ZeroLengthSection` → `unimplemented` |
 | `el.force()` | 全部 | 全局节点力向量 `K_e·d`（`Float64Array`，长度 `2·ndf`） |
 | `el.basicForce()` | 梁 / `ZeroLengthSection` | 梁 `[N, M_i, M_j]`；`ZeroLengthSection` `[N, M]`；`Truss` → `unimplemented` |
-| `el.sectionForce()` | `DispBeamColumn2D`（M2-04） | 各积分点 `[N, M]` 展平 `[N0, M0, N1, M1, …]`；其他单元 → `unimplemented` |
-| `el.sectionDeformation()` | `DispBeamColumn2D`（M2-04） | 各积分点 `[ε0, κ]` 展平；其他单元 → `unimplemented` |
+| `el.sectionForce()` | `DispBeamColumn2D`（M2-04）· `ForceBeamColumn2D`（M2-05b） | 各积分点 `[N, M]` 展平 `[N0, M0, N1, M1, …]`；其他单元 → `unimplemented` |
+| `el.sectionDeformation()` | `DispBeamColumn2D`（M2-04）· `ForceBeamColumn2D`（M2-05b） | 各积分点 `[ε0, κ]` 展平；其他单元 → `unimplemented` |
 | `el.basicDeformation()` | 梁 / `ZeroLengthSection` | 梁 `[δ, θ_i', θ_j']`；`ZeroLengthSection` `[Δux, Δrz]`；`Truss` → `unimplemented` |
 
 > 为什么不是返回 `Truss` 本身？wasm 侧 `addElement(spec)` 会把规格 move 进模型，

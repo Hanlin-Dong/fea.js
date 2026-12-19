@@ -12,7 +12,7 @@ mod convert;
 pub use classes::{
     Analysis, Concrete01, ConstantSeries, DisplacementControl, Elastic, ElasticBeamColumn2D,
     ElasticPP, ElementRef, Legendre, Linear, Linear2D, LinearSeries, LoadControl, Lobatto, Model,
-    ModifiedNewton, NewtonRaphson, Node, PlainPattern, Steel01, Steel02, Truss,
+    ModifiedNewton, NewtonRaphson, Node, PDelta2D, PlainPattern, Steel01, Steel02, Truss,
 };
 use wasm_bindgen::prelude::*;
 

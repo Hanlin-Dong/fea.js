@@ -12,6 +12,8 @@
 | [`steel01_bar.js`](steel01_bar.js) | **M2-02** · `Steel01` + `NewtonRaphson`：单杆 5 步拉伸（弹性 → 屈服 → 硬化），迭代次数对 OpenSees | `tests/js/l2_steel01.test.ts` | `tests/golden/L2_steel01.json` |
 | [`moment_curvature.js`](moment_curvature.js) | **M2-03** · `FiberSection`(Concrete01+Steel01) + `ZeroLengthSection` + `DisplacementControl`：轴压 −100 后 30 步弯矩–曲率（κ→6e-4） | `tests/js/l2_moment_curvature.test.ts` | `tests/golden/L2_moment_curvature.json` |
 | [`pushover_column.js`](pushover_column.js) | **M2-04** · `DispBeamColumn2D`(纤维截面 Concrete01+Steel01, `Lobatto` 5) + `DisplacementControl`：纤维柱侧向 pushover 80 步（ux→4.0） | `tests/js/l2_pushover.test.ts` | `tests/golden/L2_pushover.json` |
+| [`force_beam_pushover.js`](force_beam_pushover.js) | **M2-05b** · `ForceBeamColumn2D`（力法纤维梁，Steel01 截面，`Lobatto` 5）+ `DisplacementControl`：全钢柱侧向 pushover 80 步（ux→4.0） | `tests/js/l2_force_beam.test.ts` | `tests/golden/L2_force_beam.json` |
+| [`pdelta_column.js`](pdelta_column.js) | **M2-05b** · `PDelta2D` 几何变换：`Linear2D` vs `PDelta2D` 竖柱侧移对照（放大比 `9/8.2 = 1.097561`） | `tests/js/l2_pdelta.test.ts` | `tests/golden/L2_pdelta.json` |
 
 ## 运行
 
@@ -26,6 +28,8 @@ node examples/cantilever_beam2d.js
 node examples/steel01_bar.js
 node examples/moment_curvature.js
 node examples/pushover_column.js
+node examples/force_beam_pushover.js
+node examples/pdelta_column.js
 ```
 
 ## 预期输出
@@ -113,4 +117,31 @@ step   ux       uy        baseV     baseM      N        iters
   70  3.500  3.7894e-1   60.2293    6022.93   -80.00  [4]
   80  4.000  4.3829e-1   60.5857    6058.57   -80.00  [3]
 section deformation (5 IPs, [eps0, kappa]): first kappa=-1.0486e-3, last kappa=-3.0277e-4
+```
+
+```
+$ node examples/force_beam_pushover.js
+axial: uy=-6.896552e-4  R1y=80.0000
+step   ux       uy        baseV      baseM       N       iters
+   1  0.050  -6.8966e-4   57.4200     5742.00   -80.00  [1]
+  10  0.500  -6.8966e-4  574.2000    57420.00   -80.00  [1]
+  20  1.000  -7.5861e-4  1081.8461   108184.61   -80.00  [2]
+  30  1.500  -8.6730e-4  1206.7460   120674.60   -80.00  [2]
+  40  2.000  -9.4404e-4  1255.3481   125534.81   -80.00  [2]
+  50  2.500  -3.9534e-3  1291.2343   129123.43   -80.00  [2]
+  60  3.000  -4.2265e-3  1323.4884   132348.84   -80.00  [2]
+  70  3.500  -4.3781e-3  1352.0708   135207.08   -80.00  [2]
+  80  4.000  -4.3781e-3  1376.7394   137673.94   -80.00  [2]
+section force (5 IPs, [N, M]): tip N=-80.00 M(ξ=0)=-137673.94 M(ξ=1)=-8.53e-13
+```
+
+```
+$ node examples/pdelta_column.js
+  t     ux(Linear)   ux(PDelta)    ratio     rz(Linear)   rz(PDelta)   R1z(PDelta)
+1.25  0.1388889   0.1524390   1.09756   -0.0020833   -0.0022866   137.1951
+1.50  0.1666667   0.1829268   1.09756   -0.0025000   -0.0027439   164.6341
+...
+3.00  0.3333333   0.3658537   1.09756   -0.0050000   -0.0054878   329.2683
+final ratio ux(PDelta)/ux(Linear) = 1.097561  (analytic 9/8.2 = 1.097561)
+axial uy unchanged: Linear -2.666667e-2  PDelta -2.666667e-2
 ```

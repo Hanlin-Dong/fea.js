@@ -24,6 +24,7 @@ pub struct DispBeamColumn2D {
     i: Tag,
     j: Tag,
     rule: IntegrationRule,
+    pdelta: bool,
     sections: Vec<Box<dyn Section2D>>,
     /// 积分点位置 `ξ_k ∈ [0,1]`（升序）。
     points: Vec<f64>,
@@ -78,6 +79,7 @@ impl DispBeamColumn2D {
             i,
             j,
             rule,
+            pdelta: false,
             sections,
             points,
             weights,
@@ -128,6 +130,12 @@ impl DispBeamColumn2D {
             .get(&tag)
             .ok_or(FeaError::NotFound { kind: "node", tag })?;
         Ok([n.disp[0], n.disp[1], n.disp[2]])
+    }
+
+    /// `PDelta2D` 几何变换（P-Δ 几何刚度，M2-05b）。
+    pub fn with_pdelta(mut self, pdelta: bool) -> Self {
+        self.pdelta = pdelta;
+        self
     }
 
     /// 积分点数。
@@ -181,6 +189,7 @@ impl Clone for DispBeamColumn2D {
             i: self.i,
             j: self.j,
             rule: self.rule,
+            pdelta: self.pdelta,
             sections: self.sections.iter().map(|s| s.clone_box()).collect(),
             points: self.points.clone(),
             weights: self.weights.clone(),
@@ -318,6 +327,20 @@ impl Element for DispBeamColumn2D {
             }
         }
         self.tangent_global = kg;
+        if self.pdelta {
+            // P-Δ：f += (N/L)Δ h，K += (N/L) h hᵀ；N = 基本轴力（受拉为正），Δ = v_j' − v_i'
+            let h = [s, -c, 0.0, -s, c, 0.0];
+            let delta_v = ul[4] - ul[1];
+            let nd_l = qf[0] / l;
+            for (a, ha) in h.iter().enumerate() {
+                self.force_global[a] += nd_l * delta_v * ha;
+            }
+            for a in 0..NDOF {
+                for b in 0..NDOF {
+                    self.tangent_global[a][b] += nd_l * h[a] * h[b];
+                }
+            }
+        }
         Ok(())
     }
 

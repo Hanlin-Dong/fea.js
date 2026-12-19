@@ -183,11 +183,10 @@ describe("L2 · Pushover (DispBeamColumn2D + fiber section)", () => {
     expectFeaError(() => new Legendre({ points: NaN }), "nonFinite");
 
     const sec = section();
-    // transform 只支持 Linear2D
-    expectFeaError(
-      () => m.addElement(new DispBeamColumn2D({ i: n1, j: n2, section: sec, transform: { kind: "PDelta2D" } as any })),
-      "unimplemented",
-    );
+    // M2-05b：transform 支持 Linear2D / PDelta2D；未知 kind → badArgs
+    expect(() =>
+      m.addElement(new DispBeamColumn2D({ i: n1, j: n2, section: sec, transform: { kind: "PDelta2D" } as any })),
+    ).not.toThrow();
     expectFeaError(
       () => m.addElement(new DispBeamColumn2D({ i: n1, j: n2, section: sec, transform: { kind: "Nope" } as any })),
       "badArgs",
@@ -230,7 +229,7 @@ describe("L2 · Pushover (DispBeamColumn2D + fiber section)", () => {
     expectFeaError(() => m2.addElement(new DispBeamColumn2D({ i: a, j: b, section: sec })), "badArgs");
     // 默认积分（Legendre 3）可添加；sectionForce 在 Truss 上 → unimplemented
     const el = m.addElement(new DispBeamColumn2D({ i: n1, j: n2, section: sec }));
-    expect(el.tag).toBe(1);
+    expect(el.tag).toBe(2); // tag 1 已被上面 PDelta2D 的 DispBeamColumn2D 占用
     const m3 = new Model({ ndm: 2, ndf: 2 });
     const c = m3.addNode(1, 0, 0);
     const d = m3.addNode(2, 1, 0);

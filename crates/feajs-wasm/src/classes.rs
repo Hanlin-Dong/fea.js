@@ -88,7 +88,7 @@ impl Model {
         let tag = self
             .inner
             .borrow_mut()
-            .add_beam2d(el.i, el.j, el.a, el.e, el.iz)
+            .add_beam2d_with(el.i, el.j, el.a, el.e, el.iz, el.pdelta)
             .map_err(to_js_err)?;
         Ok(ElementRef {
             model: Rc::clone(&self.inner),
@@ -129,13 +129,46 @@ impl Model {
         j: &Node,
         section: JsValue,
         integration: JsValue,
+        transform: JsValue,
     ) -> Result<ElementRef, JsValue> {
         let sec = parse_fiber_section(&section).map_err(to_js_err)?;
         let rule = parse_integration(&integration).map_err(to_js_err)?;
+        let pdelta = parse_pdelta(&transform).map_err(to_js_err)?;
         let tag = self
             .inner
             .borrow_mut()
-            .add_disp_beam2d(i.tag, j.tag, Box::new(sec), rule)
+            .add_disp_beam2d_with(i.tag, j.tag, Box::new(sec), rule, pdelta)
+            .map_err(to_js_err)?;
+        Ok(ElementRef {
+            model: Rc::clone(&self.inner),
+            tag,
+        })
+    }
+
+    /// `m.addForceBeam2D(iNode, jNode, section, integration, transform) → ElementRef`（M2-05b；facade 分派）
+    ///
+    /// `section`：`FiberSection`；`integration`：`Legendre`/`Lobatto` 或 `null`（默认 `Lobatto{points:3}`）；
+    /// `transform`：`null`/`Linear2D`/`PDelta2D`。
+    #[wasm_bindgen(js_name = addForceBeam2D)]
+    pub fn add_force_beam2d_el(
+        &self,
+        i: &Node,
+        j: &Node,
+        section: JsValue,
+        integration: JsValue,
+        transform: JsValue,
+    ) -> Result<ElementRef, JsValue> {
+        let sec = parse_fiber_section(&section).map_err(to_js_err)?;
+        let rule = if integration.is_undefined() || integration.is_null() {
+            IntegrationRule::Lobatto { points: 3 }
+        } else {
+            parse_integration(&integration).map_err(to_js_err)?
+        };
+        let pdelta = parse_pdelta(&transform).map_err(to_js_err)?;
+        let tag = self
+            .inner
+            .borrow_mut()
+            .add_force_beam2d(i.tag, j.tag, Box::new(sec), rule, pdelta)
             .map_err(to_js_err)?;
         Ok(ElementRef {
             model: Rc::clone(&self.inner),
@@ -840,6 +873,46 @@ impl Default for Linear2D {
     }
 }
 
+/// `new PDelta2D()` — 2D P-Δ 几何变换（M2-05b）。仅作为 `transform` 选项传给单元构造器。
+#[wasm_bindgen]
+pub struct PDelta2D;
+
+#[wasm_bindgen]
+impl PDelta2D {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> PDelta2D {
+        PDelta2D
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "PDelta2D".to_string()
+    }
+}
+
+impl Default for PDelta2D {
+    fn default() -> Self {
+        PDelta2D
+    }
+}
+
+/// 解析 `transform` 选项：`null/undefined` 或 `Linear2D` → `false`；`PDelta2D` → `true`。
+fn parse_pdelta(v: &JsValue) -> Result<bool, FeaError> {
+    if v.is_undefined() || v.is_null() {
+        return Ok(false);
+    }
+    let kind = get_prop(v, "kind")
+        .and_then(|k| k.as_string())
+        .ok_or_else(|| FeaError::bad_args("transform: expected Linear2D or PDelta2D"))?;
+    match kind.as_str() {
+        "Linear2D" => Ok(false),
+        "PDelta2D" => Ok(true),
+        other => Err(FeaError::bad_args(format!(
+            "transform: unknown transform kind {other:?} (expected Linear2D or PDelta2D)"
+        ))),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // ElasticBeamColumn2D
 // ---------------------------------------------------------------------------
@@ -852,6 +925,7 @@ pub struct ElasticBeamColumn2D {
     a: f64,
     e: f64,
     iz: f64,
+    pdelta: bool,
 }
 
 #[wasm_bindgen]
@@ -885,25 +959,24 @@ impl ElasticBeamColumn2D {
             }
             vals[idx] = v;
         }
+        let mut pdelta = false;
         if let Some(t) = get_prop(&opts, "transform") {
-            let k = get_prop(&t, "kind")
-                .and_then(|v| v.as_string())
-                .ok_or_else(|| {
-                    to_js_err(FeaError::bad_args(
-                        "ElasticBeamColumn2D: transform must be a transform instance (new Linear2D())",
-                    ))
-                })?;
-            match k.as_str() {
-                "Linear2D" => {}
-                "PDelta2D" => {
-                    return Err(to_js_err(FeaError::Unimplemented(
-                        "transform PDelta2D: not implemented yet (M2 later)".to_string(),
-                    )))
-                }
-                other => {
-                    return Err(to_js_err(FeaError::bad_args(format!(
-                        "ElasticBeamColumn2D: unknown transform kind {other:?}"
-                    ))))
+            if !t.is_null() && !t.is_undefined() {
+                let k = get_prop(&t, "kind")
+                    .and_then(|v| v.as_string())
+                    .ok_or_else(|| {
+                        to_js_err(FeaError::bad_args(
+                            "ElasticBeamColumn2D: transform must be a transform instance (new Linear2D() / new PDelta2D())",
+                        ))
+                    })?;
+                match k.as_str() {
+                    "Linear2D" => {}
+                    "PDelta2D" => pdelta = true,
+                    other => {
+                        return Err(to_js_err(FeaError::bad_args(format!(
+                            "ElasticBeamColumn2D: unknown transform kind {other:?}"
+                        ))))
+                    }
                 }
             }
         }
@@ -913,6 +986,7 @@ impl ElasticBeamColumn2D {
             a: vals[0],
             e: vals[1],
             iz: vals[2],
+            pdelta,
         })
     }
 

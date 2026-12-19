@@ -12,6 +12,8 @@ node examples/cantilever_beam2d.js
 node examples/steel01_bar.js
 node examples/moment_curvature.js
 node examples/pushover_column.js
+node examples/force_beam_pushover.js
+node examples/pdelta_column.js
 ```
 
 | 示例 | 内容 | 测试（读同一个 golden） | golden |
@@ -24,6 +26,8 @@ node examples/pushover_column.js
 | [`steel01_bar.js`](../../examples/steel01_bar.js) | **M2-02** · `Steel01` + `NewtonRaphson` 单杆 5 步拉伸 | `tests/js/l2_steel01.test.ts` | `tests/golden/L2_steel01.json` |
 | [`moment_curvature.js`](../../examples/moment_curvature.js) | **M2-03** · `FiberSection`（Concrete01 + Steel01）+ `ZeroLengthSection` + `DisplacementControl` 弯矩–曲率 30 步 | `tests/js/l2_moment_curvature.test.ts` | `tests/golden/L2_moment_curvature.json` |
 | [`pushover_column.js`](../../examples/pushover_column.js) | **M2-04** · `DispBeamColumn2D`（纤维截面 + `Lobatto` 5）+ `DisplacementControl` 侧向 pushover 80 步 | `tests/js/l2_pushover.test.ts` | `tests/golden/L2_pushover.json` |
+| [`force_beam_pushover.js`](../../examples/force_beam_pushover.js) | **M2-05b** · `ForceBeamColumn2D`（力法纤维梁，Steel01 截面，`Lobatto` 5）+ `DisplacementControl` pushover 80 步 | `tests/js/l2_force_beam.test.ts` | `tests/golden/L2_force_beam.json` |
+| [`pdelta_column.js`](../../examples/pdelta_column.js) | **M2-05b** · `PDelta2D`：`Linear2D` vs `PDelta2D` 竖柱侧移（放大比 9/8.2） | `tests/js/l2_pdelta.test.ts` | `tests/golden/L2_pdelta.json` |
 
 ## 1. `example1_1.js` · 2D 三杆桁架
 
@@ -102,7 +106,36 @@ a.run(1);
 | 40 | 2.0 | 0.19082 | 58.6298 | 5862.98 | −80.0 |
 | 80 | 4.0 | 0.43829 | 60.5857 | 6058.57 | −80.0 |
 
-## 6. 这些数字怎么来的
+## 6. `force_beam_pushover.js` · 力法纤维梁 pushover（M2-05b）
+
+模型同 pushover 柱（竖向悬臂 (0,0)-(0,100)，底固支），但截面是**全钢** `Steel01(60, 29000, 0.01)` `RectPatch` 10×1，
+单元换成力法 `ForceBeamColumn2D`（`Lobatto` 5 点）；先轴压 −80（Constant），再 `DisplacementControl` ux(2) 每步 0.05 × 80 步。
+力法每步在单元内解相容方程 `g(Q) = L Σ w bᵀ e_k(Q) − q = 0`（Newton + 回溯线搜索），截面力由平衡插值 `M(ξ) = −(1−ξ)Mi + ξMj`。
+
+关键输出（与 `tests/golden/L2_force_beam.json` 及 OpenSeesPy 一致）：
+
+| step | ux | uy | baseV (−R1x) | Mi |
+|---|---|---|---|---|
+| 1 | 0.05 | −6.8966e−4 | 57.42 | 5742.0 |
+| 20 | 1.00 | −7.5861e−4 | 1081.85 | 108184.61 |
+| 50 | 2.50 | −3.9534e−3 | 1291.23 | 129123.43 |
+| 80 | 4.00 | −4.3781e−3 | 1376.74 | 137673.94 |
+
+## 7. `pdelta_column.js` · PDelta2D 几何软化（M2-05b）
+
+弹性竖柱 (0,0)-(0,100)（`A=10, E=30000, I=100`），底固支；轴压 −80（Constant，`LoadControl 1.0` → t=1），
+再 `Fx=1`（Linear 序列）+ `LoadControl 0.25` × 8（t 到 3.0）。同一模型分别用 `new Linear2D()` 与 `new PDelta2D()`：
+`PDelta2D` 追加 `f += (N/L)Δh`、`K += (N/L) h hᵀ`（`h = [s, −c, 0, −s, c, 0]`，`Δ = h·d`）。
+
+| t | ux(Linear) | ux(PDelta) | ratio | R1z(PDelta) |
+|---|---|---|---|---|
+| 1.25 | 0.1388889 | 0.1524390 | 1.09756 | 137.1951 |
+| 2.00 | 0.2222222 | 0.2439024 | 1.09756 | 219.5122 |
+| 3.00 | 0.3333333 | 0.3658537 | 1.09756 | 329.2683 |
+
+解析：侧向刚度 `3EI/L³ = 9`，`N/L = −80/100 = −0.8` → `9/8.2 = 1.097561`；`uy` 不变（−2.666667e−2）。
+
+## 8. 这些数字怎么来的
 
 - `oracle/cases/L1_*.py` 用 OpenSeesPy 3.8.0 建同一个模型 → `oracle/gen.py` 写出 `tests/golden/*.json`（仅开发机，不入发布物）。
 - Rust 集成测试 `crates/feajs-api/tests/l1_*.rs` 与 JS 测试 `tests/js/l1_*.test.ts`（`pnpm test` / vitest）都读同一份 golden 做断言。

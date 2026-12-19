@@ -66,11 +66,15 @@ class CircPatch {
 class DispBeamColumn2D {
   constructor(opts) { this.opts = opts; this.kind = "DispBeamColumn2D"; }
 }
+class ForceBeamColumn2D {
+  constructor(opts) { this.opts = opts; this.kind = "ForceBeamColumn2D"; }
+}
 // facade: m.addElement(spec) → 按 spec.kind 分派到 wasm addTruss / addBeam2D / addZeroLengthSection
 const __addTruss = Model_.prototype.addTruss;
 const __addBeam2D = Model_.prototype.addBeam2D;
 const __addZLS = Model_.prototype.addZeroLengthSection;
 const __addDispBeam2D = Model_.prototype.addDispBeam2D;
+const __addForceBeam2D = Model_.prototype.addForceBeam2D;
 Model_.prototype.addElement = function (el) {
   const kind = el && el.kind;
   if (kind === "Truss") return __addTruss.call(this, el);
@@ -87,14 +91,31 @@ Model_.prototype.addElement = function (el) {
       ne.code = "badArgs";
       throw ne;
     }
-    if (o.transform !== undefined && (!o.transform || o.transform.kind !== "Linear2D")) {
+    if (o.transform !== undefined && (!o.transform || (o.transform.kind !== "Linear2D" && o.transform.kind !== "PDelta2D"))) {
       const tk = o.transform && o.transform.kind;
-      const te = new Error("DispBeamColumn2D: transform" + (tk ? ' "' + tk + '"' : "") + " not supported (only Linear2D)");
+      const te = new Error("DispBeamColumn2D: transform" + (tk ? ' "' + tk + '"' : "") + " must be Linear2D or PDelta2D");
       te.name = "FeaError";
-      te.code = tk === "PDelta2D" ? "unimplemented" : "badArgs";
+      te.code = "badArgs";
       throw te;
     }
-    return __addDispBeam2D.call(this, o.i, o.j, o.section, o.integration === undefined ? null : o.integration);
+    return __addDispBeam2D.call(this, o.i, o.j, o.section, o.integration === undefined ? null : o.integration, o.transform === undefined ? null : o.transform);
+  }
+  if (kind === "ForceBeamColumn2D") {
+    const o = el.opts || {};
+    if (!(o.i instanceof Node_) || !(o.j instanceof Node_)) {
+      const ne = new Error("ForceBeamColumn2D: i and j must be Node handles");
+      ne.name = "FeaError";
+      ne.code = "badArgs";
+      throw ne;
+    }
+    if (o.transform !== undefined && (!o.transform || (o.transform.kind !== "Linear2D" && o.transform.kind !== "PDelta2D"))) {
+      const tk = o.transform && o.transform.kind;
+      const te = new Error("ForceBeamColumn2D: transform" + (tk ? ' "' + tk + '"' : "") + " must be Linear2D or PDelta2D");
+      te.name = "FeaError";
+      te.code = "badArgs";
+      throw te;
+    }
+    return __addForceBeam2D.call(this, o.i, o.j, o.section, o.integration === undefined ? null : o.integration, o.transform === undefined ? null : o.transform);
   }
   const err = new Error("addElement: unsupported element spec" + (kind ? ' (kind="' + kind + '")' : ""));
   err.name = "FeaError";
@@ -111,8 +132,8 @@ import * as wasm from "./wasm-node/feajs_wasm.js";
 ${fixShim}
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, Steel01, Steel02, ElasticPP, Concrete01, Truss, Linear2D, ElasticBeamColumn2D, Legendre, Lobatto, LinearSeries, ConstantSeries, LoadControl, DisplacementControl, Linear, NewtonRaphson, ModifiedNewton, PlainPattern, Analysis, ElementRef, version } = wasm;
-export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D };
+export const { Elastic, Steel01, Steel02, ElasticPP, Concrete01, Truss, Linear2D, PDelta2D, ElasticBeamColumn2D, Legendre, Lobatto, LinearSeries, ConstantSeries, LoadControl, DisplacementControl, Linear, NewtonRaphson, ModifiedNewton, PlainPattern, Analysis, ElementRef, version } = wasm;
+export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
 `,
 );
 
@@ -125,8 +146,8 @@ ${fixShim}
 export { init };
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, Steel01, Steel02, ElasticPP, Concrete01, Truss, Linear2D, ElasticBeamColumn2D, Legendre, Lobatto, LinearSeries, ConstantSeries, LoadControl, DisplacementControl, Linear, NewtonRaphson, ModifiedNewton, PlainPattern, Analysis, ElementRef, version } = wasm;
-export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D };
+export const { Elastic, Steel01, Steel02, ElasticPP, Concrete01, Truss, Linear2D, PDelta2D, ElasticBeamColumn2D, Legendre, Lobatto, LinearSeries, ConstantSeries, LoadControl, DisplacementControl, Linear, NewtonRaphson, ModifiedNewton, PlainPattern, Analysis, ElementRef, version } = wasm;
+export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
 `,
 );
 
@@ -137,7 +158,7 @@ export declare function version(): string;
 export declare class Model {
   constructor(opts: { ndm: number; ndf: number });
   addNode(tag: number, ...coords: number[]): Node;
-  addElement(el: Truss | ElasticBeamColumn2D | ZeroLengthSection | DispBeamColumn2D): ElementRef;
+  addElement(el: Truss | ElasticBeamColumn2D | ZeroLengthSection | DispBeamColumn2D | ForceBeamColumn2D): ElementRef;
   plainPattern(series?: LinearSeries | ConstantSeries): PlainPattern;
   analysis(kind: "static", opts?: { solver?: SolverName; integrator?: LoadControl | DisplacementControl; algorithm?: Linear | NewtonRaphson | ModifiedNewton }): Analysis;
   reactions(): Float64Array;
@@ -220,8 +241,16 @@ export declare class Lobatto {
   readonly kind: "Lobatto";
 }
 export declare class DispBeamColumn2D {
-  constructor(opts: { i: Node; j: Node; section: FiberSection; integration?: Legendre | Lobatto; transform?: Linear2D });
+  constructor(opts: { i: Node; j: Node; section: FiberSection; integration?: Legendre | Lobatto; transform?: Linear2D | PDelta2D });
   readonly kind: "DispBeamColumn2D";
+}
+export declare class ForceBeamColumn2D {
+  constructor(opts: { i: Node; j: Node; section: FiberSection; integration?: Legendre | Lobatto; transform?: Linear2D | PDelta2D });
+  readonly kind: "ForceBeamColumn2D";
+}
+export declare class PDelta2D {
+  constructor();
+  readonly kind: "PDelta2D";
 }
 export declare class Truss {
   constructor(opts: { i: Node; j: Node; A: number; material: Elastic | Steel01 | Steel02 | ElasticPP | Concrete01 });
@@ -232,7 +261,7 @@ export declare class Linear2D {
   readonly kind: "Linear2D";
 }
 export declare class ElasticBeamColumn2D {
-  constructor(opts: { i: Node; j: Node; A: number; E: number; I: number; transform?: Linear2D });
+  constructor(opts: { i: Node; j: Node; A: number; E: number; I: number; transform?: Linear2D | PDelta2D });
   readonly kind: "ElasticBeamColumn2D";
 }
 export declare class LinearSeries {

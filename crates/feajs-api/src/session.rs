@@ -12,7 +12,8 @@ use feajs_core::{
     Domain, ElemCtx, FeaError, Linear, Section2D, Tag, TimeSeries, UniaxialMaterial, Vector,
 };
 use feajs_elements::{
-    DispBeamColumn2D, ElasticBeamColumn2D, IntegrationRule, Truss, ZeroLengthSection,
+    DispBeamColumn2D, ElasticBeamColumn2D, ForceBeamColumn2D, IntegrationRule, Truss,
+    ZeroLengthSection,
 };
 use feajs_numerics::SolverKind;
 
@@ -96,6 +97,19 @@ impl Session {
     ///
     /// 要求模型 `ndm = 2, ndf = 3`；`A/E/I` 有限且 > 0；节点存在；零长度 → `badArgs`。
     pub fn add_beam2d(&mut self, i: Tag, j: Tag, a: f64, e: f64, iz: f64) -> Result<Tag, FeaError> {
+        self.add_beam2d_with(i, j, a, e, iz, false)
+    }
+
+    /// 添加 `ElasticBeamColumn2D`；`pdelta = true` → `PDelta2D` 几何变换（P-Δ，M2-05b）。
+    pub fn add_beam2d_with(
+        &mut self,
+        i: Tag,
+        j: Tag,
+        a: f64,
+        e: f64,
+        iz: f64,
+        pdelta: bool,
+    ) -> Result<Tag, FeaError> {
         if self.domain.ndm != 2 || self.domain.ndf != 3 {
             return Err(FeaError::bad_args(format!(
                 "ElasticBeamColumn2D requires ndm=2, ndf=3 (model has ndm={}, ndf={})",
@@ -103,7 +117,7 @@ impl Session {
             )));
         }
         let tag = self.next_elem_tag;
-        let beam = ElasticBeamColumn2D::new(tag, i, j, a, e, iz)?;
+        let beam = ElasticBeamColumn2D::new(tag, i, j, a, e, iz)?.with_pdelta(pdelta);
         // 提前校验：节点存在 + 非零长度
         let ci = self.domain.node(i)?.coords.clone();
         let cj = self.domain.node(j)?.coords.clone();
@@ -128,6 +142,18 @@ impl Session {
         section: Box<dyn Section2D>,
         rule: IntegrationRule,
     ) -> Result<Tag, FeaError> {
+        self.add_disp_beam2d_with(i, j, section, rule, false)
+    }
+
+    /// 添加 `DispBeamColumn2D`；`pdelta = true` → `PDelta2D` 几何变换（M2-05b）。
+    pub fn add_disp_beam2d_with(
+        &mut self,
+        i: Tag,
+        j: Tag,
+        section: Box<dyn Section2D>,
+        rule: IntegrationRule,
+        pdelta: bool,
+    ) -> Result<Tag, FeaError> {
         if self.domain.ndm != 2 || self.domain.ndf != 3 {
             return Err(FeaError::bad_args(format!(
                 "DispBeamColumn2D requires ndm=2, ndf=3 (model has ndm={}, ndf={})",
@@ -135,13 +161,46 @@ impl Session {
             )));
         }
         let tag = self.next_elem_tag;
-        let el = DispBeamColumn2D::new(tag, i, j, section, rule)?;
+        let el = DispBeamColumn2D::new(tag, i, j, section, rule)?.with_pdelta(pdelta);
         let ci = self.domain.node(i)?.coords.clone();
         let cj = self.domain.node(j)?.coords.clone();
         let (dx, dy) = (cj[0] - ci[0], cj[1] - ci[1]);
         if dx * dx + dy * dy <= 0.0 {
             return Err(FeaError::bad_args(format!(
                 "DispBeamColumn2D {tag}: zero length (nodes {i} and {j} at the same point)"
+            )));
+        }
+        self.domain.add_element(Box::new(el))?;
+        self.next_elem_tag += 1;
+        Ok(tag)
+    }
+
+    /// 添加 `ForceBeamColumn2D` 力法纤维梁柱单元（M2-05b；`ndm = 2, ndf = 3`；自动分配 tag）。
+    ///
+    /// `section` 为截面原型（按积分点数克隆，每点独立状态）；`rule` 见 `IntegrationRule`；
+    /// `pdelta = true` → `PDelta2D` 几何变换。
+    pub fn add_force_beam2d(
+        &mut self,
+        i: Tag,
+        j: Tag,
+        section: Box<dyn Section2D>,
+        rule: IntegrationRule,
+        pdelta: bool,
+    ) -> Result<Tag, FeaError> {
+        if self.domain.ndm != 2 || self.domain.ndf != 3 {
+            return Err(FeaError::bad_args(format!(
+                "ForceBeamColumn2D requires ndm=2, ndf=3 (model has ndm={}, ndf={})",
+                self.domain.ndm, self.domain.ndf
+            )));
+        }
+        let tag = self.next_elem_tag;
+        let el = ForceBeamColumn2D::new(tag, i, j, section, rule)?.with_pdelta(pdelta);
+        let ci = self.domain.node(i)?.coords.clone();
+        let cj = self.domain.node(j)?.coords.clone();
+        let (dx, dy) = (cj[0] - ci[0], cj[1] - ci[1]);
+        if dx * dx + dy * dy <= 0.0 {
+            return Err(FeaError::bad_args(format!(
+                "ForceBeamColumn2D {tag}: zero length (nodes {i} and {j} at the same point)"
             )));
         }
         self.domain.add_element(Box::new(el))?;

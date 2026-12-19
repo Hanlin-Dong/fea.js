@@ -68,3 +68,14 @@
 - `MatSpec` 增 `ElasticPP` / `Steel02` 变体（`from_js` 读同名字段；缺省参数用 `opt_f64(...).unwrap_or(默认)`）——`Truss` 与
   `RectPatch`/`StraightLayer` 的 `material` 自动可用。
 - `ElasticPP` 的 `epsyN` 在构造器里若 `> 0` 取相反数（与 OpenSees 行为一致）；getter 回读取反后的值。
+
+## M2 落地补充 5（2026-12-19，M2-05b）
+
+- 新 wasm 类 `PDelta2D`（`kind = "PDelta2D"`）；`parse_pdelta(transform)` 统一解析：`null/undefined`/`Linear2D` → `false`，`PDelta2D` → `true`，其他 → `badArgs`。
+- `ElasticBeamColumn2D` wasm 规格对象增 `pdelta: bool`（构造器读 `transform.kind`）；`Model.addBeam2D` 改调
+  `Session::add_beam2d_with(..., el.pdelta)`。
+- `Model.addDispBeam2D(i, j, section, integration, transform)` 增第 5 参 `transform`；新 `Model.addForceBeam2D(i, j, section, integration, transform)`
+  （`integration` 为 `null` → `Lobatto{3}`）。facade `addElement` 透传 `o.transform ?? null` / `o.integration ?? null`。
+- facade 数据类 `ForceBeamColumn2D`（`opts` + `kind`）；`addElement` 分支校验 `i, j instanceof Node` 后调用 wasm `addForceBeam2D`。
+- 旧行为变更：`DispBeamColumn2D` / `ElasticBeamColumn2D` 的 `transform: new PDelta2D()` 不再抛 `unimplemented`（现已实现）。
+

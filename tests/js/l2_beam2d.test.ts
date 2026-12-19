@@ -166,7 +166,8 @@ describe("L2 · ElasticBeamColumn2D + Linear2D", () => {
     expectFeaError(() => new ElasticBeamColumn2D({ i: n1, j: n2, A: 0, E: 1, I: 1 }), "badArgs");
     expectFeaError(() => new ElasticBeamColumn2D({ i: n1, j: n2, A: 1, E: -1, I: 1 }), "badArgs");
     expectFeaError(() => new ElasticBeamColumn2D({ i: n1, j: n2, A: 1, E: 1, I: NaN }), "nonFinite");
-    expectFeaError(() => new ElasticBeamColumn2D({ i: n1, j: n2, A: 1, E: 1, I: 1, transform: { kind: "PDelta2D" } as any }), "unimplemented");
+    // M2-05b：PDelta2D 已支持（几何变换在 addElement 时生效）
+    expect(() => new ElasticBeamColumn2D({ i: n1, j: n2, A: 1, E: 1, I: 1, transform: { kind: "PDelta2D" } as any })).not.toThrow();
     expectFeaError(() => new ElasticBeamColumn2D({ i: n1, j: n2, A: 1, E: 1, I: 1, transform: { kind: "Bogus" } as any }), "badArgs");
     expectFeaError(() => new ElasticBeamColumn2D({ i: 42 as any, j: n2, A: 1, E: 1, I: 1 }), "badArgs");
     expectFeaError(() => m.addElement({ kind: "Nope" } as any), "badArgs");

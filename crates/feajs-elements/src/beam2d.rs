@@ -23,6 +23,7 @@ pub struct ElasticBeamColumn2D {
     a: f64,
     e: f64,
     iz: f64,
+    pdelta: bool,
     // update() 缓存（查询 / 抗力用）
     basic_deformation: [f64; 3],
     basic_force: [f64; 3],
@@ -91,6 +92,7 @@ impl ElasticBeamColumn2D {
             a,
             e,
             iz,
+            pdelta: false,
             basic_deformation: [0.0; 3],
             basic_force: [0.0; 3],
             force_global: [0.0; NDOF],
@@ -156,6 +158,12 @@ impl ElasticBeamColumn2D {
         ]
     }
 
+    /// `PDelta2D` 几何变换（P-Δ：轴向力 N 经相对横向位移 Δ 的几何刚度项，M2-05b）。
+    pub fn with_pdelta(mut self, pdelta: bool) -> Self {
+        self.pdelta = pdelta;
+        self
+    }
+
     /// 当前基本变形 `[δ, θ_i', θ_j']`（最近一次 `update()` 之后有效）。
     pub fn basic_deformation(&self) -> [f64; 3] {
         self.basic_deformation
@@ -176,6 +184,7 @@ impl Clone for ElasticBeamColumn2D {
             a: self.a,
             e: self.e,
             iz: self.iz,
+            pdelta: self.pdelta,
             basic_deformation: self.basic_deformation,
             basic_force: self.basic_force,
             force_global: self.force_global,
@@ -231,6 +240,15 @@ impl Element for ElasticBeamColumn2D {
             fl[r] = sum;
         }
         self.force_global = to_global(c, s, &fl);
+        if self.pdelta {
+            // P-Δ：拉力为正的轴力 N；h·d = 局部横向相对位移 Δ = v_j' − v_i'
+            let h = [s, -c, 0.0, -s, c, 0.0];
+            let delta_v = ul[4] - ul[1];
+            let nd_l = self.basic_force[0] / l;
+            for (a, ha) in h.iter().enumerate() {
+                self.force_global[a] += nd_l * delta_v * ha;
+            }
+        }
         Ok(())
     }
 
@@ -267,6 +285,15 @@ impl Element for ElasticBeamColumn2D {
                     sum += t[p][a] * kt[p][b];
                 }
                 out[a][b] = sum;
+            }
+        }
+        if self.pdelta {
+            let h = [s, -c, 0.0, -s, c, 0.0];
+            let nd_l = self.basic_force[0] / l;
+            for a in 0..NDOF {
+                for b in 0..NDOF {
+                    out[a][b] += nd_l * h[a] * h[b];
+                }
             }
         }
         Ok(())
