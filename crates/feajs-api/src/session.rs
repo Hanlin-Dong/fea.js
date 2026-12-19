@@ -47,13 +47,16 @@ pub struct UniformExcitation {
     pub frozen: Option<f64>,
 }
 
+/// UniformExcitation 预乘项：`(series, w = M·r_dir, frozen)`。
+type UniformTerm = (Box<dyn TimeSeries>, Vec<f64>, Option<f64>);
+
 /// 装配 `(P, dP/dt)`：Plain 模式（`lf·factor_at(t)·p`）+ UniformExcitation（`−factor_at(t)·w`，`w = M·r_dir`）。
 /// 每个模式自带 `frozen: Option<f64>`（`loadConst` 冻结的求值时间）→ 冻结的模式按它求值且 `dP/dt = 0`；
 /// `loadConst` 只冻结调用时已存在的模式（之后新增的模式不冻结，与 OpenSees 一致）。
 #[allow(clippy::too_many_arguments)]
 fn load_vectors(
     patterns: &[PlainPattern],
-    uniform: &[(Box<dyn TimeSeries>, Vec<f64>, Option<f64>)],
+    uniform: &[UniformTerm],
     ndf: usize,
     order: &[Tag],
     pos: &std::collections::BTreeMap<Tag, usize>,
@@ -458,10 +461,7 @@ impl Session {
     }
 
     /// UniformExcitation 的预乘向量 `w = M·r_dir`（`M` = 节点 + 单元质量；`r_dir` 该方向平动 dof = 1）。
-    #[allow(clippy::type_complexity)]
-    fn uniform_terms(
-        &mut self,
-    ) -> Result<Vec<(Box<dyn TimeSeries>, Vec<f64>, Option<f64>)>, FeaError> {
+    fn uniform_terms(&mut self) -> Result<Vec<UniformTerm>, FeaError> {
         if self.uniform_excitations.is_empty() {
             return Ok(Vec::new());
         }
