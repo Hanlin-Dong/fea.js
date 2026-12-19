@@ -47,8 +47,16 @@ pub trait Element: Send {
     fn commit_state(&mut self) -> Result<(), FeaError>;
     fn revert_to_last_commit(&mut self) -> Result<(), FeaError>;
     fn revert_to_start(&mut self) -> Result<(), FeaError>;
-    /// 杆轴力（受拉为正）—— 仅一维单元（truss）有；其他类型返回 None。
+    /// 杆轴力（受拉为正）—— 一维/梁单元有；其他类型返回 None。
     fn axial_force(&self) -> Option<f64> {
+        None
+    }
+    /// 基本系统力（M2-01：2D 梁 = `[N, M_i, M_j]`）；无基本系统的单元返回 None。
+    fn basic_force(&self) -> Option<Vec<f64>> {
+        None
+    }
+    /// 基本系统变形（M2-01：2D 梁 = `[δ, θ_i', θ_j']`）；无基本系统的单元返回 None。
+    fn basic_deformation(&self) -> Option<Vec<f64>> {
         None
     }
     fn clone_box(&self) -> Box<dyn Element>;

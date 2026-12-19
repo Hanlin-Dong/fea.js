@@ -1,0 +1,570 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! `ElasticBeamColumn2D` — 2D 弹性 Euler–Bernoulli 梁柱单元（`Linear2D` 线性几何变换）。
+//!
+//! 公式出处：Cook, Malkus, Plesha & Witt, *Concepts and Applications of Finite Element
+//! Analysis*, 4th ed. (2002), Ch. 3；Przemieniecki, *Theory of Matrix Structural Analysis*
+//! (1968), Ch. 6；McGuire, Gallagher & Ziemian, *Matrix Structural Analysis*, 2nd ed.
+//! (2000), Ch. 3 & 6。完整约定见 `docs/specs/M2-01-elastic-beam-2d.md`。
+//!
+//! - 局部 dof：`[u_i', v_i', θ_i, u_j', v_j', θ_j]`；全局 dof：`[u_x, u_y, θ_z] × 2`
+//! - `T`：`u_local = T u_global`（`c = dx/L`, `s = dy/L`）
+//! - `k_l`：Euler–Bernoulli 6×6；`K_g = Tᵀ k_l T`；抗力 `f_g = K_g d`
+//! - 基本系统：`q = [δ, θ_i', θ_j']`（`δ = u_j' − u_i'`，`ψ = (v_j' − v_i')/L`，`θ' = θ − ψ`）
+//!   `Q = [N, M_i, M_j] = k_b q`
+
+use feajs_core::{ElemCtx, Element, FeaError, Matrix, Tag, Vector};
+
+const NDOF: usize = 6;
+
+pub struct ElasticBeamColumn2D {
+    tag: Tag,
+    i: Tag,
+    j: Tag,
+    a: f64,
+    e: f64,
+    iz: f64,
+    // update() 缓存（查询 / 抗力用）
+    basic_deformation: [f64; 3],
+    basic_force: [f64; 3],
+    force_global: [f64; NDOF],
+}
+
+/// 2×2 旋转的 6×6 变换矩阵 `T`（`u_local = T u_global`）。
+fn transform_matrix(c: f64, s: f64) -> [[f64; NDOF]; NDOF] {
+    let mut t = [[0.0; NDOF]; NDOF];
+    t[0][0] = c;
+    t[0][1] = s;
+    t[1][0] = -s;
+    t[1][1] = c;
+    t[2][2] = 1.0;
+    t[3][3] = c;
+    t[3][4] = s;
+    t[4][3] = -s;
+    t[4][4] = c;
+    t[5][5] = 1.0;
+    t
+}
+
+/// `u_local = T d`
+fn to_local(c: f64, s: f64, d: &[f64; NDOF]) -> [f64; NDOF] {
+    [
+        c * d[0] + s * d[1],
+        -s * d[0] + c * d[1],
+        d[2],
+        c * d[3] + s * d[4],
+        -s * d[3] + c * d[4],
+        d[5],
+    ]
+}
+
+/// `f_global = Tᵀ f_local`
+fn to_global(c: f64, s: f64, f: &[f64; NDOF]) -> [f64; NDOF] {
+    [
+        c * f[0] - s * f[1],
+        s * f[0] + c * f[1],
+        f[2],
+        c * f[3] - s * f[4],
+        s * f[3] + c * f[4],
+        f[5],
+    ]
+}
+
+impl ElasticBeamColumn2D {
+    /// 构造（校验：`A, E, I` 有限且 > 0）。
+    pub fn new(tag: Tag, i: Tag, j: Tag, a: f64, e: f64, iz: f64) -> Result<Self, FeaError> {
+        for (name, v) in [("A", a), ("E", e), ("I", iz)] {
+            if !v.is_finite() {
+                return Err(FeaError::NonFinite(format!(
+                    "ElasticBeamColumn2D {tag}: {name} = {v}"
+                )));
+            }
+            if v <= 0.0 {
+                return Err(FeaError::bad_args(format!(
+                    "ElasticBeamColumn2D {tag}: {name} must be > 0, got {v}"
+                )));
+            }
+        }
+        Ok(Self {
+            tag,
+            i,
+            j,
+            a,
+            e,
+            iz,
+            basic_deformation: [0.0; 3],
+            basic_force: [0.0; 3],
+            force_global: [0.0; NDOF],
+        })
+    }
+
+    fn require_frame(&self, ctx: &ElemCtx) -> Result<(), FeaError> {
+        if ctx.ndm != 2 || ctx.ndf != 3 {
+            return Err(FeaError::bad_args(format!(
+                "ElasticBeamColumn2D {}: requires ndm=2, ndf=3 (got ndm={}, ndf={})",
+                self.tag, ctx.ndm, ctx.ndf
+            )));
+        }
+        Ok(())
+    }
+
+    /// 几何：`(L, c, s)`；零长度 → `badArgs`。
+    fn geometry(&self, ctx: &ElemCtx) -> Result<(f64, f64, f64), FeaError> {
+        let ni = ctx.nodes.get(&self.i).ok_or(FeaError::NotFound {
+            kind: "node",
+            tag: self.i,
+        })?;
+        let nj = ctx.nodes.get(&self.j).ok_or(FeaError::NotFound {
+            kind: "node",
+            tag: self.j,
+        })?;
+        let dx = nj.coords[0] - ni.coords[0];
+        let dy = nj.coords[1] - ni.coords[1];
+        let l = (dx * dx + dy * dy).sqrt();
+        if l <= 0.0 {
+            return Err(FeaError::bad_args(format!(
+                "ElasticBeamColumn2D {}: zero length (nodes {} and {} at the same point)",
+                self.tag, self.i, self.j
+            )));
+        }
+        Ok((l, dx / l, dy / l))
+    }
+
+    fn node_disp(&self, ctx: &ElemCtx, tag: Tag) -> Result<[f64; 3], FeaError> {
+        let n = ctx
+            .nodes
+            .get(&tag)
+            .ok_or(FeaError::NotFound { kind: "node", tag })?;
+        Ok([n.disp[0], n.disp[1], n.disp[2]])
+    }
+
+    /// 局部刚度 `k_l`（6×6，Euler–Bernoulli）。
+    fn k_local(&self, l: f64) -> [[f64; NDOF]; NDOF] {
+        let ea = self.e * self.a;
+        let ei = self.e * self.iz;
+        let a1 = ea / l;
+        let a2 = 12.0 * ei / (l * l * l);
+        let a3 = 6.0 * ei / (l * l);
+        let a4 = 4.0 * ei / l;
+        let a5 = 2.0 * ei / l;
+        [
+            [a1, 0.0, 0.0, -a1, 0.0, 0.0],
+            [0.0, a2, a3, 0.0, -a2, a3],
+            [0.0, a3, a4, 0.0, -a3, a5],
+            [-a1, 0.0, 0.0, a1, 0.0, 0.0],
+            [0.0, -a2, -a3, 0.0, a2, -a3],
+            [0.0, a3, a5, 0.0, -a3, a4],
+        ]
+    }
+
+    /// 当前基本变形 `[δ, θ_i', θ_j']`（最近一次 `update()` 之后有效）。
+    pub fn basic_deformation(&self) -> [f64; 3] {
+        self.basic_deformation
+    }
+
+    /// 当前基本力 `[N, M_i, M_j]`（最近一次 `update()` 之后有效）。
+    pub fn basic_force(&self) -> [f64; 3] {
+        self.basic_force
+    }
+}
+
+impl Clone for ElasticBeamColumn2D {
+    fn clone(&self) -> Self {
+        Self {
+            tag: self.tag,
+            i: self.i,
+            j: self.j,
+            a: self.a,
+            e: self.e,
+            iz: self.iz,
+            basic_deformation: self.basic_deformation,
+            basic_force: self.basic_force,
+            force_global: self.force_global,
+        }
+    }
+}
+
+impl Element for ElasticBeamColumn2D {
+    fn type_name(&self) -> &'static str {
+        "ElasticBeamColumn2D"
+    }
+
+    fn tag(&self) -> Tag {
+        self.tag
+    }
+
+    fn node_tags(&self) -> Vec<Tag> {
+        vec![self.i, self.j]
+    }
+
+    fn num_dof(&self) -> usize {
+        NDOF
+    }
+
+    fn update(&mut self, ctx: &mut ElemCtx) -> Result<(), FeaError> {
+        self.require_frame(ctx)?;
+        let (l, c, s) = self.geometry(ctx)?;
+        let ui = self.node_disp(ctx, self.i)?;
+        let uj = self.node_disp(ctx, self.j)?;
+        let d = [ui[0], ui[1], ui[2], uj[0], uj[1], uj[2]];
+        let ul = to_local(c, s, &d);
+
+        let delta = ul[3] - ul[0];
+        let psi = (ul[4] - ul[1]) / l;
+        let ti = ul[2] - psi;
+        let tj = ul[5] - psi;
+        let ea_l = self.e * self.a / l;
+        let ei_l = self.e * self.iz / l;
+        let n = ea_l * delta;
+        let mi = 2.0 * ei_l * (2.0 * ti + tj);
+        let mj = 2.0 * ei_l * (ti + 2.0 * tj);
+        self.basic_deformation = [delta, ti, tj];
+        self.basic_force = [n, mi, mj];
+
+        // f_g = Tᵀ k_l u_l
+        let k = self.k_local(l);
+        let mut fl = [0.0f64; NDOF];
+        for r in 0..NDOF {
+            let mut sum = 0.0;
+            for p in 0..NDOF {
+                sum += k[r][p] * ul[p];
+            }
+            fl[r] = sum;
+        }
+        self.force_global = to_global(c, s, &fl);
+        Ok(())
+    }
+
+    fn tangent_stiff(&mut self, ctx: &mut ElemCtx, out: &mut Matrix) -> Result<(), FeaError> {
+        self.require_frame(ctx)?;
+        let (l, c, s) = self.geometry(ctx)?;
+        if out.rows() != NDOF || out.cols() != NDOF {
+            return Err(FeaError::bad_args(format!(
+                "ElasticBeamColumn2D {}: tangent_stiff expects a {NDOF}x{NDOF} matrix, got {}x{}",
+                self.tag,
+                out.rows(),
+                out.cols()
+            )));
+        }
+        let k = self.k_local(l);
+        let t = transform_matrix(c, s);
+        // kt = k · T
+        let mut kt = [[0.0f64; NDOF]; NDOF];
+        for a in 0..NDOF {
+            for b in 0..NDOF {
+                let mut sum = 0.0;
+                for p in 0..NDOF {
+                    sum += k[a][p] * t[p][b];
+                }
+                kt[a][b] = sum;
+            }
+        }
+        // K_g = Tᵀ · (k · T)
+        out.zero();
+        for a in 0..NDOF {
+            for b in 0..NDOF {
+                let mut sum = 0.0;
+                for p in 0..NDOF {
+                    sum += t[p][a] * kt[p][b];
+                }
+                out[a][b] = sum;
+            }
+        }
+        Ok(())
+    }
+
+    fn resisting_force(&mut self, ctx: &mut ElemCtx, out: &mut Vector) -> Result<(), FeaError> {
+        self.require_frame(ctx)?;
+        if out.len() != NDOF {
+            return Err(FeaError::bad_args(format!(
+                "ElasticBeamColumn2D {}: resisting_force expects a vector of len {NDOF}, got {}",
+                self.tag,
+                out.len()
+            )));
+        }
+        out.zero();
+        for k in 0..NDOF {
+            // 归一化 -0.0 → 0.0
+            let v = self.force_global[k];
+            out[k] = if v == 0.0 { 0.0 } else { v };
+        }
+        Ok(())
+    }
+
+    fn commit_state(&mut self) -> Result<(), FeaError> {
+        Ok(())
+    }
+
+    fn revert_to_last_commit(&mut self) -> Result<(), FeaError> {
+        Ok(())
+    }
+
+    fn revert_to_start(&mut self) -> Result<(), FeaError> {
+        self.basic_deformation = [0.0; 3];
+        self.basic_force = [0.0; 3];
+        self.force_global = [0.0; NDOF];
+        Ok(())
+    }
+
+    fn axial_force(&self) -> Option<f64> {
+        Some(self.basic_force[0])
+    }
+
+    fn basic_force(&self) -> Option<Vec<f64>> {
+        Some(self.basic_force.to_vec())
+    }
+
+    fn basic_deformation(&self) -> Option<Vec<f64>> {
+        Some(self.basic_deformation.to_vec())
+    }
+
+    fn clone_box(&self) -> Box<dyn Element> {
+        Box::new(self.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::needless_range_loop)]
+    use super::*;
+    use feajs_core::Node;
+    use std::collections::BTreeMap;
+
+    fn nodes(x2: f64, y2: f64) -> BTreeMap<Tag, Node> {
+        let mut m = BTreeMap::new();
+        m.insert(1, Node::new(1, vec![0.0, 0.0], 3));
+        m.insert(2, Node::new(2, vec![x2, y2], 3));
+        m
+    }
+
+    fn beam_2d() -> ElasticBeamColumn2D {
+        // 水平悬臂 golden A：A=10, E=30000, I=100, L=120
+        ElasticBeamColumn2D::new(1, 1, 2, 10.0, 30000.0, 100.0).unwrap()
+    }
+
+    fn ctx_of(m: &mut BTreeMap<Tag, Node>) -> ElemCtx<'_> {
+        ElemCtx {
+            nodes: m,
+            ndm: 2,
+            ndf: 3,
+        }
+    }
+
+    #[test]
+    fn k_local_and_kg_match_closed_form_horizontal() {
+        // 水平梁：c=1, s=0 → K_g == k_l
+        let mut ns = nodes(120.0, 0.0);
+        let mut el = beam_2d();
+        let mut ctx = ctx_of(&mut ns);
+        let mut k = Matrix::zeros(6, 6);
+        el.tangent_stiff(&mut ctx, &mut k).unwrap();
+        let a1 = 10.0 * 30000.0 / 120.0; // 2500
+        let a2 = 12.0 * 30000.0 * 100.0 / 120f64.powi(3); // 20.8333…
+        let a3 = 6.0 * 30000.0 * 100.0 / 120f64.powi(2); // 1250
+        let a4 = 4.0 * 30000.0 * 100.0 / 120.0; // 100000
+        let a5 = a4 / 2.0;
+        assert!((k[0][0] - a1).abs() < 1e-9);
+        assert!((k[0][3] + a1).abs() < 1e-9);
+        assert!((k[1][1] - a2).abs() < 1e-9);
+        assert!((k[1][2] - a3).abs() < 1e-9);
+        assert!((k[2][2] - a4).abs() < 1e-9);
+        assert!((k[2][5] - a5).abs() < 1e-9);
+        assert!((k[4][4] - a2).abs() < 1e-9);
+        assert!((k[4][5] + a3).abs() < 1e-9);
+        assert!((k[5][5] - a4).abs() < 1e-9);
+        // 对称
+        for i in 0..6 {
+            for j in 0..6 {
+                assert!((k[i][j] - k[j][i]).abs() < 1e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn kg_rigid_body_modes_are_null_for_inclined_beam() {
+        // 斜梁 (0,0)→(3,4)：平移 x/y + 绕原点小转动 都是零能模态
+        let mut ns = nodes(3.0, 4.0);
+        let mut el = ElasticBeamColumn2D::new(1, 1, 2, 2.0, 1000.0, 0.5).unwrap();
+        let mut ctx = ctx_of(&mut ns);
+        let mut k = Matrix::zeros(6, 6);
+        el.tangent_stiff(&mut ctx, &mut k).unwrap();
+        let modes: [[f64; 6]; 3] = [
+            [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0, -4.0, 3.0, 1.0], // u = θ × r：u_x = −θ y, u_y = θ x
+        ];
+        for (m, mode) in modes.iter().enumerate() {
+            for r in 0..6 {
+                let mut sum = 0.0;
+                for c in 0..6 {
+                    sum += k[r][c] * mode[c];
+                }
+                assert!(sum.abs() < 1e-8, "mode {m} row {r}: {sum}");
+            }
+        }
+        // 解析值：a1 = EA/L = 400，a2 = 12EI/L³ = 48；K[0][0] = a1 c² + a2 s²
+        let a1: f64 = 2.0 * 1000.0 / 5.0;
+        let a2: f64 = 12.0 * 1000.0 * 0.5 / 125.0;
+        assert!((a1 - 400.0).abs() < 1e-12);
+        assert!((a2 - 48.0).abs() < 1e-12);
+        assert!((k[0][0] - (a1 * 0.36 + a2 * 0.64)).abs() < 1e-9);
+        assert!((k[1][1] - (a1 * 0.64 + a2 * 0.36)).abs() < 1e-9);
+        assert!((k[0][1] - (a1 - a2) * 0.48).abs() < 1e-9);
+    }
+
+    #[test]
+    fn update_matches_golden_inclined_basic_and_global_force() {
+        // golden B：nodes (0,0)-(3,4), A=2,E=1000,I=0.5, node2 disp = [0.2591666…, −0.21, −0.05]
+        let mut ns = nodes(3.0, 4.0);
+        let u2 = [
+            0.259166666666667_f64,
+            -0.21000000000000024,
+            -0.050000000000000135,
+        ];
+        ns.get_mut(&2).unwrap().disp.copy_from_slice(&u2);
+        let mut el = ElasticBeamColumn2D::new(1, 1, 2, 2.0, 1000.0, 0.5).unwrap();
+        let mut ctx = ctx_of(&mut ns);
+        el.update(&mut ctx).unwrap();
+
+        let q = el.basic_deformation();
+        let want_q = [-0.0125, 0.06666666666666676, 0.01666666666666663];
+        for i in 0..3 {
+            assert!((q[i] - want_q[i]).abs() < 1e-12, "q[{i}] = {}", q[i]);
+        }
+        let big_q = el.basic_force();
+        let want_qf = [-5.0, 30.0, 20.0];
+        for i in 0..3 {
+            assert!(
+                (big_q[i] - want_qf[i]).abs() < 1e-9,
+                "Q[{i}] = {}",
+                big_q[i]
+            );
+        }
+        let mut f = Vector::zeros(6);
+        el.resisting_force(&mut ctx, &mut f).unwrap();
+        let want_f = [-5.0, 10.0, 30.0, 5.0, -10.0, 20.0];
+        for i in 0..6 {
+            assert!((f[i] - want_f[i]).abs() < 1e-9, "f[{i}] = {}", f[i]);
+        }
+        assert!((el.axial_force().unwrap() + 5.0).abs() < 1e-9);
+        // trait 方法（inherent 的 basic_force() 返回 [f64; 3]）
+        assert_eq!(Element::basic_force(&el), Some(big_q.to_vec()));
+        assert_eq!(Element::basic_deformation(&el), Some(q.to_vec()));
+    }
+
+    #[test]
+    fn tangent_is_consistent_with_resisting_force_fd() {
+        let mut ns = nodes(3.0, 4.0);
+        let mut el = ElasticBeamColumn2D::new(1, 1, 2, 2.0, 1000.0, 0.5).unwrap();
+        let mut ctx = ctx_of(&mut ns);
+        let mut k = Matrix::zeros(6, 6);
+        el.tangent_stiff(&mut ctx, &mut k).unwrap();
+        let h = 1e-7;
+        for col in 0..6 {
+            ns.clear();
+            ns.insert(1, Node::new(1, vec![0.0, 0.0], 3));
+            ns.insert(2, Node::new(2, vec![3.0, 4.0], 3));
+            let mut ctx = ctx_of(&mut ns);
+            let mut d = [0.0f64; 6];
+            d[col] = h;
+            ctx.nodes
+                .get_mut(&1)
+                .unwrap()
+                .disp
+                .copy_from_slice(&d[0..3]);
+            ctx.nodes
+                .get_mut(&2)
+                .unwrap()
+                .disp
+                .copy_from_slice(&d[3..6]);
+            el.update(&mut ctx).unwrap();
+            let mut f1 = Vector::zeros(6);
+            el.resisting_force(&mut ctx, &mut f1).unwrap();
+            for row in 0..6 {
+                let fd = f1[row] / h;
+                assert!(
+                    (fd - k[row][col]).abs() < 1e-4,
+                    "K[{row}][{col}] = {} but fd = {fd}",
+                    k[row][col]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn horizontal_cantilever_closed_form() {
+        // 水平悬臂 (0,0)-(120,0)，tip Fy=−10 → uy=−1.92, rz=−0.024
+        let mut ns = nodes(120.0, 0.0);
+        ns.get_mut(&2)
+            .unwrap()
+            .disp
+            .copy_from_slice(&[0.0, -1.92, -0.024]);
+        let mut el = beam_2d();
+        let mut ctx = ctx_of(&mut ns);
+        el.update(&mut ctx).unwrap();
+        let q = el.basic_deformation();
+        assert!((q[0]).abs() < 1e-12);
+        assert!((q[1] - 0.016).abs() < 1e-12);
+        assert!((q[2] + 0.008).abs() < 1e-12);
+        let big = el.basic_force();
+        assert!(big[0].abs() < 1e-12);
+        assert!((big[1] - 1200.0).abs() < 1e-8);
+        assert!(big[2].abs() < 1e-8);
+        let mut f = Vector::zeros(6);
+        el.resisting_force(&mut ctx, &mut f).unwrap();
+        assert!((f[1] - 10.0).abs() < 1e-9);
+        assert!((f[2] - 1200.0).abs() < 1e-8);
+        assert!((f[4] + 10.0).abs() < 1e-9);
+        assert!(f[5].abs() < 1e-8);
+    }
+
+    #[test]
+    fn zero_length_and_bad_params() {
+        let mut ns = nodes(0.0, 0.0);
+        let mut el = beam_2d();
+        let mut ctx = ctx_of(&mut ns);
+        assert!(matches!(el.update(&mut ctx), Err(FeaError::BadArgs(_))));
+        let mut k = Matrix::zeros(6, 6);
+        assert!(matches!(
+            el.tangent_stiff(&mut ctx, &mut k),
+            Err(FeaError::BadArgs(_))
+        ));
+
+        assert!(matches!(
+            ElasticBeamColumn2D::new(1, 1, 2, 0.0, 1.0, 1.0),
+            Err(FeaError::BadArgs(_))
+        ));
+        assert!(matches!(
+            ElasticBeamColumn2D::new(1, 1, 2, 1.0, f64::NAN, 1.0),
+            Err(FeaError::NonFinite(_))
+        ));
+        assert!(matches!(
+            ElasticBeamColumn2D::new(1, 1, 2, 1.0, 1.0, -1.0),
+            Err(FeaError::BadArgs(_))
+        ));
+
+        // ndf=2 的模型 → badArgs
+        let mut ns2 = nodes(3.0, 0.0);
+        let mut ctx2 = ElemCtx {
+            nodes: &mut ns2,
+            ndm: 2,
+            ndf: 2,
+        };
+        let mut el = beam_2d();
+        assert!(matches!(el.update(&mut ctx2), Err(FeaError::BadArgs(_))));
+    }
+
+    #[test]
+    fn missing_node_is_not_found() {
+        let mut ns = BTreeMap::new();
+        ns.insert(1, Node::new(1, vec![0.0, 0.0], 3));
+        let mut el = beam_2d();
+        let mut ctx = ctx_of(&mut ns);
+        assert!(matches!(
+            el.update(&mut ctx),
+            Err(FeaError::NotFound {
+                kind: "node",
+                tag: 2
+            })
+        ));
+    }
+}

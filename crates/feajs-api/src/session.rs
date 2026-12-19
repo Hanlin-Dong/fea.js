@@ -6,7 +6,7 @@
 
 use feajs_analysis::{assemble_tangent, run_static_step, RunStats};
 use feajs_core::{Domain, ElemCtx, FeaError, Linear, Tag, TimeSeries, UniaxialMaterial, Vector};
-use feajs_elements::Truss;
+use feajs_elements::{ElasticBeamColumn2D, Truss};
 use feajs_numerics::SolverKind;
 
 /// 坐标格式的稀疏矩阵：`(n, [(row, col, value)])`（0-based；同一位置可多条，相加）。
@@ -81,6 +81,32 @@ impl Session {
         let ndf = self.domain.ndf;
         let truss = Truss::new(tag, i, j, a, ndm, ndf, material)?;
         self.domain.add_element(Box::new(truss))?;
+        self.next_elem_tag += 1;
+        Ok(tag)
+    }
+
+    /// 添加 `ElasticBeamColumn2D` 单元（2D 弹性梁柱，Linear2D 变换；自动分配 tag）。
+    ///
+    /// 要求模型 `ndm = 2, ndf = 3`；`A/E/I` 有限且 > 0；节点存在；零长度 → `badArgs`。
+    pub fn add_beam2d(&mut self, i: Tag, j: Tag, a: f64, e: f64, iz: f64) -> Result<Tag, FeaError> {
+        if self.domain.ndm != 2 || self.domain.ndf != 3 {
+            return Err(FeaError::bad_args(format!(
+                "ElasticBeamColumn2D requires ndm=2, ndf=3 (model has ndm={}, ndf={})",
+                self.domain.ndm, self.domain.ndf
+            )));
+        }
+        let tag = self.next_elem_tag;
+        let beam = ElasticBeamColumn2D::new(tag, i, j, a, e, iz)?;
+        // 提前校验：节点存在 + 非零长度
+        let ci = self.domain.node(i)?.coords.clone();
+        let cj = self.domain.node(j)?.coords.clone();
+        let (dx, dy) = (cj[0] - ci[0], cj[1] - ci[1]);
+        if dx * dx + dy * dy <= 0.0 {
+            return Err(FeaError::bad_args(format!(
+                "ElasticBeamColumn2D {tag}: zero length (nodes {i} and {j} at the same point)"
+            )));
+        }
+        self.domain.add_element(Box::new(beam))?;
         self.next_elem_tag += 1;
         Ok(tag)
     }
@@ -219,6 +245,34 @@ impl Session {
         el.axial_force().ok_or_else(|| {
             FeaError::Unimplemented(format!(
                 "element {tag} ({}) has no axialForce",
+                el.type_name()
+            ))
+        })
+    }
+
+    /// 基本系统力（M2-01：2D 梁 = `[N, M_i, M_j]`）；无基本系统的单元 → `unimplemented`。
+    pub fn basic_force(&self, tag: Tag) -> Result<Vec<f64>, FeaError> {
+        let el = self.domain.elements.get(&tag).ok_or(FeaError::NotFound {
+            kind: "element",
+            tag,
+        })?;
+        el.basic_force().ok_or_else(|| {
+            FeaError::Unimplemented(format!(
+                "element {tag} ({}) has no basicForce",
+                el.type_name()
+            ))
+        })
+    }
+
+    /// 基本系统变形（M2-01：2D 梁 = `[δ, θ_i', θ_j']`）；无基本系统的单元 → `unimplemented`。
+    pub fn basic_deformation(&self, tag: Tag) -> Result<Vec<f64>, FeaError> {
+        let el = self.domain.elements.get(&tag).ok_or(FeaError::NotFound {
+            kind: "element",
+            tag,
+        })?;
+        el.basic_deformation().ok_or_else(|| {
+            FeaError::Unimplemented(format!(
+                "element {tag} ({}) has no basicDeformation",
                 el.type_name()
             ))
         })

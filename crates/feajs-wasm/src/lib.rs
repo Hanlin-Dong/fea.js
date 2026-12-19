@@ -10,8 +10,8 @@ pub mod classes;
 mod convert;
 
 pub use classes::{
-    Analysis, ConstantSeries, Elastic, ElementRef, Linear, LinearSeries, LoadControl, Model, Node,
-    PlainPattern, Truss,
+    Analysis, ConstantSeries, Elastic, ElasticBeamColumn2D, ElementRef, Linear, Linear2D,
+    LinearSeries, LoadControl, Model, Node, PlainPattern, Truss,
 };
 use wasm_bindgen::prelude::*;
 

@@ -8,6 +8,7 @@ node examples/example1_1.js
 node examples/truss_3d.js
 node examples/multistep_loadcontrol.js
 node examples/queries.js
+node examples/cantilever_beam2d.js
 ```
 
 | 示例 | 内容 | 测试（读同一个 golden） | golden |
@@ -16,6 +17,7 @@ node examples/queries.js
 | [`truss_3d.js`](../../examples/truss_3d.js) | 3D 三脚架桁架，`ndm=3, ndf=3` | `tests/js/l1_truss_3d.test.ts` | `tests/golden/L1_truss_3d.json` |
 | [`multistep_loadcontrol.js`](../../examples/multistep_loadcontrol.js) | 多步 LoadControl：`LinearSeries` / `ConstantSeries` / factor | `tests/js/l1_multistep.test.ts` | `tests/golden/L1_multistep.json` |
 | [`queries.js`](../../examples/queries.js) | 查询：`isFixed` / `systemMatrix` / `force` | `tests/js/l1_queries.test.ts` | —（解析值） |
+| [`cantilever_beam2d.js`](../../examples/cantilever_beam2d.js) | **M2** · `ElasticBeamColumn2D` + `Linear2D` 悬臂梁（`PL³/3EI`） | `tests/js/l2_beam2d.test.ts` | `tests/golden/L2_beam2d.json` |
 
 ## 1. `example1_1.js` · 2D 三杆桁架
 

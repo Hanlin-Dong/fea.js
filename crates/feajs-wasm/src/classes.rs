@@ -63,14 +63,28 @@ impl Model {
         })
     }
 
-    /// `m.addElement(new Truss({...})) → ElementRef`
-    #[wasm_bindgen(js_name = addElement)]
-    pub fn add_element(&self, el: &Truss) -> Result<ElementRef, JsValue> {
+    /// `m.addTruss(new Truss({...})) → ElementRef`（通常经 facade `addElement(spec)` 按 `spec.kind` 分派）
+    #[wasm_bindgen(js_name = addTruss)]
+    pub fn add_truss_el(&self, el: &Truss) -> Result<ElementRef, JsValue> {
         let material = CoreElastic::new(el.e).map_err(to_js_err)?;
         let tag = self
             .inner
             .borrow_mut()
             .add_truss(el.i, el.j, el.a, Box::new(material))
+            .map_err(to_js_err)?;
+        Ok(ElementRef {
+            model: Rc::clone(&self.inner),
+            tag,
+        })
+    }
+
+    /// `m.addBeam2D(new ElasticBeamColumn2D({...})) → ElementRef`（经 facade `addElement(spec)` 分派）
+    #[wasm_bindgen(js_name = addBeam2D)]
+    pub fn add_beam2d_el(&self, el: &ElasticBeamColumn2D) -> Result<ElementRef, JsValue> {
+        let tag = self
+            .inner
+            .borrow_mut()
+            .add_beam2d(el.i, el.j, el.a, el.e, el.iz)
             .map_err(to_js_err)?;
         Ok(ElementRef {
             model: Rc::clone(&self.inner),
@@ -287,7 +301,10 @@ impl Node {
     /// 接受：数组 / 单个值；值为 `"ux" | "uy" | "uz" | "rx" | "ry" | "rz" | "all"` 或 1-based dof 数字。
     #[wasm_bindgen(js_name = __fix)]
     pub fn fix(&self, dofs: JsValue) -> Result<(), JsValue> {
-        let ndf = self.model.borrow().domain.ndf;
+        let (ndm, ndf) = {
+            let b = self.model.borrow();
+            (b.domain.ndm, b.domain.ndf)
+        };
         let items: Vec<JsValue> = if js_sys::Array::is_array(&dofs) {
             js_sys::Array::from(&dofs).iter().collect()
         } else {
@@ -298,7 +315,7 @@ impl Node {
             if v.as_string().as_deref() == Some("all") {
                 idx.extend(0..ndf);
             } else {
-                idx.push(single_dof(v, ndf).map_err(to_js_err)?);
+                idx.push(single_dof(v, ndm, ndf).map_err(to_js_err)?);
             }
         }
         self.model
@@ -310,8 +327,11 @@ impl Node {
     /// `n.isFixed("ux")` / `n.isFixed(1)` → boolean
     #[wasm_bindgen(js_name = isFixed)]
     pub fn is_fixed(&self, dof: JsValue) -> Result<bool, JsValue> {
-        let ndf = self.model.borrow().domain.ndf;
-        let d = single_dof(&dof, ndf).map_err(to_js_err)?;
+        let (ndm, ndf) = {
+            let b = self.model.borrow();
+            (b.domain.ndm, b.domain.ndf)
+        };
+        let d = single_dof(&dof, ndm, ndf).map_err(to_js_err)?;
         self.model.borrow().is_fixed(self.tag, d).map_err(to_js_err)
     }
 
@@ -375,7 +395,7 @@ fn node_tag_from(v: &JsValue, what: &str) -> Result<i32, FeaError> {
     match get_prop(v, "tag").and_then(|t| t.as_f64()) {
         Some(t) if t.fract() == 0.0 => Ok(t as i32),
         _ => Err(FeaError::bad_args(format!(
-            "Truss: {what} must be a Node handle returned by addNode()"
+            "{what} must be a Node handle returned by addNode()"
         ))),
     }
 }
@@ -388,8 +408,8 @@ impl Truss {
             .ok_or_else(|| to_js_err(FeaError::bad_args("Truss: option \"i\" is required")))?;
         let j_js = get_prop(&opts, "j")
             .ok_or_else(|| to_js_err(FeaError::bad_args("Truss: option \"j\" is required")))?;
-        let i = node_tag_from(&i_js, "i").map_err(to_js_err)?;
-        let j = node_tag_from(&j_js, "j").map_err(to_js_err)?;
+        let i = node_tag_from(&i_js, "Truss: i").map_err(to_js_err)?;
+        let j = node_tag_from(&j_js, "Truss: j").map_err(to_js_err)?;
         let a = get_f64(&opts, "A").map_err(to_js_err)?;
         if !a.is_finite() {
             return Err(to_js_err(FeaError::NonFinite(format!("Truss: A = {a}"))));
@@ -413,6 +433,120 @@ impl Truss {
         CoreElastic::new(e).map_err(to_js_err)?;
         Ok(Truss { i, j, a, e })
     }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "Truss".to_string()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Linear2D（几何变换）
+// ---------------------------------------------------------------------------
+
+/// `new Linear2D()` — 2D 线性几何变换（小变形；无 P-Δ）。
+#[wasm_bindgen]
+pub struct Linear2D;
+
+#[wasm_bindgen]
+impl Linear2D {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Linear2D {
+        Linear2D
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "Linear2D".to_string()
+    }
+}
+
+impl Default for Linear2D {
+    fn default() -> Self {
+        Linear2D
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ElasticBeamColumn2D
+// ---------------------------------------------------------------------------
+
+/// `new ElasticBeamColumn2D({ i, j, A, E, I, transform? })` — 2D 弹性梁柱单元规格对象。
+#[wasm_bindgen]
+pub struct ElasticBeamColumn2D {
+    i: i32,
+    j: i32,
+    a: f64,
+    e: f64,
+    iz: f64,
+}
+
+#[wasm_bindgen]
+impl ElasticBeamColumn2D {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<ElasticBeamColumn2D, JsValue> {
+        let i_js = get_prop(&opts, "i").ok_or_else(|| {
+            to_js_err(FeaError::bad_args(
+                "ElasticBeamColumn2D: option \"i\" is required",
+            ))
+        })?;
+        let j_js = get_prop(&opts, "j").ok_or_else(|| {
+            to_js_err(FeaError::bad_args(
+                "ElasticBeamColumn2D: option \"j\" is required",
+            ))
+        })?;
+        let i = node_tag_from(&i_js, "ElasticBeamColumn2D: i").map_err(to_js_err)?;
+        let j = node_tag_from(&j_js, "ElasticBeamColumn2D: j").map_err(to_js_err)?;
+        let mut vals = [0.0f64; 3];
+        for (idx, name) in ["A", "E", "I"].into_iter().enumerate() {
+            let v = get_f64(&opts, name).map_err(to_js_err)?;
+            if !v.is_finite() {
+                return Err(to_js_err(FeaError::NonFinite(format!(
+                    "ElasticBeamColumn2D: {name} = {v}"
+                ))));
+            }
+            if v <= 0.0 {
+                return Err(to_js_err(FeaError::bad_args(format!(
+                    "ElasticBeamColumn2D: {name} must be > 0, got {v}"
+                ))));
+            }
+            vals[idx] = v;
+        }
+        if let Some(t) = get_prop(&opts, "transform") {
+            let k = get_prop(&t, "kind")
+                .and_then(|v| v.as_string())
+                .ok_or_else(|| {
+                    to_js_err(FeaError::bad_args(
+                        "ElasticBeamColumn2D: transform must be a transform instance (new Linear2D())",
+                    ))
+                })?;
+            match k.as_str() {
+                "Linear2D" => {}
+                "PDelta2D" => {
+                    return Err(to_js_err(FeaError::Unimplemented(
+                        "transform PDelta2D: not implemented yet (M2 later)".to_string(),
+                    )))
+                }
+                other => {
+                    return Err(to_js_err(FeaError::bad_args(format!(
+                        "ElasticBeamColumn2D: unknown transform kind {other:?}"
+                    ))))
+                }
+            }
+        }
+        Ok(ElasticBeamColumn2D {
+            i,
+            j,
+            a: vals[0],
+            e: vals[1],
+            iz: vals[2],
+        })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "ElasticBeamColumn2D".to_string()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -431,20 +565,24 @@ impl PlainPattern {
     /// `p.nodalLoad(n4, { fx: 100, fy: -50 })`
     #[wasm_bindgen(js_name = nodalLoad)]
     pub fn nodal_load(&self, node: &Node, opts: JsValue) -> Result<(), JsValue> {
-        let ndf = self.model.borrow().domain.ndf;
+        let (ndm, ndf) = {
+            let b = self.model.borrow();
+            (b.domain.ndm, b.domain.ndf)
+        };
+        let names = dof_names(ndm, ndf);
         let mut values = vec![0.0f64; ndf];
-        for (name, d) in [
-            ("fx", 0usize),
-            ("fy", 1),
-            ("fz", 2),
-            ("mx", 3),
-            ("my", 4),
-            ("mz", 5),
+        for (key, dof_name) in [
+            ("fx", "ux"),
+            ("fy", "uy"),
+            ("fz", "uz"),
+            ("mx", "rx"),
+            ("my", "ry"),
+            ("mz", "rz"),
         ] {
-            if d >= ndf {
+            let Some(d) = names.iter().position(|&n| n == dof_name) else {
                 continue;
-            }
-            if let Some(v) = opt_f64(&opts, name).map_err(to_js_err)? {
+            };
+            if let Some(v) = opt_f64(&opts, key).map_err(to_js_err)? {
                 values[d] = v;
             }
         }
@@ -528,6 +666,21 @@ impl ElementRef {
         self.model.borrow().axial_force(self.tag).map_err(to_js_err)
     }
 
+    /// `el.basicForce() → Float64Array`（2D 梁：`[N, M_i, M_j]`）
+    #[wasm_bindgen(js_name = basicForce)]
+    pub fn basic_force(&self) -> Result<Vec<f64>, JsValue> {
+        self.model.borrow().basic_force(self.tag).map_err(to_js_err)
+    }
+
+    /// `el.basicDeformation() → Float64Array`（2D 梁：`[δ, θ_i', θ_j']`）
+    #[wasm_bindgen(js_name = basicDeformation)]
+    pub fn basic_deformation(&self) -> Result<Vec<f64>, JsValue> {
+        self.model
+            .borrow()
+            .basic_deformation(self.tag)
+            .map_err(to_js_err)
+    }
+
     /// `el.force() → Float64Array` — 全局节点力 `K_e d`（长度 `2·ndf`；仅前 `ndm` 个平动分量非零）
     pub fn force(&self) -> Result<Vec<f64>, JsValue> {
         self.model
@@ -609,8 +762,25 @@ impl ConstantSeries {
 // dof 解析
 // ---------------------------------------------------------------------------
 
+/// 按 `ndm/ndf` 生成 dof 名称表（与节点 dof 顺序一致）：
+/// - `ndm=2, ndf=2` → `[ux, uy]`；`ndm=2, ndf=3` → `[ux, uy, rz]`
+/// - `ndm=3, ndf=3` → `[ux, uy, uz]`；`ndm=3, ndf=6` → `[ux, uy, uz, rx, ry, rz]`
+pub(crate) fn dof_names(ndm: usize, ndf: usize) -> Vec<&'static str> {
+    let mut v: Vec<&'static str> = Vec::with_capacity(ndf);
+    let transl = ["ux", "uy", "uz"];
+    let n_t = ndm.min(3);
+    v.extend_from_slice(&transl[..n_t]);
+    if ndf > n_t {
+        let rot = ["rx", "ry", "rz"];
+        let n_rot = (ndf - n_t).min(3);
+        v.extend_from_slice(&rot[3 - n_rot..]);
+    }
+    v.truncate(ndf);
+    v
+}
+
 /// 解析单个 dof（`"ux" … "rz"` 或 1-based 数字）→ 0-based 索引；越界 / 未知 → 错误。
-pub(crate) fn single_dof(v: &JsValue, ndf: usize) -> Result<usize, FeaError> {
+pub(crate) fn single_dof(v: &JsValue, ndm: usize, ndf: usize) -> Result<usize, FeaError> {
     if let Some(f) = v.as_f64() {
         if !f.is_finite() {
             return Err(FeaError::NonFinite(format!("dof index = {f}")));
@@ -630,24 +800,12 @@ pub(crate) fn single_dof(v: &JsValue, ndf: usize) -> Result<usize, FeaError> {
         return Ok(d);
     }
     if let Some(s) = v.as_string() {
-        let d = match s.as_str() {
-            "ux" => 0,
-            "uy" => 1,
-            "uz" => 2,
-            "rx" => 3,
-            "ry" => 4,
-            "rz" => 5,
-            other => {
-                return Err(FeaError::bad_args(format!(
-                    "unknown dof name {other:?} (expected ux|uy|uz|rx|ry|rz or 1-based index)"
-                )))
-            }
-        };
-        if d >= ndf {
-            return Err(FeaError::bad_args(format!(
-                "dof {s} out of range (ndf = {ndf})"
-            )));
-        }
+        let names = dof_names(ndm, ndf);
+        let d = names.iter().position(|&n| n == s).ok_or_else(|| {
+            FeaError::bad_args(format!(
+                "unknown dof name {s:?} (expected one of {names:?} or a 1-based index)"
+            ))
+        })?;
         return Ok(d);
     }
     Err(FeaError::bad_args(

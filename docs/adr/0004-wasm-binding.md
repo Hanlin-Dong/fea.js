@@ -25,3 +25,13 @@
 - 新导出类：`LinearSeries` / `ConstantSeries`（TimeSeries）· `LoadControl`（integrator）· `Linear`（algorithm）；均带 `kind` getter，供 Rust 侧用 `Reflect::get(..,"kind")` 判别。
 - 删除 M0 探针 `spike_llt`（wasm 体积/速度 spike 已定稿，见 ADR-0002）；基准保留为 `crates/feajs-numerics/examples/bench_sparse.rs`。
 - JS 测试改用 **vitest**：`tests/js/*.test.ts`（`pnpm test`，root `vitest.config.ts`）；旧 `node tests/js/*.mjs` 脚本已删。
+
+## M2 落地补充（2026-12-19，M2-01）
+
+- **`m.addElement(spec)` 变成 JS facade 分派**：wasm 侧导出类型化方法 `addTruss(el: &Truss)`、`addBeam2D(el: &ElasticBeamColumn2D)`；
+  `packages/fea.js/src` shim 里的 `Model.prototype.addElement` 读 `spec.kind` 分派（未知 kind → 抛 `FeaError{code:"badArgs"}`）。
+  新增单元类型 = wasm 加一个类型化 `add*` 方法 + facade 的 `switch` 加一行（Rust 侧保持强类型，不做 Reflect 拆包）。
+- **dof 名称表按 `ndm/ndf` 生成**：`dof_names(ndm, ndf)`：`ndm=2, ndf=3` → `[ux, uy, rz]`；`ndm=3, ndf=6` → `[ux, uy, uz, rx, ry, rz]`；
+  `single_dof`（`fix` / `isFixed`）与 `nodalLoad` 的 `fx/fy/fz/mx/my/mz` 都走这张表（旧实现写死 `mz → 5` 在 2D 框架模型里会越界）。
+- `Element` trait 增可选查询 `basic_force()` / `basic_deformation()`（默认 `None`）→ `ElementRef.basicForce()/basicDeformation()`；
+  Truss 上调用 → `FeaError("unimplemented")`。

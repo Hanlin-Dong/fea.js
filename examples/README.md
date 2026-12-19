@@ -8,6 +8,7 @@
 | [`truss_3d.js`](truss_3d.js) | 3D 三脚架桁架（`ndm=3, ndf=3`），单步线弹性静力 | `tests/js/l1_truss_3d.test.ts` | `tests/golden/L1_truss_3d.json` |
 | [`multistep_loadcontrol.js`](multistep_loadcontrol.js) | 多步 LoadControl：`LinearSeries`（默认）/ `ConstantSeries` / `LinearSeries({factor})` 时间序列 | `tests/js/l1_multistep.test.ts` | `tests/golden/L1_multistep.json` |
 | [`queries.js`](queries.js) | 查询类 API：`n.isFixed()` · `m.systemMatrix()` · `e.force()` | `tests/js/l1_queries.test.ts` | —（解析值 + golden 反力） |
+| [`cantilever_beam2d.js`](cantilever_beam2d.js) | **M2** · `ElasticBeamColumn2D` + `Linear2D`：2D 悬臂梁（`ndm=2, ndf=3`），`PL³/3EI` 闭合解 | `tests/js/l2_beam2d.test.ts` | `tests/golden/L2_beam2d.json` |
 
 ## 运行
 
@@ -18,6 +19,7 @@ pnpm build:js
 
 node examples/example1_1.js
 node examples/truss_3d.js
+node examples/cantilever_beam2d.js
 ```
 
 ## 预期输出
@@ -56,4 +58,14 @@ systemMatrix: n=4, triplets=4
 n2.disp()      = [ 1, 0 ]
 e.axialForce() = 50
 e.force()      = [ -50, 0, 50, 0 ]
+```
+
+```
+$ node examples/cantilever_beam2d.js
+run(1): ok=true steps=1 iterations=[1] time=1
+node 2 disp  : [0.000000, -1.920000, -0.024000]   (uy = −PL³/3EI = −1.92, rz = −PL²/2EI = −0.024)
+reactions    : [0.000000, 10.000000, 1200.000000]   (node 1; node 2 free ⇒ ≈0)
+el.force()   : [0.000000, 10.000000, 1200.000000, 0.000000, -10.000000, 0.000000]   (global end forces = K_e d)
+basicForce   : [0.000000, 1200.000000, 0.000000]   ([N, M_i, M_j])
+basicDeform. : [0.000000, 0.016000, -0.008000]   ([δ, θ_i', θ_j'])
 ```

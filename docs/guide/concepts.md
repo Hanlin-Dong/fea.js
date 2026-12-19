@@ -11,11 +11,11 @@ new Model({ ndm, ndf })
 | `ndm` | 空间维数（坐标个数） | 1–3 |
 | `ndf` | 每个节点的自由度数 | 1–6 |
 
-- **dof 顺序**：`[ux, uy, uz, rx, ry, rz][0..ndf]`（先平动，后转动）。
+- **dof 顺序**：先平动、后转动，按 `ndm`/`ndf` 决定：`ndm=2, ndf=2` → `[ux, uy]`；`ndm=2, ndf=3` → `[ux, uy, rz]`；`ndm=3, ndf=3` → `[ux, uy, uz]`；`ndm=3, ndf=6` → `[ux, uy, uz, rx, ry, rz]`。
 - 2D 结构常用 `ndm: 2, ndf: 2`（只要 `ux, uy`）或 `ndm: 2, ndf: 3`（`ux, uy, rz`，梁柱模型）；3D 常用 `ndm: 3, ndf: 3` 或 `ndf: 6`。
 - `Truss` 只用前 `ndm` 个平动 dof（所以要求 `ndf >= ndm`）。
 
-**dof 名字**：`"ux" "uy" "uz" "rx" "ry" "rz"`；也接受 **1-based 数字**（`1 == "ux"`）；`"all"` = 全部 `ndf` 个 dof。
+**dof 名字**：`"ux" "uy" "uz" "rx" "ry" "rz"`（哪些名字可用取决于模型的 `ndm`/`ndf`，例如 2D 框架 `ndf=3` 用 `"rz"`）；也接受 **1-based 数字**（`1 == "ux"`）；`"all"` = 全部 `ndf` 个 dof。`nodalLoad` 的 `fx/fy/fz/mx/my/mz` 同理（`mz` 在 `ndm=2, ndf=3` 里映射到 `rz`）。
 
 **全局自由度排序**：节点 tag 升序 × 每节点 `ndf` —— 这个顺序决定 `m.reactions()` 的展开顺序。
 

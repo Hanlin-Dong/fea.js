@@ -13,7 +13,7 @@
 | [api-analysis.md](api-analysis.md) | `analysis("static")` · `Analysis.run()` · solvers · 结果读取 |
 | [examples.md](examples.md) | 可运行示例与预期输出 |
 
-**当前覆盖范围**：**M1 完成**（`v0.1.0-dev`）—— 2D/3D 线弹性桁架 + 线弹性单轴材料 + 线性静力（`LoadControl` / `Linear` / `LinearSeries` / `ConstantSeries`）+ 查询 API（`isFixed` / `force` / `systemMatrix`）。里程碑报告：[`../MILESTONE-M1.md`](../MILESTONE-M1.md)。
+**当前覆盖范围**：**M1 完成** · **M2 进行中**（`v0.1.0-dev`）—— M1：2D/3D 线弹性桁架 + 线性静力（`LoadControl` / `Linear` / `LinearSeries` / `ConstantSeries`）+ 查询 API；M2-01：**`ElasticBeamColumn2D` + `Linear2D`**（2D 弹性梁柱，`ndm=2, ndf=3`）。里程碑报告：[`../MILESTONE-M1.md`](../MILESTONE-M1.md)。
 别的类（梁、纤维截面、非线性材料、动力、连续体、recorder、JSON、插件）在后续里程碑加入；文档里会标 `M2+` / `M3+`。
 
 **版本**：

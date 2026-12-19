@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Build fea.js: wasm-pack (node + web targets) → dist/, plus the thin JS entries.
 // M1: `version()` + Model/Node/Elastic/Truss/PlainPattern/Analysis/ElementRef + series/integrator/algorithm.
+// M2-01: Linear2D + ElasticBeamColumn2D (+ facade addElement dispatch).
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -43,30 +44,42 @@ Model_.prototype.addNode = function (tag, ...coords) {
   const arr = coords.length === 1 && (Array.isArray(coords[0]) || ArrayBuffer.isView(coords[0])) ? coords[0] : coords;
   return __addNode.call(this, tag, arr);
 };
+// facade: m.addElement(spec) → 按 spec.kind 分派到 wasm addTruss / addBeam2D
+const __addTruss = Model_.prototype.addTruss;
+const __addBeam2D = Model_.prototype.addBeam2D;
+Model_.prototype.addElement = function (el) {
+  const kind = el && el.kind;
+  if (kind === "Truss") return __addTruss.call(this, el);
+  if (kind === "ElasticBeamColumn2D") return __addBeam2D.call(this, el);
+  const err = new Error("addElement: unsupported element spec" + (kind ? ' (kind="' + kind + '")' : ""));
+  err.name = "FeaError";
+  err.code = "badArgs";
+  throw err;
+};
 `;
 
 writeFileSync(
   path.join(dist, "index.js"),
   `// SPDX-License-Identifier: MIT OR Apache-2.0
-// node entry (M1)
+// node entry (M1/M2)
 import * as wasm from "./wasm-node/feajs_wasm.js";
 ${fixShim}
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, Truss, LinearSeries, ConstantSeries, LoadControl, Linear, PlainPattern, Analysis, ElementRef, version } = wasm;
+export const { Elastic, Truss, Linear2D, ElasticBeamColumn2D, LinearSeries, ConstantSeries, LoadControl, Linear, PlainPattern, Analysis, ElementRef, version } = wasm;
 `,
 );
 
 writeFileSync(
   path.join(dist, "fea.js"),
   `// SPDX-License-Identifier: MIT OR Apache-2.0
-// browser entry (M1)
+// browser entry (M1/M2)
 import init, * as wasm from "./wasm-web/feajs_wasm.js";
 ${fixShim}
 export { init };
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, Truss, LinearSeries, ConstantSeries, LoadControl, Linear, PlainPattern, Analysis, ElementRef, version } = wasm;
+export const { Elastic, Truss, Linear2D, ElasticBeamColumn2D, LinearSeries, ConstantSeries, LoadControl, Linear, PlainPattern, Analysis, ElementRef, version } = wasm;
 `,
 );
 
@@ -77,7 +90,7 @@ export declare function version(): string;
 export declare class Model {
   constructor(opts: { ndm: number; ndf: number });
   addNode(tag: number, ...coords: number[]): Node;
-  addElement(el: Truss): ElementRef;
+  addElement(el: Truss | ElasticBeamColumn2D): ElementRef;
   plainPattern(series?: LinearSeries | ConstantSeries): PlainPattern;
   analysis(kind: "static", opts?: { solver?: SolverName; integrator?: LoadControl; algorithm?: Linear }): Analysis;
   reactions(): Float64Array;
@@ -97,6 +110,15 @@ export declare class Elastic {
 }
 export declare class Truss {
   constructor(opts: { i: Node; j: Node; A: number; material: Elastic });
+  readonly kind: "Truss";
+}
+export declare class Linear2D {
+  constructor();
+  readonly kind: "Linear2D";
+}
+export declare class ElasticBeamColumn2D {
+  constructor(opts: { i: Node; j: Node; A: number; E: number; I: number; transform?: Linear2D });
+  readonly kind: "ElasticBeamColumn2D";
 }
 export declare class LinearSeries {
   constructor(opts?: { factor?: number });
@@ -127,6 +149,8 @@ export declare class ElementRef {
   readonly tag: number;
   axialForce(): number;
   force(): Float64Array;
+  basicForce(): Float64Array;
+  basicDeformation(): Float64Array;
 }
 `,
 );

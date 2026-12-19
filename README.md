@@ -1,6 +1,6 @@
 # fea.js
 
-> **状态：M1 完成（2026-12-19）** —— Truss + Elastic + Static 全套（2D/3D、多步 LoadControl/TimeSeries、查询 API、FeaError、vitest）；`rcm` 暂缓；下一步 **M2**（梁 / 纤维截面 / 非线性）。
+> **状态：M2 进行中（2026-12-19）** —— M1 完成并提交（`9160d8e`）；**M2-01 ✅ 弹性梁柱 2D**（`ElasticBeamColumn2D` + `Linear2D`，`ndm=2, ndf=3`，`force()/basicForce()/basicDeformation()`）；下一步 M2-02（`NewtonRaphson` / `Steel01` / `FiberSection` …）。
 > **产品名：`fea.js`**（npm 包 `fea.js`，Rust crate 前缀 `feajs-`；内部代号 `OpenSeesRust` 已弃用）。
 > **商业路线**：目标商用 → 内核 **clean-room 独立实现**（不复制、不逐行翻译 OpenSees 源码）。
 > **只做 JS 直调类 API**：不做 OpenSeesPy 兼容层、不做命令解析器、不做 Python 绑定。
@@ -33,6 +33,7 @@ n3.disp();                                // Float64Array(2)
 | [`docs/05-GPU-WebGPU-加速路线.md`](docs/05-GPU-WebGPU-加速路线.md) | 能否用浏览器 GPU 加速：WebGPU 支持现状、WGSL 无 f64 → 混合精度方案、适合/不适合 GPU 的内核、量级估算、`gpuCg` 接入设计、M8 路线（spike 先行） |
 | [`docs/06-Rust科学计算库与WebGPU对比.md`](docs/06-Rust科学计算库与WebGPU对比.md) | 成熟 Rust 科学计算库（faer / nalgebra / ndarray / sprs / diffsol…）盘点与 WebGPU 的对比：**v0.1 全用 faer（删掉自写 banded/skyline）**，GPU 仍是 M8 可选 |
 | [`docs/roadmap.html`](docs/roadmap.html) | 一页纸可视化路线图（在预览窗格中打开） |
+| [`docs/specs/M2-01-elastic-beam-2d.md`](docs/specs/M2-01-elastic-beam-2d.md) | **M2-01 spec**：弹性梁柱 2D（Euler–Bernoulli + `Linear2D` 变换 + 基本系统） |
 | [`docs/specs/M1-01-truss-elastic-static.md`](docs/specs/M1-01-truss-elastic-static.md) | **第一份实现 spec**：Truss + Elastic + Static（公式/出处、符号约定、solver 映射、测试向量） |
 | [`docs/MILESTONE-M1.md`](docs/MILESTONE-M1.md) | **M1 里程碑报告**：实现清单、对拍数字、OpenSees 语义对齐、已知缺口、复现命令 |
 | [`docs/guide/`](docs/guide/README.md) | **用户文档**（将来做成文档站）：快速上手 · 概念 · `Model`/`Node` · `Elastic` · `Truss` · 分析 · 示例 |
