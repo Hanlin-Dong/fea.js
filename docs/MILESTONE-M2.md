@@ -2,7 +2,7 @@
 
 > 状态：**完成（2026-12-19）**（含 3 项明确移入 backlog 的缺口，见 §6） · 版本 `0.1.0-dev`
 > 实现依据：`docs/specs/M2-01…M2-06*.md` · oracle golden：`tests/golden/L2_*.json`（openseespy 3.8.0，dev-only；**不分发**）
-> 切片提交：`d8847a8`（M2-01）· `fcae672`（M2-02）· `159488c`（M2-03）· `eb45e32`（M2-04）· `dcf1d57`（M2-05a）· `61e1b24`（M2-05b）· `195e2f6`（M2-06）· `M2-05c`（见文末/§1 表）
+> 切片提交：`d8847a8`（M2-01）· `fcae672`（M2-02）· `159488c`（M2-03）· `eb45e32`（M2-04）· `dcf1d57`（M2-05a）· `61e1b24`（M2-05b）· `195e2f6`（M2-06）· `40c5321`（M2-05c）
 
 ---
 
@@ -17,7 +17,7 @@
 | **M2-05a** `dcf1d57` | `ElasticPP`（弹性-理想塑性，`epsyN>0` 取反、`eps0`）· `Steel02`（Giuffré–Menegotto–Pinto：`R=R0(1−cR1ξ/(cR2+ξ))`、`ξ=|ε_m−ε_0|/ε_y`） | `specs/M2-05a-materials-elasticpp-steel02.md` | `L2_materials.json` | OpenSees 单位材料路径：ElasticPP 19 点、Steel02 30 点（σ/Et **1e−8**）；单杆循环 DC golden：ElasticPP 28 步 / Steel02 64 步 |
 | **M2-05b** `61e1b24` | `ForceBeamColumn2D`（柔度法力法纤维梁：`b(ξ)` 平衡插值 + 截面反解 Newton + 单元状态确定内迭代（预测 + Armijo 线搜索））· `PDelta2D`（`f += (N/L)Δh`、`K += (N/L) h hᵀ`）接到 3 种 2D 梁 | `specs/M2-05b-force-beam-and-pdelta.md` | `L2_force_beam.json` · `L2_pdelta.json` | force beam 全钢柱 pushover 80 步双规则（~1e−13）；PDelta：elastic/disp/force × linear/pdelta 6 组合 + 解析比 `9/8.2=1.097561` |
 | **M2-06** `195e2f6` | `ElasticBeamColumn3D` + `Linear3D { vecxz }`（3D Euler–Bernoulli，`ndm=3, ndf=6`） | `specs/M2-06-elastic-beam-3d.md` | `L2_beam3d.json` | cantilever · inclined（vecxz=[1,2,3]）· 3 杆刚架 frame3d：全字段 ~1e−12，全局平衡（ΣF=0、ΣM=0）通过 |
-| **M2-05c** `见 git log` | `Concrete02`（Kent–Scott–Park 受压包络 + 线性受拉软化 + 卸载/再加载退化；`λ/ft/Ets` 缺省） | `specs/M2-05c-concrete02.md` | `L2_concrete02.json` | 材料路径 41 点 `[ε,σ,E_t]` + 单杆桁架 DC 循环 76 步 `{u,N,t}`：全对上（应力 1e−6 / 切线 1e−4 相对；唯一例外为 σ=0 过渡点 OpenSees 切线怪值不作断言） |
+| **M2-05c** `40c5321` | `Concrete02`（Kent–Scott–Park 受压包络 + 线性受拉软化 + 卸载/再加载退化；`λ/ft/Ets` 缺省） | `specs/M2-05c-concrete02.md` | `L2_concrete02.json` | 材料路径 41 点 `[ε,σ,E_t]` + 单杆桁架 DC 循环 76 步 `{u,N,t}`：全对上（应力 1e−6 / 切线 1e−4 相对；唯一例外为 σ=0 过渡点 OpenSees 切线怪值不作断言） |
 
 ## 2. 当前能力（M2 结束时的对外 API 面）
 

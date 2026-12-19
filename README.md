@@ -1,6 +1,6 @@
 # fea.js
 
-> **状态：M2 完成（2026-12-19）** —— M1（`9160d8e`）· M2-01（`d8847a8`）· M2-02（`fcae672`）· M2-03（`159488c`）· M2-04（`eb45e32`）· M2-05a（`dcf1d57`）· M2-05b（`61e1b24`）· M2-06（`195e2f6`）· M2-05c（`Concrete02`）；M2 里程碑报告 [`docs/MILESTONE-M2.md`](docs/MILESTONE-M2.md)（未做的 `Hysteretic`/penalty constraints/`ZeroLength`/`TwoNodeLink` → backlog，见报告 §6）。
+> **状态：M2 完成（2026-12-19）** —— M1（`9160d8e`）· M2-01（`d8847a8`）· M2-02（`fcae672`）· M2-03（`159488c`）· M2-04（`eb45e32`）· M2-05a（`dcf1d57`）· M2-05b（`61e1b24`）· M2-06（`195e2f6`）· M2-05c（`Concrete02`，`40c5321`）；M2 里程碑报告 [`docs/MILESTONE-M2.md`](docs/MILESTONE-M2.md)（未做的 `Hysteretic`/penalty constraints/`ZeroLength`/`TwoNodeLink` → backlog，见报告 §6）。
 > **产品名：`fea.js`**（npm 包 `fea.js`，Rust crate 前缀 `feajs-`；内部代号 `OpenSeesRust` 已弃用）。
 > **商业路线**：目标商用 → 内核 **clean-room 独立实现**（不复制、不逐行翻译 OpenSees 源码）。
 > **只做 JS 直调类 API**：不做 OpenSeesPy 兼容层、不做命令解析器、不做 Python 绑定。
