@@ -19,7 +19,7 @@ pub use error::FeaError;
 pub use log::{LogSink, MemoryLog, NullLog};
 pub use matrix::{Matrix, Vector};
 pub use node::Node;
-pub use timeseries::{Constant, Linear, TimeSeries};
+pub use timeseries::{Constant, Linear, Path, TimeSeries, Trig};
 pub use traits::{ElemCtx, Element, Section2D, UniaxialMaterial};
 pub use value::Response;
 

@@ -161,6 +161,30 @@ K_eff = K_t + a0 M + a1 C ，  R = P − (M a + C v + f_int(u))
 - 质量矩阵 `M` = 节点对角质量（`Node.mass`）+ 单元质量（M3-02：`Truss` / `ElasticBeamColumn2D` 的 `rho` + `consistent`，`m = rho·A·L`）；`C = αM·M + βK·K` 统一作用于总 `M`（含 Truss 单元质量；OpenSees 的 Truss 单元质量不吃 αM/βK，属其特有行为，未跟随）。
 - 未实现：`HHT`/`TRBDF2`、`betaKinit`/`betaKcomm`。
 
+## 地震动激励与时程序列（M3-03）
+
+```js
+import { Path, Trig } from "fea.js";
+
+// 时程序列（也可传给 plainPattern(series)）
+const ag = new Path({ dt: 0.05, values: [0, 1, 2, 1, 0, -1], factor: 2 });   // a_g(t) = 2·v(t)
+const ag2 = new Trig({ tStart: 0, tEnd: 0.5, period: 0.4, factor: 2, shift: 0.3, zeroShift: 0.5 });
+
+m.uniformExcitation({ direction: "ux", series: ag });   // direction: 1..ndm 或 "ux"/"uy"/"uz"
+m.loadConst({ time: 0 });                                // 冻结当前荷载因子并把时间重置为 0
+m.setTime(2.0);                                          // 只改时间
+```
+
+| 入口 | 说明 |
+|---|---|
+| `new Path({ dt, values, factor?, startTime?, useLast? })` | 分段线性（M3-03）。`t < startTime` → 0；`startTime ≤ t < t_last`（`t_last = startTime+(n−1)·dt`）线性插值；`t ≥ t_last` → `useLast ? values[n−1] : 0`（**缺省端点也是 0**）；结果 ×`factor`。校验：`dt > 0`、`values` 非空、`useLast` 布尔、未知键 → `badArgs`；非有限 → `nonFinite` |
+| `new Trig({ tStart, tEnd, period, factor?, shift?, zeroShift? })` | 正弦（M3-03）。`tStart ≤ t ≤ tEnd`：`zeroShift + factor·sin(2π(t−tStart)/period + φ)`，`φ = shift − (period/2π)·arcsin(zeroShift/factor)`；窗口外 0。`period > 0`、`tEnd ≥ tStart`、`factor ≠ 0`、`|zeroShift| ≤ |factor|` 否则 `badArgs` |
+| `m.uniformExcitation({ direction, series })` | 地震动激励：`P_eff(t) = −a_g(t)·(M·r_dir)`，`M` = 节点 + 单元质量，`r_dir` 为该方向所有节点平动 dof 上的 1；`a_g(t) = series.factor_at(t)`。`direction`：`1..ndm` 或 `"ux"`/`"uy"`/`"uz"`（非平动 dof 名/越界 → `badArgs`）。可多个叠加 |
+| `m.loadConst(opts?)` | 冻结调用前的荷载因子：`loadConst()` 不改 `time`；`loadConst({ time })` 冻结后 `time = time`。之后所有荷载按冻结时刻求值且 `dP/dt = 0`；再次 `loadConst` 不改变原冻结值 |
+| `m.setTime(t)` | 直接设 `time = t`（如 `setTime(0)` 重置时间轴）；不改变已冻结的荷载 |
+
+> 已知差异：OpenSees 3.8 在 `UniformExcitation` 下对**梁单元质量**给 `2·M_el·r`（Truss 单元质量为 `1×`）；fea.js 统一按 `−(M_node+M_el)·r`（物理一致），不跟随。
+
 ## 错误速查
 
 | 调用 | 典型错误 |
@@ -209,7 +233,7 @@ res.iterations;   // 本步实际迭代次数（数组，长度 = steps）
 
 ## 还没做的（后续）
 
-- `HHT` / `TRBDF2` 积分器；`UniformExcitation` / `Path` / `Trig` / `recorder`（M3+）；3D 梁 / 纤维梁的单元质量
+- `HHT` / `TRBDF2` 积分器；`recorder`（M3+）；3D 梁 / 纤维梁的单元质量
 - `numberer: "rcm"` 真正重编号 → **暂缓**（现在固定按 tag 升序 = plain）
 - `constraints` 选项（`plain` 之外）→ 以后
 - recorder → M3+

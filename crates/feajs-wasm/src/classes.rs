@@ -14,7 +14,10 @@ use feajs_api::{
     Algorithm, IntegrationRule, Integrator, Linear3D as CoreLinear3D, Newmark as CoreNewmark,
     Rayleigh as CoreRayleigh, Session,
 };
-use feajs_core::{Constant as CoreConstant, FeaError, Linear as CoreLinear, UniaxialMaterial};
+use feajs_core::{
+    Constant as CoreConstant, FeaError, Linear as CoreLinear, Path as CorePath, TimeSeries,
+    Trig as CoreTrig, UniaxialMaterial,
+};
 use feajs_materials::{
     circ_patch_fibers, rect_patch_fibers, straight_layer_fibers, Concrete01 as CoreConcrete01,
     Concrete02 as CoreConcrete02, Elastic as CoreElastic, ElasticPP as CoreElasticPP, FiberInput,
@@ -225,7 +228,7 @@ impl Model {
 
     /// `m.plainPattern(series?) → PlainPattern`
     ///
-    /// `series` 可选：`new Linear({factor?})`（默认）或 `new Constant({factor?})`。
+    /// `series` 可选：`new LinearSeries({factor?})`（默认）/ `ConstantSeries` / `Path` / `Trig`。
     #[wasm_bindgen(js_name = plainPattern)]
     pub fn plain_pattern(&self, series: Option<JsValue>) -> Result<PlainPattern, JsValue> {
         let index = {
@@ -233,30 +236,7 @@ impl Model {
             match series {
                 None => inner.plain_pattern(),
                 Some(v) if v.is_undefined() || v.is_null() => inner.plain_pattern(),
-                Some(v) => {
-                    let kind = get_prop(&v, "kind")
-                        .and_then(|k| k.as_string())
-                        .ok_or_else(|| {
-                            to_js_err(FeaError::bad_args(
-                                "plainPattern: series must be a Linear or Constant time series",
-                            ))
-                        })?;
-                    let factor = opt_f64(&v, "factor").map_err(to_js_err)?.unwrap_or(1.0);
-                    if !factor.is_finite() {
-                        return Err(to_js_err(FeaError::NonFinite(format!(
-                            "time series factor = {factor}"
-                        ))));
-                    }
-                    match kind.as_str() {
-                        "Linear" => inner.plain_pattern_with(Box::new(CoreLinear::new(factor))),
-                        "Constant" => inner.plain_pattern_with(Box::new(CoreConstant::new(factor))),
-                        other => {
-                            return Err(to_js_err(FeaError::bad_args(format!(
-                                "plainPattern: unknown time series kind {other:?}"
-                            ))))
-                        }
-                    }
-                }
+                Some(v) => inner.plain_pattern_with(series_from_js(&v, "plainPattern")?),
             }
         };
         Ok(PlainPattern {
@@ -507,6 +487,97 @@ impl Model {
             .borrow_mut()
             .set_rayleigh(r.alpha_m, r.beta_k)
             .map_err(to_js_err)
+    }
+
+    /// `m.uniformExcitation({ direction, series }) → void`（M3-03 地震动激励）
+    ///
+    /// `direction`：`1..=ndm`（1 = x 向平动 …）或平动 dof 名 `"ux"`/`"uy"`/`"uz"`；
+    /// `series`：`LinearSeries` / `ConstantSeries` / `Path` / `Trig`（其 `factor_at(t)` 即地面加速度 `a_g(t)`）。
+    /// 有效荷载 `P_eff(t) = −a_g(t)·(M·r_dir)`（`M` = 节点 + 单元质量；`r_dir` = 该方向所有节点平动 dof 上的 1）。
+    /// 可多次调用（多个激励叠加）；未知键 / 缺项 / 越界 → `badArgs`。
+    #[wasm_bindgen(js_name = uniformExcitation)]
+    pub fn uniform_excitation(&self, opts: JsValue) -> Result<(), JsValue> {
+        check_opts_keys(&opts, "uniformExcitation", &["direction", "series"]).map_err(to_js_err)?;
+        let (ndm, ndf) = {
+            let b = self.inner.borrow();
+            (b.domain.ndm, b.domain.ndf)
+        };
+        let dir_js = get_prop(&opts, "direction").ok_or_else(|| {
+            to_js_err(FeaError::bad_args(
+                "uniformExcitation: option \"direction\" is required",
+            ))
+        })?;
+        let dir: usize = if let Some(s) = dir_js.as_string() {
+            let names = dof_names(ndm, ndf);
+            let idx = names.iter().position(|n| *n == s.as_str()).ok_or_else(|| {
+                to_js_err(FeaError::bad_args(format!(
+                    "uniformExcitation: unknown direction {s:?} (expected one of {:?})",
+                    &names[..ndm.min(names.len())]
+                )))
+            })?;
+            if idx >= ndm {
+                return Err(to_js_err(FeaError::bad_args(format!(
+                    "uniformExcitation: direction {s:?} is not a translational dof (expected one of {:?})",
+                    &names[..ndm.min(names.len())]
+                ))));
+            }
+            idx
+        } else if let Some(f) = dir_js.as_f64() {
+            if !f.is_finite() {
+                return Err(to_js_err(FeaError::NonFinite(format!(
+                    "uniformExcitation: direction = {f}"
+                ))));
+            }
+            if f.fract() != 0.0 || f < 1.0 || f > ndm as f64 {
+                return Err(to_js_err(FeaError::bad_args(format!(
+                    "uniformExcitation: direction must be 1..={ndm} or a translational dof name (\"ux\"/\"uy\"/\"uz\"), got {f}"
+                ))));
+            }
+            (f as usize) - 1
+        } else {
+            return Err(to_js_err(FeaError::bad_args(
+                "uniformExcitation: direction must be a number (1..=ndm) or a translational dof name",
+            )));
+        };
+        let series_js = get_prop(&opts, "series").ok_or_else(|| {
+            to_js_err(FeaError::bad_args(
+                "uniformExcitation: option \"series\" is required",
+            ))
+        })?;
+        let series = series_from_js(&series_js, "uniformExcitation")?;
+        self.inner
+            .borrow_mut()
+            .add_uniform_excitation(dir, series)
+            .map_err(to_js_err)
+    }
+
+    /// `m.loadConst(opts?) → void`（M3-03）：冻结当前荷载因子并（可选）重设时间。
+    ///
+    /// - `m.loadConst()`：冻结当前荷载（按当前 `time` 求值），`time` 不变；
+    /// - `m.loadConst({ time })`：冻结当前荷载后把 `time` 设为 `time`（如 `{ time: 0 }` 重置时间轴，荷载保持）。
+    ///   之后时间可继续推进，但荷载不随 `t` 变（`dP/dt = 0`）。未知键 → `badArgs`；`time` 非有限 → `nonFinite`。
+    #[wasm_bindgen(js_name = loadConst)]
+    pub fn load_const(&self, opts: Option<JsValue>) -> Result<(), JsValue> {
+        let mut time: Option<f64> = None;
+        if let Some(o) = opts {
+            if !o.is_undefined() && !o.is_null() {
+                check_opts_keys(&o, "loadConst", &["time"]).map_err(to_js_err)?;
+                time = opt_f64(&o, "time").map_err(to_js_err)?;
+            }
+        }
+        self.inner.borrow_mut().load_const(time).map_err(to_js_err)
+    }
+
+    /// `m.setTime(t) → void`（M3-03）：直接设当前时间（`setTime(0)` 重置时间轴）；不改变已冻结的荷载。
+    #[wasm_bindgen(js_name = setTime)]
+    pub fn set_time(&self, t: JsValue) -> Result<(), JsValue> {
+        let t = t
+            .as_f64()
+            .ok_or_else(|| to_js_err(FeaError::bad_args("setTime: time must be a number")))?;
+        if !t.is_finite() {
+            return Err(to_js_err(FeaError::NonFinite(format!("setTime: t = {t}"))));
+        }
+        self.inner.borrow_mut().set_time(t).map_err(to_js_err)
     }
 
     /// `m.reactions() → Float64Array`（节点 tag 升序 × ndf）
@@ -2321,6 +2392,186 @@ impl ConstantSeries {
     #[wasm_bindgen(getter)]
     pub fn kind(&self) -> String {
         "Constant".to_string()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TimeSeries（M3-03）：Path / Trig
+// ---------------------------------------------------------------------------
+
+/// `new Path({ dt, values, factor?, startTime?, useLast? })` — 分段线性时程（M3-03）。
+///
+/// 采样点 `t_i = startTime + i·dt`、值 `values[i]`；`t < startTime` → 0；`t_i ≤ t < t_{i+1}` 线性插值；
+/// `t ≥ t_last`（`t_last = startTime + (n−1)·dt`）→ `useLast ? values[n−1] : 0`；最后乘 `factor`。
+#[wasm_bindgen]
+pub struct Path {
+    inner: CorePath,
+}
+
+#[wasm_bindgen]
+impl Path {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<Path, JsValue> {
+        check_opts_keys(
+            &opts,
+            "Path",
+            &["dt", "values", "factor", "startTime", "useLast"],
+        )
+        .map_err(to_js_err)?;
+        let dt = get_f64(&opts, "dt").map_err(to_js_err)?;
+        let values_js = get_prop(&opts, "values")
+            .ok_or_else(|| to_js_err(FeaError::bad_args("Path: option \"values\" is required")))?;
+        let values = to_f64_array(&values_js, "Path: values")?;
+        let factor = opt_f64(&opts, "factor").map_err(to_js_err)?.unwrap_or(1.0);
+        let start_time = opt_f64(&opts, "startTime")
+            .map_err(to_js_err)?
+            .unwrap_or(0.0);
+        let use_last = opt_bool(&opts, "Path", "useLast", false).map_err(to_js_err)?;
+        let inner = CorePath::new(dt, values, factor, start_time, use_last).map_err(to_js_err)?;
+        Ok(Path { inner })
+    }
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "Path".to_string()
+    }
+    #[wasm_bindgen(getter)]
+    pub fn dt(&self) -> f64 {
+        self.inner.dt()
+    }
+    #[wasm_bindgen(getter)]
+    pub fn values(&self) -> js_sys::Float64Array {
+        js_sys::Float64Array::from(self.inner.values())
+    }
+    #[wasm_bindgen(getter)]
+    pub fn factor(&self) -> f64 {
+        self.inner.factor()
+    }
+    #[wasm_bindgen(getter, js_name = startTime)]
+    pub fn start_time(&self) -> f64 {
+        self.inner.start_time()
+    }
+    #[wasm_bindgen(getter, js_name = useLast)]
+    pub fn use_last(&self) -> bool {
+        self.inner.use_last()
+    }
+}
+
+/// `new Trig({ tStart, tEnd, period, factor?, shift?, zeroShift? })` — 正弦时程（M3-03）。
+///
+/// `tStart ≤ t ≤ tEnd`：`factor_at(t) = zeroShift + factor·sin(2π(t−tStart)/period + φ)`，
+/// `φ = shift − (period/2π)·arcsin(zeroShift/factor)`；其余时间 → 0。
+#[wasm_bindgen]
+pub struct Trig {
+    inner: CoreTrig,
+}
+
+#[wasm_bindgen]
+impl Trig {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<Trig, JsValue> {
+        check_opts_keys(
+            &opts,
+            "Trig",
+            &["tStart", "tEnd", "period", "factor", "shift", "zeroShift"],
+        )
+        .map_err(to_js_err)?;
+        let t_start = get_f64(&opts, "tStart").map_err(to_js_err)?;
+        let t_end = get_f64(&opts, "tEnd").map_err(to_js_err)?;
+        let period = get_f64(&opts, "period").map_err(to_js_err)?;
+        let factor = opt_f64(&opts, "factor").map_err(to_js_err)?.unwrap_or(1.0);
+        let shift = opt_f64(&opts, "shift").map_err(to_js_err)?.unwrap_or(0.0);
+        let zero_shift = opt_f64(&opts, "zeroShift")
+            .map_err(to_js_err)?
+            .unwrap_or(0.0);
+        let inner =
+            CoreTrig::new(t_start, t_end, period, factor, shift, zero_shift).map_err(to_js_err)?;
+        Ok(Trig { inner })
+    }
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "Trig".to_string()
+    }
+    #[wasm_bindgen(getter, js_name = tStart)]
+    pub fn t_start(&self) -> f64 {
+        self.inner.t_start()
+    }
+    #[wasm_bindgen(getter, js_name = tEnd)]
+    pub fn t_end(&self) -> f64 {
+        self.inner.t_end()
+    }
+    #[wasm_bindgen(getter)]
+    pub fn period(&self) -> f64 {
+        self.inner.period()
+    }
+    #[wasm_bindgen(getter)]
+    pub fn factor(&self) -> f64 {
+        self.inner.factor()
+    }
+    #[wasm_bindgen(getter)]
+    pub fn shift(&self) -> f64 {
+        self.inner.shift()
+    }
+    #[wasm_bindgen(getter, js_name = zeroShift)]
+    pub fn zero_shift(&self) -> f64 {
+        self.inner.zero_shift()
+    }
+}
+
+/// 从 JS 时间序列对象取 `Box<dyn TimeSeries>`：`kind` = `Linear` / `Constant` / `Path` / `Trig`。
+fn series_from_js(v: &JsValue, what: &str) -> Result<Box<dyn TimeSeries>, JsValue> {
+    let kind = get_prop(v, "kind")
+        .and_then(|k| k.as_string())
+        .ok_or_else(|| {
+            to_js_err(FeaError::bad_args(format!(
+                "{what}: expected a time series (LinearSeries / ConstantSeries / Path / Trig)"
+            )))
+        })?;
+    let factor = opt_f64(v, "factor").map_err(to_js_err)?.unwrap_or(1.0);
+    match kind.as_str() {
+        "Linear" => {
+            if !factor.is_finite() {
+                return Err(to_js_err(FeaError::NonFinite(format!(
+                    "time series factor = {factor}"
+                ))));
+            }
+            Ok(Box::new(CoreLinear::new(factor)))
+        }
+        "Constant" => {
+            if !factor.is_finite() {
+                return Err(to_js_err(FeaError::NonFinite(format!(
+                    "time series factor = {factor}"
+                ))));
+            }
+            Ok(Box::new(CoreConstant::new(factor)))
+        }
+        "Path" => {
+            let dt = get_f64(v, "dt").map_err(to_js_err)?;
+            let values_js = get_prop(v, "values").ok_or_else(|| {
+                to_js_err(FeaError::bad_args(format!(
+                    "{what}: Path series requires \"values\""
+                )))
+            })?;
+            let values = to_f64_array(&values_js, &format!("{what}: Path.values"))?;
+            let start_time = opt_f64(v, "startTime").map_err(to_js_err)?.unwrap_or(0.0);
+            let use_last = opt_bool(v, what, "useLast", false).map_err(to_js_err)?;
+            Ok(Box::new(
+                CorePath::new(dt, values, factor, start_time, use_last).map_err(to_js_err)?,
+            ))
+        }
+        "Trig" => {
+            let t_start = get_f64(v, "tStart").map_err(to_js_err)?;
+            let t_end = get_f64(v, "tEnd").map_err(to_js_err)?;
+            let period = get_f64(v, "period").map_err(to_js_err)?;
+            let shift = opt_f64(v, "shift").map_err(to_js_err)?.unwrap_or(0.0);
+            let zero_shift = opt_f64(v, "zeroShift").map_err(to_js_err)?.unwrap_or(0.0);
+            Ok(Box::new(
+                CoreTrig::new(t_start, t_end, period, factor, shift, zero_shift)
+                    .map_err(to_js_err)?,
+            ))
+        }
+        other => Err(to_js_err(FeaError::bad_args(format!(
+            "{what}: unknown time series kind {other:?}"
+        )))),
     }
 }
 

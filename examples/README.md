@@ -18,6 +18,7 @@
 | [`concrete02_cycle.js`](concrete02_cycle.js) | **M2-05c** · `Concrete02`：单杆桁架位移控制循环（受拉软化 → 受压 → 卸载过零 → 拉死 → 再加载），76 步 | `tests/js/l2_concrete02.test.ts` | `tests/golden/L2_concrete02.json` |
 | [`sdof_newmark.js`](sdof_newmark.js) | **M3-01** · SDOF 时程：`Newmark(0.5,0.25)` + `Node.mass` + `Model.rayleigh({ alphaM })`（恒载 F=1，dt=0.05，200 步） | `tests/js/l3_newmark.test.ts` | `tests/golden/L3_newmark.json` |
 | [`beam2d_mass_newmark.js`](beam2d_mass_newmark.js) | **M3-02** · 悬臂梁时程：`ElasticBeamColumn2D({ rho })` 集中 / 一致质量 + Newmark（dt=0.05，10 步） | `tests/js/l3_element_mass.test.ts` | `tests/golden/L3_element_mass.json` |
+| [`uniform_excitation.js`](uniform_excitation.js) | **M3-03** · 地震动激励：`uniformExcitation` + `Path` / `Trig`（SDOF，dt=0.05，12 步） | `tests/js/l3_excitation.test.ts` | `tests/golden/L3_excitation.json` |
 
 ## 运行
 
@@ -40,6 +41,7 @@ node examples/beam3d_frame.js
 node examples/concrete02_cycle.js
 node examples/sdof_newmark.js
 node examples/beam2d_mass_newmark.js
+node examples/uniform_excitation.js
 ```
 
 ## 预期输出

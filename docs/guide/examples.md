@@ -18,6 +18,7 @@ node examples/beam3d_frame.js
 node examples/concrete02_cycle.js
 node examples/sdof_newmark.js
 node examples/beam2d_mass_newmark.js
+node examples/uniform_excitation.js
 ```
 
 | 示例 | 内容 | 测试（读同一个 golden） | golden |
@@ -36,6 +37,7 @@ node examples/beam2d_mass_newmark.js
 | [`concrete02_cycle.js`](../../examples/concrete02_cycle.js) | **M2-05c** · `Concrete02` 单杆桁架位移控制循环 76 步（受拉软化 / 压缩包络 / 卸载退化 / 拉死） | `tests/js/l2_concrete02.test.ts` | `tests/golden/L2_concrete02.json` |
 | [`sdof_newmark.js`](../../examples/sdof_newmark.js) | **M3-01** · SDOF 时程：Newmark + 节点质量 + Rayleigh（αM） | `tests/js/l3_newmark.test.ts` | `tests/golden/L3_newmark.json` |
 | [`beam2d_mass_newmark.js`](../../examples/beam2d_mass_newmark.js) | **M3-02** · 悬臂梁单元质量（`rho` 集中 / 一致）+ Newmark | `tests/js/l3_element_mass.test.ts` | `tests/golden/L3_element_mass.json` |
+| [`uniform_excitation.js`](../../examples/uniform_excitation.js) | **M3-03** · `uniformExcitation` + `Path` / `Trig` 地震动时程 | `tests/js/l3_excitation.test.ts` | `tests/golden/L3_excitation.json` |
 
 ## 1. `example1_1.js` · 2D 三杆桁架
 

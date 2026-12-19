@@ -5,13 +5,13 @@
 
 pub mod session;
 
-pub use session::{NodalLoad, PlainPattern, Session, SystemMatrix};
+pub use session::{NodalLoad, PlainPattern, Session, SystemMatrix, UniformExcitation};
 
 // 静力算法 / 积分器（M2-02 / M2-03）；动力时程（M3-01）
 pub use feajs_analysis::{Algorithm, Integrator, Newmark, Rayleigh};
 
 // 时间序列（M1 静力用）
-pub use feajs_core::{Constant, Linear, TimeSeries};
+pub use feajs_core::{Constant, Linear, Path, TimeSeries, Trig};
 
 // 梁积分规则（M2-04）
 pub use feajs_elements::{IntegrationRule, Linear3D};

@@ -125,6 +125,25 @@ const r = a.run(1);      // 1 步：t += dt
 - 质量矩阵 `M` = 节点对角质量（`node.mass`）+ 单元质量（`Truss` / `ElasticBeamColumn2D` 的 `rho` 与 `consistent`，`m = rho·A·L`）。Rayleigh 阻尼 `C = αM·M + βK·K` 作用于总 `M`。
 - 未实现：`HHT` / `TRBDF2`、`betaKinit` / `betaKcomm` 阻尼、3D 梁 / 纤维梁的单元质量。
 
+## 地震动激励与时程序列
+
+```js
+import { Path, Trig } from "fea.js";
+
+const ag = new Path({ dt: 0.05, values: [0, 1, 2, 1, 0, -1], factor: 2 });   // a_g(t) = 2·v(t)
+m.uniformExcitation({ direction: "ux", series: ag });   // direction: 1..ndm 或 "ux"/"uy"/"uz"
+m.loadConst({ time: 0 });        // 冻结当前荷载因子并把时间重置为 0
+m.setTime(2.0);                  // 只改时间（不动已冻结荷载）
+```
+
+| 入口 | 说明 |
+|---|---|
+| `new Path({ dt, values, factor?, startTime?, useLast? })` | 分段线性时序：`t < startTime` → 0；区间内线性插值；`t ≥ startTime+(n−1)·dt` → `useLast ? 末值 : 0`（缺省端点也是 0）；结果 ×`factor` |
+| `new Trig({ tStart, tEnd, period, factor?, shift?, zeroShift? })` | 正弦时序：窗口 `[tStart, tEnd]` 内 `zeroShift + factor·sin(2π(t−tStart)/period + φ)`，`φ = shift − (period/2π)·arcsin(zeroShift/factor)`；窗口外 0 |
+| `m.uniformExcitation({ direction, series })` | 地震动激励：等效荷载 `P_eff(t) = −a_g(t)·(M·r_dir)`（`M` = 节点 + 单元质量；`a_g(t) = series.factor_at(t)`）。`direction`：`1..ndm` 或 `"ux"`/`"uy"`/`"uz"`；可多个叠加 |
+| `m.loadConst(opts?)` | 冻结当前荷载因子（`loadConst()` 不改 `time`；`{ time }` 同时重设 `time`）；之后荷载不随时间变 |
+| `m.setTime(t)` | 直接设 `time = t` |
+
 ## 结果读取
 
 | 调用 | 说明 |

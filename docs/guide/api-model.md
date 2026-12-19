@@ -22,10 +22,13 @@ const m = new Model({ ndm: 2, ndf: 2 });
 | `plainPattern(series?)` | `PlainPattern` | 新建一个 Plain 荷载模式；`series` 可选 `new LinearSeries({factor?})`（默认）/ `new ConstantSeries({factor?})` |
 | `analysis(kind, opts?)` | `Analysis` | `kind`：`"static"`（`opts = { solver?, integrator?, algorithm? }`）或 `"transient"`（`opts = { dt, solver?, integrator?: Newmark, algorithm? }`，M3-01）；见 [api-analysis](api-analysis.md) |
 | `rayleigh(opts)` | `void` | Rayleigh 阻尼 `C = alphaM·M + betaK·K`（`K` = 当前切线；M3-01）。`{ alphaM?, betaK? }` 均 `≥ 0`；`betaKinit`/`betaKcomm` 非 0 → `unimplemented`；未知键 → `badArgs` |
+| `uniformExcitation(opts)` | `void` | 地震动激励（M3-03）：`{ direction, series }`；`direction` = `1..ndm`（1 = x）或平动 dof 名 `"ux"`/`"uy"`/`"uz"`；`series` = `LinearSeries`/`ConstantSeries`/`Path`/`Trig`（其 `factor_at(t)` 即地面加速度 `a_g(t)`）；等效荷载 `P_eff(t) = −a_g(t)·(M·r_dir)`。可多次调用叠加；未知键/越界 → `badArgs` |
+| `loadConst(opts?)` | `void` | 冻结当前荷载因子（M3-03）：`loadConst()` 按当前 `time` 冻结、`time` 不变；`loadConst({ time })` 冻结后把 `time` 设为它。之后荷载不随 `t` 变（`dP/dt = 0`），`time` 仍可推进 |
+| `setTime(t)` | `void` | 直接设 `time = t`（M3-03）；不改变已冻结的荷载 |
 | `reactions()` | `Float64Array` | 长度 `n_nodes · ndf`，按节点 tag 升序 × dof 顺序；自由 dof 上 ≈ 0，固定 dof 上是支座反力 |
 | `systemMatrix()` | `{ n, values, rowIndices, colIndices }` | 全局切线刚度（**完整 dof**，不消去约束；dof 编号 = 节点 tag 升序 × ndf）。坐标格式稀疏：`values/rowIndices/colIndices` 为 `Float64Array` / `Uint32Array`（同位多条相加） |
 
-> **还没做的**：`numberer` / `constraints` 选项（传了 → `unimplemented`）；`loadConst` / `setTime` / `recorder` / `toJSON` / `dispose` 等 —— 见 [02 开发计划](../../02-feajs-开发计划.md) 里程碑。
+> **还没做的**：`numberer` / `constraints` 选项（传了 → `unimplemented`）；`recorder` / `toJSON` / `dispose` 等 —— 见 [02 开发计划](../../02-feajs-开发计划.md) 里程碑。
 
 ### 示例
 

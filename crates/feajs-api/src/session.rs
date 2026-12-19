@@ -5,8 +5,8 @@
 //! `nodal_load` · `run_static` · 结果读取（位移 / 反力 / 轴力）。
 
 use feajs_analysis::{
-    assemble_tangent, run_disp_ctrl_step, run_newton_step, run_static_step, run_transient_step,
-    Algorithm, Integrator, Newmark, Rayleigh, RunStats,
+    assemble_mass_matrix, assemble_tangent, run_disp_ctrl_step, run_newton_step, run_static_step,
+    run_transient_step, Algorithm, Integrator, Newmark, Rayleigh, RunStats,
 };
 use feajs_core::{
     Domain, ElemCtx, FeaError, Linear, Section2D, Tag, TimeSeries, UniaxialMaterial, Vector,
@@ -36,10 +36,60 @@ pub struct PlainPattern {
     pub loads: Vec<NodalLoad>,
 }
 
+/// `UniformExcitation` 地震动激励（M3-03）：`P_eff(t) = −a_g(t)·(M·r_dir)`，`a_g(t) = series.factor_at(t)`；
+/// `dir` = 0-based 平动 dof 序号（`< ndm`）；`r_dir` = 该方向所有节点平动 dof 上的单位向量。
+pub struct UniformExcitation {
+    pub dir: usize,
+    pub series: Box<dyn TimeSeries>,
+}
+
+/// 装配 `(P, dP/dt)`：Plain 模式（`lf·factor_at(t)·p`）+ UniformExcitation（`−factor_at(t)·w`，`w = M·r_dir`）。
+/// `frozen = Some(t_freeze)`（`loadConst`）→ 荷载永远按 `t_freeze` 求值且 `dP/dt = 0`。
+#[allow(clippy::too_many_arguments)]
+fn load_vectors(
+    patterns: &[PlainPattern],
+    uniform: &[(Box<dyn TimeSeries>, Vec<f64>)],
+    ndf: usize,
+    order: &[Tag],
+    pos: &std::collections::BTreeMap<Tag, usize>,
+    frozen: Option<f64>,
+    t: f64,
+) -> (Vec<f64>, Vec<f64>) {
+    let ndof = order.len() * ndf;
+    let mut p = vec![0.0f64; ndof];
+    let mut dp = vec![0.0f64; ndof];
+    let te = frozen.unwrap_or(t);
+    let rate_scale = if frozen.is_some() { 0.0 } else { 1.0 };
+    for pat in patterns {
+        let f = pat.load_factor * pat.series.factor_at(te);
+        let fr = rate_scale * pat.load_factor * pat.series.factor_rate(te);
+        for ld in &pat.loads {
+            let idx = pos[&ld.node];
+            for d in 0..ndf {
+                p[idx * ndf + d] += f * ld.values[d];
+                dp[idx * ndf + d] += fr * ld.values[d];
+            }
+        }
+    }
+    for (series, w) in uniform {
+        let ag = series.factor_at(te);
+        let agr = rate_scale * series.factor_rate(te);
+        for g in 0..ndof {
+            p[g] -= ag * w[g];
+            dp[g] -= agr * w[g];
+        }
+    }
+    (p, dp)
+}
+
 /// 引擎会话：模型 + 荷载模式 + 分析参数。
 pub struct Session {
     pub domain: Domain,
     pub patterns: Vec<PlainPattern>,
+    /// UniformExcitation 模式（M3-03；可多个）。
+    pub uniform_excitations: Vec<UniformExcitation>,
+    /// `loadConst` 冻结的荷载求值时间（`None` = 正常随 `t` 变）。
+    pub frozen_load_time: Option<f64>,
     /// 伪时间 t（LoadControl 每步 +stepSize；时程为物理时间）。
     pub time: f64,
     /// Rayleigh 阻尼 `C = alphaM·M + betaK·K`（M3-01；默认 0）。
@@ -53,6 +103,8 @@ impl Session {
         Ok(Self {
             domain: Domain::new(ndm, ndf)?,
             patterns: Vec::new(),
+            uniform_excitations: Vec::new(),
+            frozen_load_time: None,
             time: 0.0,
             rayleigh: Rayleigh::default(),
             next_elem_tag: 1,
@@ -339,6 +391,75 @@ impl Session {
         self.patterns.len() - 1
     }
 
+    /// 添加 `UniformExcitation`（M3-03）：`dir` = 0-based 平动 dof（`0..ndm`）；可多次添加。
+    pub fn add_uniform_excitation(
+        &mut self,
+        dir: usize,
+        series: Box<dyn TimeSeries>,
+    ) -> Result<(), FeaError> {
+        let ndm = self.domain.ndm;
+        if dir >= ndm {
+            return Err(FeaError::bad_args(format!(
+                "uniformExcitation: direction index {dir} out of range (0..{ndm})"
+            )));
+        }
+        self.uniform_excitations
+            .push(UniformExcitation { dir, series });
+        Ok(())
+    }
+
+    /// `loadConst`（M3-03）：冻结当前荷载因子——按此刻“荷载求值时间”取（已冻结则保持原冻结时刻，
+    /// 否则用当前 `time`）；若给 `time` 则同时把 `time` 设为它（否则 `time` 不变）。之后荷载不随 `t` 变（`dP/dt = 0`）。
+    pub fn load_const(&mut self, time: Option<f64>) -> Result<(), FeaError> {
+        if let Some(t) = time {
+            if !t.is_finite() {
+                return Err(FeaError::NonFinite(format!("loadConst: time = {t}")));
+            }
+        }
+        let t_eval = self.frozen_load_time.unwrap_or(self.time);
+        self.frozen_load_time = Some(t_eval);
+        if let Some(t) = time {
+            self.time = t;
+        }
+        Ok(())
+    }
+
+    /// `setTime(t)`（M3-03）：直接设当前时间（有限；否则 `nonFinite`）；不改变已冻结的荷载。
+    pub fn set_time(&mut self, t: f64) -> Result<(), FeaError> {
+        if !t.is_finite() {
+            return Err(FeaError::NonFinite(format!("setTime: t = {t}")));
+        }
+        self.time = t;
+        Ok(())
+    }
+
+    /// UniformExcitation 的预乘向量 `w = M·r_dir`（`M` = 节点 + 单元质量；`r_dir` 该方向平动 dof = 1）。
+    #[allow(clippy::type_complexity)]
+    fn uniform_terms(&mut self) -> Result<Vec<(Box<dyn TimeSeries>, Vec<f64>)>, FeaError> {
+        if self.uniform_excitations.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ndf = self.domain.ndf;
+        let order = self.domain.node_order();
+        let ndof = order.len() * ndf;
+        let m_trip = assemble_mass_matrix(&mut self.domain)?;
+        let mut out = Vec::with_capacity(self.uniform_excitations.len());
+        for ue in &self.uniform_excitations {
+            let mut r = vec![0.0f64; ndof];
+            for (g, rv) in r.iter_mut().enumerate() {
+                if g % ndf == ue.dir {
+                    *rv = 1.0;
+                }
+            }
+            let mut w = vec![0.0f64; ndof];
+            for &(i, j, v) in &m_trip {
+                w[i] += v * r[j];
+            }
+            out.push((ue.series.clone_box(), w));
+        }
+        Ok(out)
+    }
+
     /// 在某个 Plain 模式上加节点荷载。`values` 长度必须 = ndf。
     pub fn nodal_load(
         &mut self,
@@ -432,33 +553,28 @@ impl Session {
         Ok(total)
     }
 
-    /// 装配当前时刻的全局荷载向量：`P = Σ_patterns load_factor · series.factor_at(time) · p_load`
-    /// （节点 tag 升序 × ndf）。
-    fn assemble_load_vector(&self) -> Result<Vec<f64>, FeaError> {
+    /// 装配当前时刻的全局荷载向量（Plain 模式 + UniformExcitation；节点 tag 升序 × ndf）。
+    fn assemble_load_vector(&mut self) -> Result<Vec<f64>, FeaError> {
         Ok(self.load_and_rate(self.time)?.0)
     }
 
-    /// `(P(t), dP/dt)`：`P(t) = Σ lf·factor_at(t)·p`，`dP/dt = Σ lf·factor_rate(t)·p`
-    /// （节点 tag 升序 × ndf）。
-    fn load_and_rate(&self, t: f64) -> Result<(Vec<f64>, Vec<f64>), FeaError> {
+    /// `(P(t), dP/dt)`：Plain `Σ lf·factor_at(t)·p` + UniformExcitation `−Σ factor_at(t)·(M·r_dir)`；
+    /// `loadConst` 冻结后按冻结时刻求值且 `dP/dt = 0`。
+    pub fn load_and_rate(&mut self, t: f64) -> Result<(Vec<f64>, Vec<f64>), FeaError> {
         let ndf = self.domain.ndf;
         let order = self.domain.node_order();
-        let mut p = vec![0.0f64; order.len() * ndf];
-        let mut dp = vec![0.0f64; order.len() * ndf];
         let pos: std::collections::BTreeMap<Tag, usize> =
             order.iter().enumerate().map(|(i, &tg)| (tg, i)).collect();
-        for pat in &self.patterns {
-            let f = pat.load_factor * pat.series.factor_at(t);
-            let fr = pat.load_factor * pat.series.factor_rate(t);
-            for ld in &pat.loads {
-                let idx = pos[&ld.node];
-                for d in 0..ndf {
-                    p[idx * ndf + d] += f * ld.values[d];
-                    dp[idx * ndf + d] += fr * ld.values[d];
-                }
-            }
-        }
-        Ok((p, dp))
+        let terms = self.uniform_terms()?;
+        Ok(load_vectors(
+            &self.patterns,
+            &terms,
+            ndf,
+            &order,
+            &pos,
+            self.frozen_load_time,
+            t,
+        ))
     }
 
     /// 节点对角质量 `masses`（长度 = ndf；每项有限且 `≥ 0`）。
@@ -579,22 +695,11 @@ impl Session {
         let order = self.domain.node_order();
         let pos: std::collections::BTreeMap<Tag, usize> =
             order.iter().enumerate().map(|(i, &tg)| (tg, i)).collect();
+        let terms = self.uniform_terms()?;
         let patterns = &self.patterns;
+        let frozen = self.frozen_load_time;
         let load_fn = |t: f64| -> Result<(Vec<f64>, Vec<f64>), FeaError> {
-            let mut p = vec![0.0f64; order.len() * ndf];
-            let mut dp = vec![0.0f64; order.len() * ndf];
-            for pat in patterns {
-                let f = pat.load_factor * pat.series.factor_at(t);
-                let fr = pat.load_factor * pat.series.factor_rate(t);
-                for ld in &pat.loads {
-                    let idx = pos[&ld.node];
-                    for d in 0..ndf {
-                        p[idx * ndf + d] += f * ld.values[d];
-                        dp[idx * ndf + d] += fr * ld.values[d];
-                    }
-                }
-            }
-            Ok((p, dp))
+            Ok(load_vectors(patterns, &terms, ndf, &order, &pos, frozen, t))
         };
         let mut total = RunStats::default();
         for _ in 0..steps {
