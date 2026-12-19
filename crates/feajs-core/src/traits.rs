@@ -61,3 +61,24 @@ pub trait Element: Send {
     }
     fn clone_box(&self) -> Box<dyn Element>;
 }
+
+/// 2D 截面（M2-03）：变形 `[ε0, κ]` → 力 `[N, M]`；坐标为截面 **面积形心** 参考的 `y_rel = y − y_c`。
+///
+/// 约定（与 OpenSees FiberSection2d 实测一致，见 `docs/specs/M2-03-fiber-section-moment-curvature.md`）：
+/// - 纤维应变 `ε_f = ε0 − κ·y_rel`（`κ > 0` 让 `y_rel > 0` 一侧受压）
+/// - `N = Σ σ_f A_f`，`M = −Σ σ_f A_f y_rel`
+pub trait Section2D: Send {
+    fn type_name(&self) -> &'static str;
+    /// 设 trial 变形 `[ε0, κ]`（刷新纤维材料 trial 应变，缓存力/切线）。
+    fn set_trial_deformation(&mut self, deformation: [f64; 2]) -> Result<(), FeaError>;
+    /// 当前 trial 变形 `[ε0, κ]`。
+    fn deformation(&self) -> [f64; 2];
+    /// 截面力 `[N, M]`（最近一次 `set_trial_deformation` 之后有效）。
+    fn force(&self) -> [f64; 2];
+    /// 2×2 切线 `[[dN/dε0, dN/dκ], [dM/dε0, dM/dκ]]`。
+    fn tangent(&self) -> [[f64; 2]; 2];
+    fn commit_state(&mut self) -> Result<(), FeaError>;
+    fn revert_to_last_commit(&mut self) -> Result<(), FeaError>;
+    fn revert_to_start(&mut self) -> Result<(), FeaError>;
+    fn clone_box(&self) -> Box<dyn Section2D>;
+}

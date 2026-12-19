@@ -10,6 +10,7 @@ node examples/multistep_loadcontrol.js
 node examples/queries.js
 node examples/cantilever_beam2d.js
 node examples/steel01_bar.js
+node examples/moment_curvature.js
 ```
 
 | 示例 | 内容 | 测试（读同一个 golden） | golden |
@@ -20,6 +21,7 @@ node examples/steel01_bar.js
 | [`queries.js`](../../examples/queries.js) | 查询：`isFixed` / `systemMatrix` / `force` | `tests/js/l1_queries.test.ts` | —（解析值） |
 | [`cantilever_beam2d.js`](../../examples/cantilever_beam2d.js) | **M2** · `ElasticBeamColumn2D` + `Linear2D` 悬臂梁（`PL³/3EI`） | `tests/js/l2_beam2d.test.ts` | `tests/golden/L2_beam2d.json` |
 | [`steel01_bar.js`](../../examples/steel01_bar.js) | **M2-02** · `Steel01` + `NewtonRaphson` 单杆 5 步拉伸 | `tests/js/l2_steel01.test.ts` | `tests/golden/L2_steel01.json` |
+| [`moment_curvature.js`](../../examples/moment_curvature.js) | **M2-03** · `FiberSection`（Concrete01 + Steel01）+ `ZeroLengthSection` + `DisplacementControl` 弯矩–曲率 30 步 | `tests/js/l2_moment_curvature.test.ts` | `tests/golden/L2_moment_curvature.json` |
 
 ## 1. `example1_1.js` · 2D 三杆桁架
 
@@ -67,7 +69,23 @@ a.run(1);
 | `e1/e2/e3.axialForce()` | `−1.530931`, `−20.916501`, `−5.229125` |
 | Σ 反力 | `(−10, +5, +20)`（与荷载平衡） |
 
-## 3. 这些数字怎么来的
+## 4. `moment_curvature.js` · 纤维截面弯矩–曲率
+
+24×24 矩形截面（`y,z ∈ [−12,12]`）混凝土 `RectPatch(10×1)` + 上下各 3 根 `A=0.6` @ `y=±9, z=−9/0/9`；
+`Concrete01(−4, −0.002, −0.5, −0.02)` · `Steel01(60, 29000, 0.01)`；两节点重合，节点 1 固定、节点 2 固定 `uy`，
+`ZeroLengthSection`。先轴压 −100（Constant 序列），再 `DisplacementControl` 在 `rz` 上 30 步 × 2e-5。
+
+**输出**：
+
+| 量 | 值 |
+|---|---|
+| 轴压步 `ux` / `N` | `−4.194206e-5` / `−100.0` |
+| 步 1（κ=2e-5） | `M = 1035.37`，`ux = 2.8225e-5` |
+| 步 10（κ=2e-4） | `M = 3070.85`，`ux = 1.4313e-3` |
+| 步 20（κ=4e-4） | `M = 3200.89`，`ux = 3.2716e-3` |
+| 步 30（κ=6e-4） | `M = 3286.64`，`ux = 5.1891e-3` |
+
+## 5. 这些数字怎么来的
 
 - `oracle/cases/L1_*.py` 用 OpenSeesPy 3.8.0 建同一个模型 → `oracle/gen.py` 写出 `tests/golden/*.json`（仅开发机，不入发布物）。
 - Rust 集成测试 `crates/feajs-api/tests/l1_*.rs` 与 JS 测试 `tests/js/l1_*.test.ts`（`pnpm test` / vitest）都读同一份 golden 做断言。

@@ -10,9 +10,9 @@ pub mod classes;
 mod convert;
 
 pub use classes::{
-    Analysis, ConstantSeries, Elastic, ElasticBeamColumn2D, ElementRef, Linear, Linear2D,
-    LinearSeries, LoadControl, Model, ModifiedNewton, NewtonRaphson, Node, PlainPattern, Steel01,
-    Truss,
+    Analysis, Concrete01, ConstantSeries, DisplacementControl, Elastic, ElasticBeamColumn2D,
+    ElementRef, Linear, Linear2D, LinearSeries, LoadControl, Model, ModifiedNewton, NewtonRaphson,
+    Node, PlainPattern, Steel01, Truss,
 };
 use wasm_bindgen::prelude::*;
 

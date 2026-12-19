@@ -4,9 +4,14 @@
 //! M1 第一片：`new` · `add_node` · `fix_node` · `add_truss` · `plain_pattern` ·
 //! `nodal_load` · `run_static` · 结果读取（位移 / 反力 / 轴力）。
 
-use feajs_analysis::{assemble_tangent, run_newton_step, run_static_step, Algorithm, RunStats};
-use feajs_core::{Domain, ElemCtx, FeaError, Linear, Tag, TimeSeries, UniaxialMaterial, Vector};
-use feajs_elements::{ElasticBeamColumn2D, Truss};
+use feajs_analysis::{
+    assemble_tangent, run_disp_ctrl_step, run_newton_step, run_static_step, Algorithm, Integrator,
+    RunStats,
+};
+use feajs_core::{
+    Domain, ElemCtx, FeaError, Linear, Section2D, Tag, TimeSeries, UniaxialMaterial, Vector,
+};
+use feajs_elements::{ElasticBeamColumn2D, Truss, ZeroLengthSection};
 use feajs_numerics::SolverKind;
 
 /// 坐标格式的稀疏矩阵：`(n, [(row, col, value)])`（0-based；同一位置可多条，相加）。
@@ -107,6 +112,26 @@ impl Session {
             )));
         }
         self.domain.add_element(Box::new(beam))?;
+        self.next_elem_tag += 1;
+        Ok(tag)
+    }
+
+    /// 添加 `ZeroLengthSection` 单元（2D：要求 `ndm=2, ndf=3`；自动分配 tag）。
+    pub fn add_zero_length_section(
+        &mut self,
+        i: Tag,
+        j: Tag,
+        section: Box<dyn Section2D>,
+    ) -> Result<Tag, FeaError> {
+        if self.domain.ndm != 2 || self.domain.ndf != 3 {
+            return Err(FeaError::bad_args(format!(
+                "ZeroLengthSection requires ndm=2, ndf=3 (model has ndm={}, ndf={})",
+                self.domain.ndm, self.domain.ndf
+            )));
+        }
+        let tag = self.next_elem_tag;
+        let el = ZeroLengthSection::new(tag, i, j, section)?;
+        self.domain.add_element(Box::new(el))?;
         self.next_elem_tag += 1;
         Ok(tag)
     }
@@ -222,21 +247,102 @@ impl Session {
     /// 装配当前时刻的全局荷载向量：`P = Σ_patterns load_factor · series.factor_at(time) · p_load`
     /// （节点 tag 升序 × ndf）。
     fn assemble_load_vector(&self) -> Result<Vec<f64>, FeaError> {
+        Ok(self.load_and_rate(self.time)?.0)
+    }
+
+    /// `(P(t), dP/dt)`：`P(t) = Σ lf·factor_at(t)·p`，`dP/dt = Σ lf·factor_rate(t)·p`
+    /// （节点 tag 升序 × ndf）。
+    fn load_and_rate(&self, t: f64) -> Result<(Vec<f64>, Vec<f64>), FeaError> {
         let ndf = self.domain.ndf;
         let order = self.domain.node_order();
         let mut p = vec![0.0f64; order.len() * ndf];
+        let mut dp = vec![0.0f64; order.len() * ndf];
         let pos: std::collections::BTreeMap<Tag, usize> =
-            order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
+            order.iter().enumerate().map(|(i, &tg)| (tg, i)).collect();
         for pat in &self.patterns {
-            let f = pat.load_factor * pat.series.factor_at(self.time);
+            let f = pat.load_factor * pat.series.factor_at(t);
+            let fr = pat.load_factor * pat.series.factor_rate(t);
             for ld in &pat.loads {
                 let idx = pos[&ld.node];
                 for d in 0..ndf {
                     p[idx * ndf + d] += f * ld.values[d];
+                    dp[idx * ndf + d] += fr * ld.values[d];
                 }
             }
         }
-        Ok(p)
+        Ok((p, dp))
+    }
+
+    /// 连续 `steps` 步（`a.run(n)`）：`integrator`（LoadControl / DisplacementControl）× `algorithm`。
+    pub fn run_with(
+        &mut self,
+        solver: SolverKind,
+        steps: usize,
+        integrator: Integrator,
+        algorithm: Algorithm,
+    ) -> Result<RunStats, FeaError> {
+        match integrator {
+            Integrator::LoadControl { step } => {
+                self.run_static_with(solver, steps, step, algorithm)
+            }
+            Integrator::DisplacementControl { node, dof, step } => {
+                self.run_displacement_control(solver, steps, node, dof, step, algorithm)
+            }
+        }
+    }
+
+    /// 位移控制（DisplacementControl）：每步受控 dof `+= step`；荷载因子/伪时间 `t` 由平衡解出。
+    ///
+    /// 每步调用 `feajs_analysis::run_disp_ctrl_step`；成功后 `self.time = t_new`；
+    /// 失败（不收敛 / 奇异）→ domain 已回滚，`self.time` 不变。
+    pub fn run_displacement_control(
+        &mut self,
+        solver: SolverKind,
+        steps: usize,
+        node: Tag,
+        dof: usize,
+        step: f64,
+        algorithm: Algorithm,
+    ) -> Result<RunStats, FeaError> {
+        let ndf = self.domain.ndf;
+        let order = self.domain.node_order();
+        let pos: std::collections::BTreeMap<Tag, usize> =
+            order.iter().enumerate().map(|(i, &tg)| (tg, i)).collect();
+        let patterns = &self.patterns;
+        let load_fn = |t: f64| -> Result<(Vec<f64>, Vec<f64>), FeaError> {
+            let mut p = vec![0.0f64; order.len() * ndf];
+            let mut dp = vec![0.0f64; order.len() * ndf];
+            for pat in patterns {
+                let f = pat.load_factor * pat.series.factor_at(t);
+                let fr = pat.load_factor * pat.series.factor_rate(t);
+                for ld in &pat.loads {
+                    let idx = pos[&ld.node];
+                    for d in 0..ndf {
+                        p[idx * ndf + d] += f * ld.values[d];
+                        dp[idx * ndf + d] += fr * ld.values[d];
+                    }
+                }
+            }
+            Ok((p, dp))
+        };
+        let mut total = RunStats::default();
+        for _ in 0..steps {
+            let (stats, t_new) = run_disp_ctrl_step(
+                &mut self.domain,
+                &load_fn,
+                self.time,
+                node,
+                dof,
+                step,
+                solver,
+                algorithm,
+            )?;
+            total.steps += 1;
+            total.iterations.extend(stats.iterations.iter().copied());
+            self.time = t_new;
+        }
+        total.time = self.time;
+        Ok(total)
     }
 
     /// 当前位移（trial = 已提交值；长度 ndf）。

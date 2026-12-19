@@ -10,6 +10,7 @@
 | [`queries.js`](queries.js) | 查询类 API：`n.isFixed()` · `m.systemMatrix()` · `e.force()` | `tests/js/l1_queries.test.ts` | —（解析值 + golden 反力） |
 | [`cantilever_beam2d.js`](cantilever_beam2d.js) | **M2** · `ElasticBeamColumn2D` + `Linear2D`：2D 悬臂梁（`ndm=2, ndf=3`），`PL³/3EI` 闭合解 | `tests/js/l2_beam2d.test.ts` | `tests/golden/L2_beam2d.json` |
 | [`steel01_bar.js`](steel01_bar.js) | **M2-02** · `Steel01` + `NewtonRaphson`：单杆 5 步拉伸（弹性 → 屈服 → 硬化），迭代次数对 OpenSees | `tests/js/l2_steel01.test.ts` | `tests/golden/L2_steel01.json` |
+| [`moment_curvature.js`](moment_curvature.js) | **M2-03** · `FiberSection`(Concrete01+Steel01) + `ZeroLengthSection` + `DisplacementControl`：轴压 −100 后 30 步弯矩–曲率（κ→6e-4） | `tests/js/l2_moment_curvature.test.ts` | `tests/golden/L2_moment_curvature.json` |
 
 ## 运行
 
@@ -22,6 +23,7 @@ node examples/example1_1.js
 node examples/truss_3d.js
 node examples/cantilever_beam2d.js
 node examples/steel01_bar.js
+node examples/moment_curvature.js
 ```
 
 ## 预期输出
@@ -80,4 +82,17 @@ step   P     ux        axial     iterations
    3   15  1.100000   15.0000  [3]
    4   20  2.100000   20.0000  [2]
    5   25  3.100000   25.0000  [2]
+```
+
+```
+$ node examples/moment_curvature.js
+axial step: ux=-4.194206e-5  N=-100.0000
+step     kappa        M          ux        iters
+   1  2.0000e-5    1035.37  2.8225e-5  [4]  (N=-100.00)
+   5  1.0000e-4    2426.85  5.8054e-4  [4]  (N=-100.00)
+  10  2.0000e-4    3070.85  1.4313e-3  [4]  (N=-100.00)
+  15  3.0000e-4    3138.22  2.3550e-3  [4]  (N=-100.00)
+  20  4.0000e-4    3200.89  3.2716e-3  [4]  (N=-100.00)
+  25  5.0000e-4    3257.11  4.1843e-3  [3]  (N=-100.00)
+  30  6.0000e-4    3286.64  5.1891e-3  [5]  (N=-100.00)
 ```

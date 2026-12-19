@@ -10,12 +10,12 @@ const a = m.analysis("static", { solver: "bandSPD" });
 |---|---|---|---|
 | `kind` | `"static"` | — | M1 仅此一种；其他值 → `unimplemented` |
 | `opts.solver` | string | `"bandGeneral"` | 线性解法器，可选值见下表 |
-| `opts.integrator` | `LoadControl` | `new LoadControl({ stepSize: 1 })` | 静力荷载控制：每步 `t += stepSize`（`stepSize` 必须非 0 且有限） |
+| `opts.integrator` | `LoadControl` \| `DisplacementControl` | `new LoadControl({ stepSize: 1 })` | 荷载控制：每步 `t += stepSize`；位移控制：每步受控 dof `+= step`、`t` 由平衡解出（**M2-03**） |
 | `opts.algorithm` | `Linear` \| `NewtonRaphson` \| `ModifiedNewton` | `new Linear()` | 线性一次求解，或 Newton 迭代（见下） |
 
 > `opts.numberer` / `opts.constraints`：M1 未实现 → `unimplemented`（不会静默忽略）。
 > 未知 solver 字符串 / 未知 `integrator` / `algorithm` 类型 → `FeaError("badArgs")`；
-> 已知但未实现（`Newmark` / `DisplacementControl` / `NewtonRaphson` …）→ `unimplemented`（M2/M3）。
+> 已知但未实现（`Newmark` / `HHT` / `TRBDF2` / `KrylovNewton` …）→ `unimplemented`；`DisplacementControl` 已在 M2-03 支持（见下）。
 
 ```js
 const a = m.analysis("static", {
@@ -79,6 +79,36 @@ const res = a.run(1);
 `a.run(n)` = 连续 `n` 步（t 每步 `+stepSize`，默认 1）。默认 `LinearSeries` 下线性体系里 `run(1)` 两次 ⇒ 位移/反力翻倍；
 若 `ConstantSeries` ⇒ 每步都是同一个平衡解。`run` 参数必须是**非负整数**（`NaN/Inf` → `nonFinite`；负数/小数 → `badArgs`）。
 
+## 位移控制（`DisplacementControl`，M2-03）
+
+```js
+import { DisplacementControl, NewtonRaphson } from "fea.js";
+
+const a = m.analysis("static", {
+  integrator: new DisplacementControl({ node: n2, dof: "rz", step: 2e-5 }),
+  algorithm: new NewtonRaphson({ tol: 1e-9, maxIter: 20 }),
+});
+const r = a.run(1);   // 受控 dof 位移 +2e-5；r.time = 荷载因子（≈ 反弯矩）
+```
+
+| 选项 | 类型 | 说明 |
+|---|---|---|
+| `node` | `Node` | 受控节点（`Node` 句柄；数字 tag → `badArgs`） |
+| `dof` | `string` \| `number` | dof 名（按 `ndm/ndf` 表，2D 框架：`"ux"` / `"uy"` / `"rz"`）或 **1-based** 序号 |
+| `step` | `number` | 每步位移增量，有限且 `≠ 0` |
+
+- 语义：每步受控 dof `位移 += step` 后固定；用**增广 Newton**（未知量 = 自由 dof 增量 + 荷载因子增量 `Δt`）
+  同时平衡 `R_g = P(t) − f_int,g(u)`（含受控 dof 行）；收敛判据 `‖R‖₂ < tol`（`NormUnbalance`）；
+  收敛后 `t` 提交为新的伪时间，`r.time` 返回它。
+- `P(t) = Σ pattern_factor · series.factor_at(t) · p_load`，`dP/dt = Σ pattern_factor · series.factor_rate(t) · p_load`；
+  默认 `LinearSeries` → `P = t·p_load`，所以 **`t` 就是荷载因子**（外加参考荷载的倍数）。
+- 算法：必须 `NewtonRaphson` / `ModifiedNewton`；**`new Linear()` + DC → `badArgs`**（位移控制需要迭代）。
+- 不收敛（`maxIter` 用完）或奇异 → 回滚位移/材料/`time` → `convergence` / `singular`。
+- `KrylovNewton` 等 → `unimplemented`。
+
+> 示例：`examples/moment_curvature.js`（纤维截面 + `ZeroLengthSection` + 轴压 + 30 步 DC）。
+> 完整公式见 [`docs/specs/M2-03-fiber-section-moment-curvature.md`](../specs/M2-03-fiber-section-moment-curvature.md) §4。
+
 ## 读结果（成功 `run` 之后）
 
 ```js
@@ -105,7 +135,11 @@ m.systemMatrix();       // { n, values, rowIndices, colIndices } 全局切线刚
 | `new LoadControl({ stepSize: 0 })` / `{ stepSize: NaN }` | `badArgs` / `nonFinite` |
 | `m.analysis("static", { integrator: 42 })` | `badArgs` |
 | `a.run(1)`（约束不足） | `singular` |
-| `a.run(1)`（Newton 不收敛） | `convergence`（状态回滚到上一收敛步） |
+| `a.run(1)`（Newton / DC 不收敛） | `convergence`（状态回滚到上一收敛步） |
+| `new DisplacementControl({ step: 0 })` / `step: NaN` | `badArgs` / `nonFinite` |
+| `analysis({ integrator: DC })` 的 `dof` 越界或未知名 | `badArgs` |
+| DC 的受控 dof 是固定 dof | `badArgs`（`run` 时） |
+| `algorithm: new Linear()` + DC | `badArgs` |
 | `a.run(1)`（荷载含 NaN） | `nonFinite` |
 | `a.run(NaN)` / `a.run(-1)` | `nonFinite` / `badArgs` |
 
@@ -135,7 +169,6 @@ res.iterations;   // 本步实际迭代次数（数组，长度 = steps）
 
 ## 还没做的（M2+）
 
-- `DisplacementControl` → M2
 - `transient` + `Newmark` / `HHT` → M3
 - `numberer: "rcm"` 真正重编号 → **暂缓**（现在固定按 tag 升序 = plain）
 - `constraints` 选项（`plain` 之外）→ 以后

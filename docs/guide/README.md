@@ -8,13 +8,13 @@
 | [getting-started.md](getting-started.md) | 安装、import、第一个模型（跑通 Example 1.1） |
 | [concepts.md](concepts.md) | 核心概念：`ndm`/`ndf`、dof、tag、状态提交、错误模型、数值约定 |
 | [api-model.md](api-model.md) | `Model` · `Node` |
-| [api-materials.md](api-materials.md) | `Elastic` |
-| [api-elements.md](api-elements.md) | `Truss` · `ElementRef` |
+| [api-materials.md](api-materials.md) | `Elastic` · `Steel01` · `Concrete01` |
+| [api-elements.md](api-elements.md) | `Truss` · `ElasticBeamColumn2D` · `ZeroLengthSection` · `FiberSection`/`RectPatch`/`StraightLayer` · `ElementRef` |
 | [api-analysis.md](api-analysis.md) | `analysis("static")` · `Analysis.run()` · solvers · 结果读取 |
 | [examples.md](examples.md) | 可运行示例与预期输出 |
 
-**当前覆盖范围**：**M1 完成** · **M2 进行中**（`v0.1.0-dev`）—— M1：2D/3D 线弹性桁架 + 线性静力（`LoadControl` / `Linear` / `LinearSeries` / `ConstantSeries`）+ 查询 API；M2-01：**`ElasticBeamColumn2D` + `Linear2D`**（2D 弹性梁柱，`ndm=2, ndf=3`）；M2-02：**`Steel01` + `NewtonRaphson` / `ModifiedNewton`**（非线性静力、NormDispIncr、不收敛回滚）。里程碑报告：[`../MILESTONE-M1.md`](../MILESTONE-M1.md)。
-别的类（梁、纤维截面、非线性材料、动力、连续体、recorder、JSON、插件）在后续里程碑加入；文档里会标 `M2+` / `M3+`。
+**当前覆盖范围**：**M1 完成** · **M2 进行中**（`v0.1.0-dev`）—— M1：2D/3D 线弹性桁架 + 线性静力（`LoadControl` / `Linear` / `LinearSeries` / `ConstantSeries`）+ 查询 API；M2-01：**`ElasticBeamColumn2D` + `Linear2D`**；M2-02：**`Steel01` + `NewtonRaphson` / `ModifiedNewton`**；M2-03：**`Concrete01` + `FiberSection` / `RectPatch` / `StraightLayer` + `ZeroLengthSection` + `DisplacementControl`**（纤维截面 + 弯矩–曲率）。里程碑报告：[`../MILESTONE-M1.md`](../MILESTONE-M1.md)。
+别的类（纤维梁单元、`Concrete02`/`Steel02`、动力、连续体、recorder、JSON、插件）在后续里程碑加入；文档里会标 `M2+` / `M3+`。
 
 **版本**：
 

@@ -35,3 +35,17 @@
   `single_dof`（`fix` / `isFixed`）与 `nodalLoad` 的 `fx/fy/fz/mx/my/mz` 都走这张表（旧实现写死 `mz → 5` 在 2D 框架模型里会越界）。
 - `Element` trait 增可选查询 `basic_force()` / `basic_deformation()`（默认 `None`）→ `ElementRef.basicForce()/basicDeformation()`；
   Truss 上调用 → `FeaError("unimplemented")`。
+
+## M2 落地补充 2（2026-12-19，M2-02 / M2-03）
+
+- 算法类 `NewtonRaphson` / `ModifiedNewton`（`{tol?, maxIter?}`，带 `kind` getter）随 `analysis({algorithm})` 传入；
+  `Steel01` / `Concrete01` 为 wasm 类（getter 回读参数 + `kind`）。
+- **嵌套规格对象走 JS facade 数据类**：`RectPatch` / `StraightLayer` / `FiberSection` / `ZeroLengthSection` 是 `build.mjs` shim 里的
+  纯数据类（构造器只 `Object.assign` + 设 `kind`），wasm 侧不导出对应结构体；`m.addElement(spec)` facade 分派到
+  `wasm addZeroLengthSection(i: &Node, j: &Node, section: JsValue)`，由 Rust 用 `Reflect` 读字段并校验/构造
+  `FiberSection2D`（材料对象同样按 `kind` 经 `MatSpec::from_js`）。好处：wasm-bindgen 不用导出嵌套结构体与数组桥；
+  代价：这些规格对象的参数错误在 `addElement` 时才抛（不是 `new` 时）。
+- `DisplacementControl` 是 wasm 类（`{node: &Node, dof: string|number, step}`），`Analysis` 保存 `Integrator` 枚举
+  （`LoadControl{step} | DisplacementControl{node,dof,step}`）；`Session::run_with(solver, steps, integrator, algorithm)`
+  统一 `a.run(n)` 分派。
+- 注意 wasm-bindgen 允许 `#[wasm_bindgen(getter)] fn dof(&self) -> JsValue`（按存储类型返回 string / number）。

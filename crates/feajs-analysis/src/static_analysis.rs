@@ -292,7 +292,13 @@ pub fn run_newton_step(
                 trip.push((a, b, *v));
             }
         }
-        let du = feajs_numerics::solve(solver, nfree, &trip, &rhs)?;
+        let du = match feajs_numerics::solve(solver, nfree, &trip, &rhs) {
+            Ok(v) => v,
+            Err(e) => {
+                domain.revert_to_last_commit()?;
+                return Err(e);
+            }
+        };
 
         // ---- u ← u + Δu ----
         let mut norm2 = 0.0f64;
@@ -334,6 +340,222 @@ pub fn run_newton_step(
         iterations: vec![iterations],
         time: 0.0,
     })
+}
+
+/// 静力积分器（M2-03）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Integrator {
+    /// 荷载控制：每步 `t += step`；荷载 = `P(t)`。
+    LoadControl {
+        /// 步长（非 0、有限）。
+        step: f64,
+    },
+    /// 位移控制：每步把节点 `node` 的 dof（0-based）**位移增加 `step`**；荷载因子/伪时间 `t`
+    /// 由外加约束下的平衡解出（`P(t)` 中 Constant 序列不变，Linear 序列 = `t` 倍）。
+    DisplacementControl {
+        /// 受控节点。
+        node: Tag,
+        /// 受控自由度（0-based，须为自由 dof）。
+        dof: usize,
+        /// 每步位移增量（非 0、有限）。
+        step: f64,
+    },
+}
+
+/// 一步位移控制（DisplacementControl，2D 截面 / 1D 试验常用）。
+///
+/// 流程（每迭代）：`K = assemble_tangent(u)`（ModifiedNewton 复用第 1 次）→ `f_int = Σ f_e(u)` →
+/// `(P, dP/dt) = load_fn(t)` → 残差 `R_g = P_g − f_int,g`（**全部**自由 dof，含受控 dof 的平衡行）→
+/// `‖R‖₂ < tol` 则收敛；否则解增广系统 `K Δu − (dP/dt) Δt = R`（受控 dof 的 Δu 列换成 Δt 列）→
+/// 更新 `u += Δu`、`t += Δt`。受控 dof 的位移在本步开始时直接 `+= incr` 并保持不动。
+///
+/// 返回 `(RunStats, t_final)`。不收敛 / 求解失败 → 回滚 + 错误。
+#[allow(clippy::too_many_arguments)]
+pub fn run_disp_ctrl_step<F>(
+    domain: &mut Domain,
+    load_fn: &F,
+    t0: f64,
+    node: Tag,
+    dof: usize,
+    incr: f64,
+    solver: SolverKind,
+    algorithm: Algorithm,
+) -> Result<(RunStats, f64), FeaError>
+where
+    F: Fn(f64) -> Result<(Vec<f64>, Vec<f64>), FeaError>,
+{
+    let (tol, max_iter, modified) = match algorithm {
+        Algorithm::NewtonRaphson { tol, max_iter } => (tol, max_iter, false),
+        Algorithm::ModifiedNewton { tol, max_iter } => (tol, max_iter, true),
+        Algorithm::Linear => {
+            return Err(FeaError::bad_args(
+                "DisplacementControl requires algorithm NewtonRaphson or ModifiedNewton",
+            ))
+        }
+    };
+    if !tol.is_finite() {
+        return Err(FeaError::NonFinite(format!("convergence tol = {tol}")));
+    }
+    if tol <= 0.0 {
+        return Err(FeaError::bad_args(format!(
+            "convergence tol must be > 0, got {tol}"
+        )));
+    }
+    if max_iter == 0 {
+        return Err(FeaError::bad_args("max_iter must be >= 1"));
+    }
+    if !incr.is_finite() {
+        return Err(FeaError::NonFinite(format!(
+            "DisplacementControl: step = {incr}"
+        )));
+    }
+    if incr == 0.0 {
+        return Err(FeaError::bad_args(
+            "DisplacementControl: step must be non-zero",
+        ));
+    }
+    let ndf = domain.ndf;
+    let order: Vec<Tag> = domain.node_order();
+    let ndof = order.len() * ndf;
+    let pos: BTreeMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
+    let node_pos = *pos.get(&node).ok_or(FeaError::NotFound {
+        kind: "node",
+        tag: node,
+    })?;
+    if dof >= ndf {
+        return Err(FeaError::bad_args(format!(
+            "DisplacementControl: dof {dof} out of range (ndf = {ndf})"
+        )));
+    }
+    {
+        let n = domain.node(node)?;
+        if n.fixed[dof] {
+            return Err(FeaError::bad_args(format!(
+                "DisplacementControl: dof {dof} of node {node} is fixed"
+            )));
+        }
+    }
+    let (free_of, nfree) = free_dof_map(domain, &order)?;
+    let g_c = node_pos * ndf + dof;
+    let c_col = free_of[g_c].ok_or_else(|| {
+        FeaError::bad_args(format!(
+            "DisplacementControl: dof {dof} of node {node} is fixed"
+        ))
+    })?;
+
+    // 受控 dof 前进 incr（固定；迭代中 Δu_c = 0）
+    domain.node_mut(node)?.disp[dof] += incr;
+
+    let mut t = t0;
+    let mut iterations = 0usize;
+    let mut last_norm: f64;
+    let mut converged = false;
+    let mut k_first: Option<Vec<(usize, usize, f64)>> = None;
+
+    loop {
+        // ---- 切线 ----
+        let k_full: Vec<(usize, usize, f64)> = if modified {
+            match &k_first {
+                Some(k) => k.clone(),
+                None => {
+                    let k = assemble_tangent(domain)?;
+                    k_first = Some(k.clone());
+                    k
+                }
+            }
+        } else {
+            assemble_tangent(domain)?
+        };
+        // ---- 内力 / 荷载 ----
+        let f_int = assemble_internal_force(domain, &pos)?;
+        let (p, dp) = load_fn(t)?;
+        if p.len() != ndof || dp.len() != ndof {
+            return Err(FeaError::bad_args(
+                "DisplacementControl: load vector length mismatch",
+            ));
+        }
+        // ---- 残差 R_g = P_g − f_int,g（自由 dof） ----
+        let mut rhs = vec![0.0f64; nfree];
+        let mut norm2 = 0.0f64;
+        for g in 0..ndof {
+            if let Some(r) = free_of[g] {
+                let v = p[g] - f_int[g];
+                rhs[r] = v;
+                norm2 += v * v;
+            }
+        }
+        last_norm = norm2.sqrt();
+        if last_norm < tol {
+            converged = true;
+            break;
+        }
+        if iterations >= max_iter {
+            break;
+        }
+        // ---- 增广系统：列 = 自由 dof 编号；受控 dof 列 c_col 换成 Δt 列（系数 −dP_g） ----
+        let mut trip: Vec<(usize, usize, f64)> = Vec::with_capacity(k_full.len() + nfree);
+        for (i, j, v) in &k_full {
+            if let (Some(r), Some(c)) = (free_of[*i], free_of[*j]) {
+                if c != c_col {
+                    trip.push((r, c, *v));
+                }
+            }
+        }
+        for g in 0..ndof {
+            if let Some(r) = free_of[g] {
+                if dp[g] != 0.0 {
+                    trip.push((r, c_col, -dp[g]));
+                }
+            }
+        }
+        let du = match feajs_numerics::solve(solver, nfree, &trip, &rhs) {
+            Ok(v) => v,
+            Err(e) => {
+                domain.revert_to_last_commit()?;
+                return Err(e);
+            }
+        };
+        // ---- 更新 u（受控 dof 除外）与 t ----
+        let dt = du[c_col];
+        for (i, tag) in order.iter().enumerate() {
+            let n = domain.node_mut(*tag)?;
+            for (d, disp) in n.disp.iter_mut().enumerate() {
+                let g = i * ndf + d;
+                if g == g_c {
+                    continue;
+                }
+                if let Some(r) = free_of[g] {
+                    *disp += du[r];
+                }
+            }
+        }
+        t += dt;
+        iterations += 1;
+    }
+
+    if !converged {
+        domain.revert_to_last_commit()?;
+        return Err(FeaError::Convergence {
+            iter: iterations,
+            norm: last_norm,
+            test: "NormUnbalance",
+        });
+    }
+
+    // ---- 反力 R = f_int − P（最终 t）；提交 ----
+    let f_int = assemble_internal_force(domain, &pos)?;
+    let (p, _) = load_fn(t)?;
+    write_reactions(domain, &order, &f_int, &p)?;
+    domain.commit_state()?;
+
+    Ok((
+        RunStats {
+            steps: 1,
+            iterations: vec![iterations],
+            time: t,
+        },
+        t,
+    ))
 }
 
 #[cfg(test)]

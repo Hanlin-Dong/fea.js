@@ -5,10 +5,14 @@
 //! （与 OpenSees 的 `Linear` / `Constant` 时间序列在 `LoadControl` 下的实测行为一致：
 //! `Linear`: factor = t（默认，factor 默认 1）；`Constant`: factor = 常数。）
 
-/// 时间序列：`factor_at(t)` 返回 t 时刻的缩放因子。
+/// 时间序列：`factor_at(t)` 返回 t 时刻的缩放因子；`factor_rate(t) = d factor/dt`（M2-03 起，位移控制用）。
 pub trait TimeSeries: Send {
     fn type_name(&self) -> &'static str;
     fn factor_at(&self, t: f64) -> f64;
+    /// `d factor_at / dt`（默认 0：常序列；线性序列覆盖为 `factor`）。
+    fn factor_rate(&self, _t: f64) -> f64 {
+        0.0
+    }
     fn clone_box(&self) -> Box<dyn TimeSeries>;
 }
 
@@ -37,6 +41,9 @@ impl TimeSeries for Linear {
     }
     fn factor_at(&self, t: f64) -> f64 {
         self.factor * t
+    }
+    fn factor_rate(&self, _t: f64) -> f64 {
+        self.factor
     }
     fn clone_box(&self) -> Box<dyn TimeSeries> {
         Box::new(self.clone())
@@ -90,6 +97,9 @@ mod tests {
         assert_eq!(c.factor_at(9.0), 1.0);
         assert_eq!(Constant::new(2.0).factor_at(9.0), 2.0);
 
+        assert_eq!(l.factor_rate(2.5), 1.0);
+        assert_eq!(Linear::new(2.0).factor_rate(2.5), 2.0);
+        assert_eq!(c.factor_rate(2.5), 0.0);
         assert_eq!(l.type_name(), "Linear");
         assert_eq!(c.type_name(), "Constant");
         // clone_box

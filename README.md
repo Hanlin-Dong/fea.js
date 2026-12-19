@@ -1,6 +1,6 @@
 # fea.js
 
-> **状态：M2 进行中（2026-12-19）** —— M1（`9160d8e`）· M2-01（`d8847a8`）· **M2-02 ✅ `Steel01` + `NewtonRaphson` / `ModifiedNewton`**（非线性静力、NormDispIncr、不收敛回滚）；下一步 M2-03（`FiberSection` + `ForceBeamColumn2D` → MomentCurvature / pushover）。
+> **状态：M2 进行中（2026-12-19）** —— M1（`9160d8e`）· M2-01（`d8847a8`）· M2-02（`Steel01` + `NewtonRaphson` / `ModifiedNewton`）· **M2-03 ✅ `Concrete01` + `FiberSection` + `ZeroLengthSection` + `DisplacementControl`**（Moment–Curvature，对拍 openseespy 5e-13）；下一步 M2-04（`ForceBeamColumn2D`/`DispBeamColumn2D` 纤维梁 + pushover）。
 > **产品名：`fea.js`**（npm 包 `fea.js`，Rust crate 前缀 `feajs-`；内部代号 `OpenSeesRust` 已弃用）。
 > **商业路线**：目标商用 → 内核 **clean-room 独立实现**（不复制、不逐行翻译 OpenSees 源码）。
 > **只做 JS 直调类 API**：不做 OpenSeesPy 兼容层、不做命令解析器、不做 Python 绑定。
@@ -34,6 +34,7 @@ n3.disp();                                // Float64Array(2)
 | [`docs/06-Rust科学计算库与WebGPU对比.md`](docs/06-Rust科学计算库与WebGPU对比.md) | 成熟 Rust 科学计算库（faer / nalgebra / ndarray / sprs / diffsol…）盘点与 WebGPU 的对比：**v0.1 全用 faer（删掉自写 banded/skyline）**，GPU 仍是 M8 可选 |
 | [`docs/roadmap.html`](docs/roadmap.html) | 一页纸可视化路线图（在预览窗格中打开） |
 | [`docs/specs/M2-02-steel01-newton.md`](docs/specs/M2-02-steel01-newton.md) | **M2-02 spec**：Steel01 本构（随动硬化）+ Newton-Raphson / ModifiedNewton + 收敛判据 |
+| [`docs/specs/M2-03-fiber-section-moment-curvature.md`](docs/specs/M2-03-fiber-section-moment-curvature.md) | **M2-03 spec**：Concrete01（Kent–Scott–Park + Karsan–Jirsa）+ 纤维截面 + ZeroLengthSection + DisplacementControl + MomentCurvature |
 | [`docs/specs/M2-01-elastic-beam-2d.md`](docs/specs/M2-01-elastic-beam-2d.md) | **M2-01 spec**：弹性梁柱 2D（Euler–Bernoulli + `Linear2D` 变换 + 基本系统） |
 | [`docs/specs/M1-01-truss-elastic-static.md`](docs/specs/M1-01-truss-elastic-static.md) | **第一份实现 spec**：Truss + Elastic + Static（公式/出处、符号约定、solver 映射、测试向量） |
 | [`docs/MILESTONE-M1.md`](docs/MILESTONE-M1.md) | **M1 里程碑报告**：实现清单、对拍数字、OpenSees 语义对齐、已知缺口、复现命令 |
@@ -61,4 +62,5 @@ n3.disp();                                // Float64Array(2)
 - ✅ 第一份 spec：`docs/specs/M1-01-truss-elastic-static.md`
 - ✅ faer 0.24 wasm spike（+255 KB / 10k DOF 0.11 s / 100k DOF 1.5 s）→ `docs/adr/0002-numerics-faer.md`
 - ✅ **M1 完成**：2D/3D `Truss` + `Elastic` + 线性静力（6 直接法过 golden）· 多步 LoadControl + `LinearSeries`/`ConstantSeries` · 查询 API（`isFixed` / `force` / `systemMatrix`）· `LoadControl`/`Linear` 对象 · **vitest 26** / Rust **37** tests · `examples/` 4 个 · `docs/guide/` 8 页 + `docs/MILESTONE-M1.md`；rcm 暂缓 → 下一步 M2
+- ✅ **M2 进行中**：M2-01 `ElasticBeamColumn2D` + `Linear2D` · M2-02 `Steel01` + `NewtonRaphson`/`ModifiedNewton` · M2-03 `Concrete01` + `FiberSection`/`RectPatch`/`StraightLayer` + `ZeroLengthSection` + `DisplacementControl` → MomentCurvature golden（`tests/golden/L2_moment_curvature.json`）· 现 **Rust 80 / vitest 41** tests · `examples/` 7 个
 - 详细 checklist 与踩坑：`docs/00-开发路径.md`

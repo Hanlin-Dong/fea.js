@@ -10,9 +10,12 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use feajs_api::{Algorithm, Session};
-use feajs_core::{Constant as CoreConstant, FeaError, Linear as CoreLinear};
-use feajs_materials::{Elastic as CoreElastic, Steel01 as CoreSteel01};
+use feajs_api::{Algorithm, Integrator, Session};
+use feajs_core::{Constant as CoreConstant, FeaError, Linear as CoreLinear, UniaxialMaterial};
+use feajs_materials::{
+    rect_patch_fibers, straight_layer_fibers, Concrete01 as CoreConcrete01, Elastic as CoreElastic,
+    FiberInput, FiberSection2D, Steel01 as CoreSteel01,
+};
 use feajs_numerics::SolverKind;
 use wasm_bindgen::prelude::*;
 
@@ -92,6 +95,28 @@ impl Model {
         })
     }
 
+    /// `m.addZeroLengthSection(iNode, jNode, section) → ElementRef`（facade `addElement` 按 kind 分派）
+    ///
+    /// `section`：`{ kind: "FiberSection", patches: [...], layers: [...] }`（`RectPatch` / `StraightLayer`）。
+    #[wasm_bindgen(js_name = addZeroLengthSection)]
+    pub fn add_zero_length_section_el(
+        &self,
+        i: &Node,
+        j: &Node,
+        section: JsValue,
+    ) -> Result<ElementRef, JsValue> {
+        let sec = parse_fiber_section(&section).map_err(to_js_err)?;
+        let tag = self
+            .inner
+            .borrow_mut()
+            .add_zero_length_section(i.tag, j.tag, Box::new(sec))
+            .map_err(to_js_err)?;
+        Ok(ElementRef {
+            model: Rc::clone(&self.inner),
+            tag,
+        })
+    }
+
     /// `m.plainPattern(series?) → PlainPattern`
     ///
     /// `series` 可选：`new Linear({factor?})`（默认）或 `new Constant({factor?})`。
@@ -147,8 +172,12 @@ impl Model {
             ))));
         }
         let mut solver = SolverKind::BandGeneral;
-        let mut step_size = 1.0f64;
+        let mut integrator = Integrator::LoadControl { step: 1.0 };
         let mut algorithm = Algorithm::Linear;
+        let (ndm, ndf) = {
+            let b = self.inner.borrow();
+            (b.domain.ndm, b.domain.ndf)
+        };
         if let Some(o) = opts {
             if !o.is_undefined() && !o.is_null() {
                 if let Some(s) = get_prop(&o, "solver") {
@@ -167,26 +196,30 @@ impl Model {
                         })?;
                     match k.as_str() {
                         "LoadControl" => {
-                            step_size = opt_f64(&integ, "stepSize")
+                            let step = opt_f64(&integ, "stepSize")
                                 .map_err(to_js_err)?
                                 .unwrap_or(1.0);
-                            if !step_size.is_finite() {
+                            if !step.is_finite() {
                                 return Err(to_js_err(FeaError::NonFinite(format!(
-                                    "LoadControl: stepSize = {step_size}"
+                                    "LoadControl: stepSize = {step}"
                                 ))));
                             }
-                            if step_size == 0.0 {
+                            if step == 0.0 {
                                 return Err(to_js_err(FeaError::bad_args(
                                     "LoadControl: stepSize must be non-zero",
                                 )));
                             }
+                            integrator = Integrator::LoadControl { step };
                         }
-                        other
-                            if ["DisplacementControl", "Newmark", "HHT", "TRBDF2"]
-                                .contains(&other) =>
-                        {
+                        "DisplacementControl" => {
+                            let (node, dof, step) =
+                                parse_disp_ctl(&integ, ndm, ndf).map_err(to_js_err)?;
+                            self.inner.borrow().domain.node(node).map_err(to_js_err)?;
+                            integrator = Integrator::DisplacementControl { node, dof, step };
+                        }
+                        other if ["Newmark", "HHT", "TRBDF2"].contains(&other) => {
                             return Err(to_js_err(FeaError::Unimplemented(format!(
-                                "integrator {other:?}: M1 supports only LoadControl"
+                                "integrator {other:?}: only LoadControl / DisplacementControl implemented"
                             ))));
                         }
                         other => {
@@ -244,7 +277,7 @@ impl Model {
         Ok(Analysis {
             model: Rc::clone(&self.inner),
             solver,
-            step_size,
+            integrator,
             algorithm,
         })
     }
@@ -436,10 +469,78 @@ impl Steel01 {
 // Truss
 // ---------------------------------------------------------------------------
 
-/// `Truss` 规格对象里存下的材料参数（`Elastic{ E }` 或 `Steel01{ Fy, E, b }`）。
-enum TrussMat {
-    Elastic { e: f64 },
-    Steel01 { fy: f64, e: f64, b: f64 },
+/// 材料规格（从 JS 材料对象按 `kind` 读出，`build()` 生成内核材料）。
+#[derive(Clone, Debug)]
+enum MatSpec {
+    Elastic {
+        e: f64,
+    },
+    Steel01 {
+        fy: f64,
+        e: f64,
+        b: f64,
+    },
+    Concrete01 {
+        fpc: f64,
+        epsc0: f64,
+        fpcu: f64,
+        epsu: f64,
+    },
+}
+
+impl MatSpec {
+    fn from_js(v: &JsValue) -> Result<MatSpec, FeaError> {
+        let kind = get_prop(v, "kind")
+            .and_then(|k| k.as_string())
+            .ok_or_else(|| {
+                FeaError::bad_args("material: expected Elastic / Steel01 / Concrete01")
+            })?;
+        Ok(match kind.as_str() {
+            "Elastic" => {
+                let e = get_f64(v, "E")?;
+                CoreElastic::new(e)?;
+                MatSpec::Elastic { e }
+            }
+            "Steel01" => {
+                let fy = get_f64(v, "Fy")?;
+                let e = get_f64(v, "E")?;
+                let b = get_f64(v, "b")?;
+                CoreSteel01::new(fy, e, b)?;
+                MatSpec::Steel01 { fy, e, b }
+            }
+            "Concrete01" => {
+                let fpc = get_f64(v, "fpc")?;
+                let epsc0 = get_f64(v, "epsc0")?;
+                let fpcu = get_f64(v, "fpcu")?;
+                let epsu = get_f64(v, "epsU")?;
+                CoreConcrete01::new(fpc, epsc0, fpcu, epsu)?;
+                MatSpec::Concrete01 {
+                    fpc,
+                    epsc0,
+                    fpcu,
+                    epsu,
+                }
+            }
+            other => {
+                return Err(FeaError::bad_args(format!(
+                    "material: unsupported kind {other:?} (expected Elastic / Steel01 / Concrete01)"
+                )))
+            }
+        })
+    }
+
+    fn build(&self) -> Result<Box<dyn UniaxialMaterial>, FeaError> {
+        Ok(match self {
+            MatSpec::Elastic { e } => Box::new(CoreElastic::new(*e)?),
+            MatSpec::Steel01 { fy, e, b } => Box::new(CoreSteel01::new(*fy, *e, *b)?),
+            MatSpec::Concrete01 {
+                fpc,
+                epsc0,
+                fpcu,
+                epsu,
+            } => Box::new(CoreConcrete01::new(*fpc, *epsc0, *fpcu, *epsu)?),
+        })
+    }
 }
 
 /// `new Truss({ i, j, A, material })` — 桁架单元规格对象（`material`: `Elastic` 或 `Steel01`）。
@@ -448,15 +549,12 @@ pub struct Truss {
     i: i32,
     j: i32,
     a: f64,
-    mat: TrussMat,
+    mat: MatSpec,
 }
 
 impl Truss {
-    fn material(&self) -> Result<Box<dyn feajs_core::UniaxialMaterial>, FeaError> {
-        match &self.mat {
-            TrussMat::Elastic { e } => Ok(Box::new(CoreElastic::new(*e)?)),
-            TrussMat::Steel01 { fy, e, b } => Ok(Box::new(CoreSteel01::new(*fy, *e, *b)?)),
-        }
+    fn material(&self) -> Result<Box<dyn UniaxialMaterial>, FeaError> {
+        self.mat.build()
     }
 }
 
@@ -488,51 +586,10 @@ impl Truss {
                 "Truss: A must be > 0, got {a}"
             ))));
         }
-        let mat = get_prop(&opts, "material").ok_or_else(|| {
+        let mat_js = get_prop(&opts, "material").ok_or_else(|| {
             to_js_err(FeaError::bad_args("Truss: option \"material\" is required"))
         })?;
-        let kind = get_prop(&mat, "kind")
-            .and_then(|v| v.as_string())
-            .ok_or_else(|| {
-                to_js_err(FeaError::bad_args(
-                    "Truss: material must be an Elastic or Steel01 instance",
-                ))
-            })?;
-        let mat = match kind.as_str() {
-            "Elastic" => {
-                let e = get_prop(&mat, "E")
-                    .and_then(|v| v.as_f64())
-                    .ok_or_else(|| {
-                        to_js_err(FeaError::bad_args("Truss: Elastic material needs E"))
-                    })?;
-                CoreElastic::new(e).map_err(to_js_err)?;
-                TrussMat::Elastic { e }
-            }
-            "Steel01" => {
-                let fy = get_prop(&mat, "Fy")
-                    .and_then(|v| v.as_f64())
-                    .ok_or_else(|| {
-                        to_js_err(FeaError::bad_args("Truss: Steel01 material needs Fy"))
-                    })?;
-                let e = get_prop(&mat, "E")
-                    .and_then(|v| v.as_f64())
-                    .ok_or_else(|| {
-                        to_js_err(FeaError::bad_args("Truss: Steel01 material needs E"))
-                    })?;
-                let b = get_prop(&mat, "b")
-                    .and_then(|v| v.as_f64())
-                    .ok_or_else(|| {
-                        to_js_err(FeaError::bad_args("Truss: Steel01 material needs b"))
-                    })?;
-                CoreSteel01::new(fy, e, b).map_err(to_js_err)?;
-                TrussMat::Steel01 { fy, e, b }
-            }
-            other => {
-                return Err(to_js_err(FeaError::bad_args(format!(
-                    "Truss: unsupported material kind {other:?} (expected Elastic or Steel01)"
-                ))))
-            }
-        };
+        let mat = MatSpec::from_js(&mat_js).map_err(to_js_err)?;
         Ok(Truss { i, j, a, mat })
     }
 
@@ -704,7 +761,7 @@ impl PlainPattern {
 pub struct Analysis {
     model: Rc<RefCell<Session>>,
     solver: SolverKind,
-    step_size: f64,
+    integrator: Integrator,
     algorithm: Algorithm,
 }
 
@@ -726,7 +783,7 @@ impl Analysis {
         let stats = self
             .model
             .borrow_mut()
-            .run_static_with(self.solver, steps as usize, self.step_size, self.algorithm)
+            .run_with(self.solver, steps as usize, self.integrator, self.algorithm)
             .map_err(to_js_err)?;
 
         let obj = js_sys::Object::new();
@@ -791,6 +848,314 @@ impl ElementRef {
             .element_force(self.tag)
             .map_err(to_js_err)
     }
+}
+
+// ---------------------------------------------------------------------------
+// Concrete01
+// ---------------------------------------------------------------------------
+
+/// `new Concrete01({ fpc, epsc0, fpcu, epsU })` — 单轴 Kent–Scott–Park 混凝土（无受拉）。
+#[wasm_bindgen]
+pub struct Concrete01 {
+    fpc: f64,
+    epsc0: f64,
+    fpcu: f64,
+    epsu: f64,
+}
+
+#[wasm_bindgen]
+impl Concrete01 {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<Concrete01, JsValue> {
+        let fpc = get_f64(&opts, "fpc").map_err(to_js_err)?;
+        let epsc0 = get_f64(&opts, "epsc0").map_err(to_js_err)?;
+        let fpcu = get_f64(&opts, "fpcu").map_err(to_js_err)?;
+        let epsu = get_f64(&opts, "epsU").map_err(to_js_err)?;
+        CoreConcrete01::new(fpc, epsc0, fpcu, epsu).map_err(to_js_err)?;
+        Ok(Concrete01 {
+            fpc,
+            epsc0,
+            fpcu,
+            epsu,
+        })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn fpc(&self) -> f64 {
+        self.fpc
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn epsc0(&self) -> f64 {
+        self.epsc0
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn fpcu(&self) -> f64 {
+        self.fpcu
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn epsU(&self) -> f64 {
+        self.epsu
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "Concrete01".to_string()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FiberSection / patch / layer 解析（JS facade 数据对象 → FiberSection2D）
+// ---------------------------------------------------------------------------
+
+fn int_prop(obj: &JsValue, key: &str) -> Result<usize, FeaError> {
+    let v = get_f64(obj, key)?;
+    if !v.is_finite() {
+        return Err(FeaError::NonFinite(format!("{key} = {v}")));
+    }
+    if v.fract() != 0.0 || v < 1.0 {
+        return Err(FeaError::bad_args(format!(
+            "{key} must be an integer >= 1, got {v}"
+        )));
+    }
+    Ok(v as usize)
+}
+
+/// 读坐标/列表：数 → 长度 1；数组 → 逐项 `f64`。
+fn coord_values(obj: &JsValue, key: &str) -> Result<Vec<f64>, FeaError> {
+    let v = get_prop(obj, key)
+        .ok_or_else(|| FeaError::bad_args(format!("StraightLayer: option {key:?} is required")))?;
+    if let Some(f) = v.as_f64() {
+        return Ok(vec![f]);
+    }
+    if js_sys::Array::is_array(&v) {
+        let mut out = Vec::new();
+        for x in js_sys::Array::from(&v).iter() {
+            let f = x.as_f64().ok_or_else(|| {
+                FeaError::bad_args(format!("StraightLayer: {key} must contain numbers"))
+            })?;
+            out.push(f);
+        }
+        return Ok(out);
+    }
+    Err(FeaError::bad_args(format!(
+        "StraightLayer: {key} must be a number or an array of numbers"
+    )))
+}
+
+fn parse_fiber_section(v: &JsValue) -> Result<FiberSection2D, FeaError> {
+    let kind = get_prop(v, "kind").and_then(|k| k.as_string());
+    if kind.as_deref() != Some("FiberSection") {
+        return Err(FeaError::bad_args(
+            "ZeroLengthSection: section must be a FiberSection (new FiberSection({patches, layers}))",
+        ));
+    }
+    let mut fibers: Vec<FiberInput> = Vec::new();
+    if let Some(patches) = get_prop(v, "patches") {
+        if !js_sys::Array::is_array(&patches) {
+            return Err(FeaError::bad_args("FiberSection: patches must be an array"));
+        }
+        for p in js_sys::Array::from(&patches).iter() {
+            let pk = get_prop(&p, "kind")
+                .and_then(|k| k.as_string())
+                .ok_or_else(|| FeaError::bad_args("FiberSection: patch needs kind"))?;
+            match pk.as_str() {
+                "RectPatch" => {
+                    let y_i = get_f64(&p, "yI")?;
+                    let z_i = get_f64(&p, "zI")?;
+                    let y_j = get_f64(&p, "yJ")?;
+                    let z_j = get_f64(&p, "zJ")?;
+                    let ny = int_prop(&p, "ny")?;
+                    let nz = int_prop(&p, "nz")?;
+                    let mat_js = get_prop(&p, "material").ok_or_else(|| {
+                        FeaError::bad_args("RectPatch: option \"material\" is required")
+                    })?;
+                    let mat = MatSpec::from_js(&mat_js)?;
+                    fibers.extend(rect_patch_fibers(y_i, z_i, y_j, z_j, ny, nz, mat.build()?)?);
+                }
+                "CircPatch" => {
+                    return Err(FeaError::Unimplemented(
+                        "CircPatch: not implemented yet".to_string(),
+                    ))
+                }
+                other => {
+                    return Err(FeaError::bad_args(format!(
+                        "FiberSection: unknown patch kind {other:?}"
+                    )))
+                }
+            }
+        }
+    }
+    if let Some(layers) = get_prop(v, "layers") {
+        if !js_sys::Array::is_array(&layers) {
+            return Err(FeaError::bad_args("FiberSection: layers must be an array"));
+        }
+        for l in js_sys::Array::from(&layers).iter() {
+            let lk = get_prop(&l, "kind")
+                .and_then(|k| k.as_string())
+                .ok_or_else(|| FeaError::bad_args("FiberSection: layer needs kind"))?;
+            match lk.as_str() {
+                "StraightLayer" => {
+                    let n = int_prop(&l, "n")?;
+                    let area = get_f64(&l, "area")?;
+                    let y = coord_values(&l, "y")?;
+                    let z = coord_values(&l, "z")?;
+                    let mat_js = get_prop(&l, "material").ok_or_else(|| {
+                        FeaError::bad_args("StraightLayer: option \"material\" is required")
+                    })?;
+                    let mat = MatSpec::from_js(&mat_js)?;
+                    fibers.extend(straight_layer_fibers(n, area, &y, &z, mat.build()?)?);
+                }
+                other => {
+                    return Err(FeaError::bad_args(format!(
+                        "FiberSection: unknown layer kind {other:?}"
+                    )))
+                }
+            }
+        }
+    }
+    FiberSection2D::new(fibers)
+}
+
+// ---------------------------------------------------------------------------
+// DisplacementControl
+// ---------------------------------------------------------------------------
+
+/// `new DisplacementControl({ node, dof, step })` — 位移控制积分器。
+///
+/// `node`：`Node` 句柄；`dof`：dof 名（`"rz"`…）或 1-based 数字；`step`：每步位移增量。
+#[wasm_bindgen]
+pub struct DisplacementControl {
+    node: i32,
+    dof_name: Option<String>,
+    dof_num: Option<f64>,
+    step: f64,
+}
+
+#[wasm_bindgen]
+impl DisplacementControl {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<DisplacementControl, JsValue> {
+        let node_js = get_prop(&opts, "node").ok_or_else(|| {
+            to_js_err(FeaError::bad_args(
+                "DisplacementControl: option \"node\" is required",
+            ))
+        })?;
+        let node = node_tag_from(&node_js, "DisplacementControl: node").map_err(to_js_err)?;
+        let dof_js = get_prop(&opts, "dof").ok_or_else(|| {
+            to_js_err(FeaError::bad_args(
+                "DisplacementControl: option \"dof\" is required",
+            ))
+        })?;
+        let (dof_name, dof_num) = if let Some(s) = dof_js.as_string() {
+            (Some(s), None)
+        } else if let Some(f) = dof_js.as_f64() {
+            if !f.is_finite() {
+                return Err(to_js_err(FeaError::NonFinite(format!(
+                    "DisplacementControl: dof = {f}"
+                ))));
+            }
+            if f.fract() != 0.0 || f < 1.0 {
+                return Err(to_js_err(FeaError::bad_args(format!(
+                    "DisplacementControl: dof must be a name or 1-based integer, got {f}"
+                ))));
+            }
+            (None, Some(f))
+        } else {
+            return Err(to_js_err(FeaError::bad_args(
+                "DisplacementControl: dof must be a string name or 1-based number",
+            )));
+        };
+        let step = get_f64(&opts, "step").map_err(to_js_err)?;
+        if !step.is_finite() {
+            return Err(to_js_err(FeaError::NonFinite(format!(
+                "DisplacementControl: step = {step}"
+            ))));
+        }
+        if step == 0.0 {
+            return Err(to_js_err(FeaError::bad_args(
+                "DisplacementControl: step must be non-zero",
+            )));
+        }
+        Ok(DisplacementControl {
+            node,
+            dof_name,
+            dof_num,
+            step,
+        })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn node(&self) -> i32 {
+        self.node
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn dof(&self) -> JsValue {
+        match (&self.dof_name, self.dof_num) {
+            (Some(s), _) => JsValue::from_str(s),
+            (_, Some(f)) => JsValue::from_f64(f),
+            _ => JsValue::UNDEFINED,
+        }
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn step(&self) -> f64 {
+        self.step
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "DisplacementControl".to_string()
+    }
+}
+
+/// 从 `DisplacementControl` 对象读 `(node, dof 0-based, step)`；dof 名按 `dof_names(ndm, ndf)` 解析。
+fn parse_disp_ctl(integ: &JsValue, ndm: usize, ndf: usize) -> Result<(i32, usize, f64), FeaError> {
+    let node = get_prop(integ, "node")
+        .and_then(|v| v.as_f64())
+        .filter(|f| f.is_finite() && f.fract() == 0.0)
+        .ok_or_else(|| FeaError::bad_args("DisplacementControl: bad node"))? as i32;
+    let dof_v = get_prop(integ, "dof")
+        .ok_or_else(|| FeaError::bad_args("DisplacementControl: missing dof"))?;
+    let dof = if let Some(s) = dof_v.as_string() {
+        let names = dof_names(ndm, ndf);
+        names.iter().position(|&n| n == s).ok_or_else(|| {
+            FeaError::bad_args(format!(
+                "DisplacementControl: unknown dof name {s:?} (expected one of {names:?})"
+            ))
+        })?
+    } else if let Some(f) = dof_v.as_f64() {
+        if !f.is_finite() {
+            return Err(FeaError::NonFinite(format!(
+                "DisplacementControl: dof = {f}"
+            )));
+        }
+        if f.fract() != 0.0 || f < 1.0 {
+            return Err(FeaError::bad_args(format!(
+                "DisplacementControl: dof must be a 1-based integer, got {f}"
+            )));
+        }
+        let d = f as usize - 1;
+        if d >= ndf {
+            return Err(FeaError::bad_args(format!(
+                "DisplacementControl: dof index {} out of range (ndf = {ndf})",
+                f as usize
+            )));
+        }
+        d
+    } else {
+        return Err(FeaError::bad_args(
+            "DisplacementControl: dof must be a string name or 1-based number",
+        ));
+    };
+    let step = get_prop(integ, "step")
+        .and_then(|v| v.as_f64())
+        .ok_or_else(|| FeaError::bad_args("DisplacementControl: missing step"))?;
+    Ok((node, dof, step))
 }
 
 // ---------------------------------------------------------------------------
