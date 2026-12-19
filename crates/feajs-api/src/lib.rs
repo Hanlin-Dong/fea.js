@@ -12,3 +12,6 @@ pub use feajs_analysis::{Algorithm, Integrator};
 
 // 时间序列（M1 静力用）
 pub use feajs_core::{Constant, Linear, TimeSeries};
+
+// 梁积分规则（M2-04）
+pub use feajs_elements::IntegrationRule;

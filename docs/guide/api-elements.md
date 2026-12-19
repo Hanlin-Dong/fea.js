@@ -1,4 +1,4 @@
-# API · 单元（`Truss` · `ElasticBeamColumn2D` · `ZeroLengthSection` · `ElementRef`）
+# API · 单元（`Truss` · `ElasticBeamColumn2D` · `DispBeamColumn2D` · `ZeroLengthSection` · `ElementRef`）
 
 ## `Truss` — 2D/3D 线弹性桁架单元
 
@@ -83,6 +83,16 @@ const sec = new FiberSection({
 矩形纤维 patch：`yJ > yI`、`zJ > zI`、`ny, nz` 为 `≥ 1` 的整数；展开 `ny×nz` 根纤维位于各格中心，
 每根 `A = (yJ − yI)(zJ − zI)/(ny·nz)`。
 
+### `CircPatch({ nCirc, nRad, yCenter, zCenter, intRad, extRad, material })`（**M2-04**）
+
+圆/环形截面 patch（整圆）：`nCirc` 个角扇区 × `nRad` 个径向环带；每根纤维取**环形扇区精确面积与精确形心**
+（`A = ½(r₁²−r₀²)Δθ`，`k = (2/3)(r₁³−r₀³)/(r₁²−r₀²)`，`y = yCenter + k(sin b − sin a)/Δθ`），共 `nCirc·nRad` 根纤维，
+`ΣA = π(extRad² − intRad²)`。`nCirc, nRad ≥ 1` 整数；`0 ≤ intRad < extRad`；NaN → `nonFinite`；部分圆弧未支持。
+
+```js
+new CircPatch({ nCirc: 16, nRad: 8, yCenter: 0, zCenter: 0, intRad: 0, extRad: 12, material: conc });
+```
+
 ### `StraightLayer({ n, area, y, z, material })`
 
 直线排列纤维层：`n ≥ 1` 整数、`area > 0`；`y` 与 `z` 各自可以是
@@ -93,8 +103,53 @@ const sec = new FiberSection({
 
 2D 纤维截面（**面积形心参考轴**）：`ŷᵢ = yᵢ − ΣAⱼyⱼ/ΣAⱼ`，`εᵢ = ε₀ − κ·ŷᵢ`；
 `N = ΣσᵢAᵢ`，`M = −ΣσᵢAᵢŷᵢ`；切线 `[[ΣEtA, −ΣEtAŷ], [−ΣEtAŷ, ΣEtAŷ²]]`。
-至少一根纤维（空 → `badArgs`）；未知 patch/layer `kind` → `badArgs`；`CircPatch` → `unimplemented`。
+至少一根纤维（空 → `badArgs`）；未知 patch/layer `kind` → `badArgs`。
 公式与验证见 [`docs/specs/M2-03-fiber-section-moment-curvature.md`](../specs/M2-03-fiber-section-moment-curvature.md) §2。
+
+## `Legendre` / `Lobatto` — 梁积分规则（**M2-04**）
+
+```js
+new Legendre({ points: 3 })   // Gauss–Legendre；points ∈ 1..=5（省略 opts 默认 3）
+new Lobatto({ points: 5 })    // Gauss–Lobatto（含两端点）；points ∈ 2..=5（省略 opts 默认 3）
+```
+
+| 规则 | 点数 | 代数精度 | 特点 |
+|---|---|---|---|
+| `Legendre` | 1..=5 | `2n − 1` | 无端节点；`DispBeamColumn2D` 默认（`Legendre 3`） |
+| `Lobatto` | 2..=5 | `2n − 3` | 含 `ξ = 0, 1`（端弯矩最大处） |
+
+`points` 非整数/越界 → `badArgs`；NaN → `nonFinite`。getters：`points`、`kind`。
+
+## `DispBeamColumn2D` — 位移法纤维梁柱单元（**M2-04**）
+
+```js
+import { DispBeamColumn2D, Lobatto } from "fea.js";
+
+const el = m.addElement(new DispBeamColumn2D({
+  i: n1, j: n2, section: sec,                       // sec: FiberSection（见上）
+  integration: new Lobatto({ points: 5 }),          // 可省略 → Legendre({ points: 3 })
+  // transform: new Linear2D()                      // 仅 Linear2D；PDelta2D → unimplemented
+}));
+```
+
+| 选项 | 类型 | 说明 |
+|---|---|---|
+| `i` / `j` | `Node` | 端节点（不能重合；非 `Node` → `badArgs`） |
+| `section` | `FiberSection` | 纤维截面原型：**按积分点数克隆**，每个积分点独立状态 |
+| `integration` | `Legendre` \| `Lobatto` | 沿杆长积分规则；省略 = `Legendre({ points: 3 })` |
+| `transform` | `Linear2D` | 可省略；其他 kind → `badArgs`（`PDelta2D` → `unimplemented`） |
+
+**要求模型 `ndm = 2, ndf = 3`**；节点不存在 → `notFound`；零长度 / `i === j` → `badArgs`。
+
+- 位移法 Euler–Bernoulli 纤维梁：基本变形 `q = [δ, θ_i', θ_j']`（同 `ElasticBeamColumn2D` 的基本系统）；
+  积分点 `ξ` 处截面变形 `ε0 = δ/L`、`κ = [(6ξ−4)θ_i' + (6ξ−2)θ_j']/L`；
+  `Q = [N, M_i, M_j] = L Σ w B(ξ)ᵀ s(ξ)`，`K_b = L Σ w B(ξ)ᵀ D(ξ) B(ξ)`，`K_g = Gᵀ K_b G`（`G = A·T`）。
+  公式与验证见 [`docs/specs/M2-04-disp-beam-column-2d.md`](../specs/M2-04-disp-beam-column-2d.md)。
+- `el.basicForce()` → `[N, M_i, M_j]`；`el.basicDeformation()` → `[δ, θ_i', θ_j']`；
+  `el.sectionForce()` → `Float64Array(2·nIP)` = `[N0, M0, N1, M1, …]`；
+  `el.sectionDeformation()` → `Float64Array(2·nIP)` = `[ε0_0, κ0, …]`；`el.axialForce()` = `N`。
+- 退出/回滚：`Analysis.run` 失败时节点位移、各积分点截面/纤维状态、`time` 全部回到上一收敛步。
+- 示例：`examples/pushover_column.js`（纤维柱侧向 pushover）。
 
 ## `ZeroLengthSection` — 零长度截面单元（**M2-03**）
 
@@ -136,6 +191,8 @@ b.basicDeformation(); // Float64Array(3) = [δ, θ_i', θ_j']
 | `el.axialForce()` | `Truss` / `ElasticBeamColumn2D` | 轴力，**受拉为正**；`ZeroLengthSection` → `unimplemented` |
 | `el.force()` | 全部 | 全局节点力向量 `K_e·d`（`Float64Array`，长度 `2·ndf`） |
 | `el.basicForce()` | 梁 / `ZeroLengthSection` | 梁 `[N, M_i, M_j]`；`ZeroLengthSection` `[N, M]`；`Truss` → `unimplemented` |
+| `el.sectionForce()` | `DispBeamColumn2D`（M2-04） | 各积分点 `[N, M]` 展平 `[N0, M0, N1, M1, …]`；其他单元 → `unimplemented` |
+| `el.sectionDeformation()` | `DispBeamColumn2D`（M2-04） | 各积分点 `[ε0, κ]` 展平；其他单元 → `unimplemented` |
 | `el.basicDeformation()` | 梁 / `ZeroLengthSection` | 梁 `[δ, θ_i', θ_j']`；`ZeroLengthSection` `[Δux, Δrz]`；`Truss` → `unimplemented` |
 
 > 为什么不是返回 `Truss` 本身？wasm 侧 `addElement(spec)` 会把规格 move 进模型，

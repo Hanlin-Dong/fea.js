@@ -180,6 +180,7 @@ describe("L2 · Moment–curvature (FiberSection + ZeroLengthSection + Displacem
     const n2 = m.addNode(2, 0, 0);
     const steel = new Steel01({ Fy: 60, E: 29000, b: 0.01 });
 
+    // CircPatch 在 M2-04 已实现；缺字段 → badArgs
     expectFeaError(
       () =>
         m.addElement(
@@ -189,7 +190,7 @@ describe("L2 · Moment–curvature (FiberSection + ZeroLengthSection + Displacem
             section: new FiberSection({ patches: [{ kind: "CircPatch" } as any], layers: [] }),
           }),
         ),
-      "unimplemented",
+      "badArgs",
     );
     expectFeaError(
       () =>

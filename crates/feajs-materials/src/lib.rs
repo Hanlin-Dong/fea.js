@@ -9,6 +9,8 @@ pub mod steel01;
 pub mod uniaxial;
 
 pub use concrete01::Concrete01;
-pub use fiber_section::{rect_patch_fibers, straight_layer_fibers, FiberInput, FiberSection2D};
+pub use fiber_section::{
+    circ_patch_fibers, rect_patch_fibers, straight_layer_fibers, FiberInput, FiberSection2D,
+};
 pub use steel01::Steel01;
 pub use uniaxial::Elastic;

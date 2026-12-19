@@ -11,7 +11,9 @@ use feajs_analysis::{
 use feajs_core::{
     Domain, ElemCtx, FeaError, Linear, Section2D, Tag, TimeSeries, UniaxialMaterial, Vector,
 };
-use feajs_elements::{ElasticBeamColumn2D, Truss, ZeroLengthSection};
+use feajs_elements::{
+    DispBeamColumn2D, ElasticBeamColumn2D, IntegrationRule, Truss, ZeroLengthSection,
+};
 use feajs_numerics::SolverKind;
 
 /// 坐标格式的稀疏矩阵：`(n, [(row, col, value)])`（0-based；同一位置可多条，相加）。
@@ -112,6 +114,37 @@ impl Session {
             )));
         }
         self.domain.add_element(Box::new(beam))?;
+        self.next_elem_tag += 1;
+        Ok(tag)
+    }
+
+    /// 添加 `DispBeamColumn2D` 纤维梁柱单元（M2-04；位移法，`ndm = 2, ndf = 3`；自动分配 tag）。
+    ///
+    /// `section` 为截面原型（按积分点数克隆，每点独立状态）；`rule` 见 `IntegrationRule`。
+    pub fn add_disp_beam2d(
+        &mut self,
+        i: Tag,
+        j: Tag,
+        section: Box<dyn Section2D>,
+        rule: IntegrationRule,
+    ) -> Result<Tag, FeaError> {
+        if self.domain.ndm != 2 || self.domain.ndf != 3 {
+            return Err(FeaError::bad_args(format!(
+                "DispBeamColumn2D requires ndm=2, ndf=3 (model has ndm={}, ndf={})",
+                self.domain.ndm, self.domain.ndf
+            )));
+        }
+        let tag = self.next_elem_tag;
+        let el = DispBeamColumn2D::new(tag, i, j, section, rule)?;
+        let ci = self.domain.node(i)?.coords.clone();
+        let cj = self.domain.node(j)?.coords.clone();
+        let (dx, dy) = (cj[0] - ci[0], cj[1] - ci[1]);
+        if dx * dx + dy * dy <= 0.0 {
+            return Err(FeaError::bad_args(format!(
+                "DispBeamColumn2D {tag}: zero length (nodes {i} and {j} at the same point)"
+            )));
+        }
+        self.domain.add_element(Box::new(el))?;
         self.next_elem_tag += 1;
         Ok(tag)
     }
@@ -396,6 +429,34 @@ impl Session {
         el.basic_deformation().ok_or_else(|| {
             FeaError::Unimplemented(format!(
                 "element {tag} ({}) has no basicDeformation",
+                el.type_name()
+            ))
+        })
+    }
+
+    /// 截面力（M2-04 纤维梁：各积分点 `[N, M]` 展平 `[N0, M0, N1, M1, …]`）；无截面单元 → `unimplemented`。
+    pub fn section_force(&self, tag: Tag) -> Result<Vec<f64>, FeaError> {
+        let el = self.domain.elements.get(&tag).ok_or(FeaError::NotFound {
+            kind: "element",
+            tag,
+        })?;
+        el.section_force().ok_or_else(|| {
+            FeaError::Unimplemented(format!(
+                "element {tag} ({}) has no sectionForce",
+                el.type_name()
+            ))
+        })
+    }
+
+    /// 截面变形（M2-04 纤维梁：各积分点 `[ε0, κ]` 展平）；无截面单元 → `unimplemented`。
+    pub fn section_deformation(&self, tag: Tag) -> Result<Vec<f64>, FeaError> {
+        let el = self.domain.elements.get(&tag).ok_or(FeaError::NotFound {
+            kind: "element",
+            tag,
+        })?;
+        el.section_deformation().ok_or_else(|| {
+            FeaError::Unimplemented(format!(
+                "element {tag} ({}) has no sectionDeformation",
                 el.type_name()
             ))
         })

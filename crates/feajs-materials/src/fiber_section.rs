@@ -273,6 +273,63 @@ pub fn straight_layer_fibers(
     Ok(out)
 }
 
+/// 展开 `CircPatch`（整圆）：半径 `[r_inner, r_outer]` × 整圆 `2π` 分 `n_circ` 个扇区 × `n_rad` 个环带。
+///
+/// 每根纤维取该**环形扇区**的精确面积与精确形心（OpenSeesPy 黑盒实测一致，见 M2-04 spec）：
+/// ```text
+/// Δθ = 2π / n_circ
+/// A  = ½ (r₁² − r₀²) Δθ
+/// k  = (2/3)·(r₁³ − r₀³)/(r₁² − r₀²)
+/// y  = y_c + k·(sin b − sin a)/Δθ        z = z_c + k·(cos a − cos b)/Δθ
+/// ```
+/// 2D 截面只用到 `y`（`z` 占位）；`startAng/endAng` 部分圆弧未支持。
+pub fn circ_patch_fibers(
+    n_circ: usize,
+    n_rad: usize,
+    y_center: f64,
+    z_center: f64,
+    r_inner: f64,
+    r_outer: f64,
+    material: Box<dyn UniaxialMaterial>,
+) -> Result<Vec<FiberInput>, FeaError> {
+    for (name, v) in [
+        ("yCenter", y_center),
+        ("zCenter", z_center),
+        ("intRad", r_inner),
+        ("extRad", r_outer),
+    ] {
+        if !v.is_finite() {
+            return Err(FeaError::NonFinite(format!("CircPatch: {name} = {v}")));
+        }
+    }
+    if n_circ < 1 || n_rad < 1 {
+        return Err(FeaError::bad_args(format!(
+            "CircPatch: nCirc/nRad must be >= 1, got nCirc={n_circ}, nRad={n_rad}"
+        )));
+    }
+    if r_inner < 0.0 || r_outer <= r_inner {
+        return Err(FeaError::bad_args(format!(
+            "CircPatch: require 0 <= intRad < extRad, got intRad={r_inner}, extRad={r_outer}"
+        )));
+    }
+    let dtheta = std::f64::consts::TAU / n_circ as f64;
+    let mut out = Vec::with_capacity(n_circ * n_rad);
+    for j in 0..n_rad {
+        let r0 = r_inner + (r_outer - r_inner) * j as f64 / n_rad as f64;
+        let r1 = r_inner + (r_outer - r_inner) * (j + 1) as f64 / n_rad as f64;
+        let area = 0.5 * (r1 * r1 - r0 * r0) * dtheta;
+        let k = (2.0 / 3.0) * (r1 * r1 * r1 - r0 * r0 * r0) / (r1 * r1 - r0 * r0);
+        for i in 0..n_circ {
+            let a = i as f64 * dtheta;
+            let b = a + dtheta;
+            let y = y_center + k * (b.sin() - a.sin()) / dtheta;
+            let z = z_center + k * (a.cos() - b.cos()) / dtheta;
+            out.push((y, z, area, material.clone_box()));
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,5 +484,52 @@ mod tests {
         s.set_trial_deformation([0.0, 0.01]).unwrap();
         assert!((s.force()[1] - 20.0).abs() < 1e-9);
         assert!((c.force()[1] - 40.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn circ_patch_matches_opensees_moments() {
+        let mk = || Box::new(Elastic::new(1000.0).unwrap()) as Box<dyn UniaxialMaterial>;
+        // OpenSeesPy patch circ 实测（Elastic E=1000，整圆 r=6）：ΣA 与 ΣA·ŷ²
+        for (nc, nr, sa, si) in [
+            (
+                8usize,
+                4usize,
+                113.097_335_529_233_f64,
+                956.899_694_632_517_f64,
+            ),
+            (12, 6, 113.097_335_529_233, 990.307_178_458_530),
+            (16, 8, 113.097_335_529_233, 1_002.273_029_438_237),
+        ] {
+            let f = circ_patch_fibers(nc, nr, 0.0, 0.0, 0.0, 6.0, mk()).unwrap();
+            assert_eq!(f.len(), nc * nr);
+            let a: f64 = f.iter().map(|x| x.2).sum();
+            let qy: f64 = f.iter().map(|x| x.2 * x.0).sum();
+            let i: f64 = f.iter().map(|x| x.2 * x.0 * x.0).sum();
+            assert!((a - sa).abs() < 1e-9, "({nc},{nr}) ΣA = {a} vs {sa}");
+            assert!(qy.abs() < 1e-9, "({nc},{nr}) ΣAy = {qy}");
+            assert!((i - si).abs() < 1e-6, "({nc},{nr}) ΣAy² = {i} vs {si}");
+        }
+        // 环形 3..6（8,4）：OpenSeesPy 实测
+        let f = circ_patch_fibers(8, 4, 0.0, 0.0, 3.0, 6.0, mk()).unwrap();
+        let a: f64 = f.iter().map(|x| x.2).sum();
+        let i: f64 = f.iter().map(|x| x.2 * x.0 * x.0).sum();
+        assert!((a - 84.823_001_646_924).abs() < 1e-9, "ring ΣA = {a}");
+        assert!((i - 904.320_052_747_621).abs() < 1e-6, "ring ΣAy² = {i}");
+        // yCenter = 3：形心整体平移 3（中心矩不变）
+        let f = circ_patch_fibers(8, 4, 3.0, 0.0, 0.0, 6.0, mk()).unwrap();
+        let a: f64 = f.iter().map(|x| x.2).sum();
+        let ybar: f64 = f.iter().map(|x| x.2 * x.0).sum::<f64>() / a;
+        assert!((ybar - 3.0).abs() < 1e-12, "ybar = {ybar}");
+        let ic: f64 = f.iter().map(|x| x.2 * (x.0 - ybar).powi(2)).sum();
+        assert!((ic - 956.899_694_632_517).abs() < 1e-6, "central I = {ic}");
+        // 错误
+        assert!(circ_patch_fibers(0, 4, 0.0, 0.0, 0.0, 6.0, mk()).is_err());
+        assert!(circ_patch_fibers(8, 0, 0.0, 0.0, 0.0, 6.0, mk()).is_err());
+        assert!(circ_patch_fibers(8, 4, 0.0, 0.0, 6.0, 6.0, mk()).is_err());
+        assert!(circ_patch_fibers(8, 4, 0.0, 0.0, -1.0, 6.0, mk()).is_err());
+        assert!(matches!(
+            circ_patch_fibers(8, 4, f64::NAN, 0.0, 0.0, 6.0, mk()),
+            Err(FeaError::NonFinite(_))
+        ));
     }
 }

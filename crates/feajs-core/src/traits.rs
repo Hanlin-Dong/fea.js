@@ -59,6 +59,14 @@ pub trait Element: Send {
     fn basic_deformation(&self) -> Option<Vec<f64>> {
         None
     }
+    /// 截面力（M2-04 纤维梁：各积分点 `[N, M]` 展平为 `[N0, M0, N1, M1, …]`）；无截面的单元返回 None。
+    fn section_force(&self) -> Option<Vec<f64>> {
+        None
+    }
+    /// 截面变形（M2-04 纤维梁：各积分点 `[ε0, κ]` 展平）；无截面的单元返回 None。
+    fn section_deformation(&self) -> Option<Vec<f64>> {
+        None
+    }
     fn clone_box(&self) -> Box<dyn Element>;
 }
 

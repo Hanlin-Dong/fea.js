@@ -4,6 +4,7 @@
 // M2-01: Linear2D + ElasticBeamColumn2D (+ facade addElement dispatch).
 // M2-02: Steel01 + NewtonRaphson + ModifiedNewton.
 // M2-03: Concrete01 + FiberSection (RectPatch/StraightLayer) + ZeroLengthSection + DisplacementControl.
+// M2-04: DispBeamColumn2D (fiber beam) + Legendre/Lobatto integration + CircPatch.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -59,10 +60,17 @@ class FiberSection {
 class ZeroLengthSection {
   constructor(opts) { this.opts = opts; this.kind = "ZeroLengthSection"; }
 }
+class CircPatch {
+  constructor(opts) { Object.assign(this, opts); this.kind = "CircPatch"; }
+}
+class DispBeamColumn2D {
+  constructor(opts) { this.opts = opts; this.kind = "DispBeamColumn2D"; }
+}
 // facade: m.addElement(spec) → 按 spec.kind 分派到 wasm addTruss / addBeam2D / addZeroLengthSection
 const __addTruss = Model_.prototype.addTruss;
 const __addBeam2D = Model_.prototype.addBeam2D;
 const __addZLS = Model_.prototype.addZeroLengthSection;
+const __addDispBeam2D = Model_.prototype.addDispBeam2D;
 Model_.prototype.addElement = function (el) {
   const kind = el && el.kind;
   if (kind === "Truss") return __addTruss.call(this, el);
@@ -70,6 +78,23 @@ Model_.prototype.addElement = function (el) {
   if (kind === "ZeroLengthSection") {
     const o = el.opts || {};
     return __addZLS.call(this, o.i, o.j, o.section);
+  }
+  if (kind === "DispBeamColumn2D") {
+    const o = el.opts || {};
+    if (!(o.i instanceof Node_) || !(o.j instanceof Node_)) {
+      const ne = new Error("DispBeamColumn2D: i and j must be Node handles");
+      ne.name = "FeaError";
+      ne.code = "badArgs";
+      throw ne;
+    }
+    if (o.transform !== undefined && (!o.transform || o.transform.kind !== "Linear2D")) {
+      const tk = o.transform && o.transform.kind;
+      const te = new Error("DispBeamColumn2D: transform" + (tk ? ' "' + tk + '"' : "") + " not supported (only Linear2D)");
+      te.name = "FeaError";
+      te.code = tk === "PDelta2D" ? "unimplemented" : "badArgs";
+      throw te;
+    }
+    return __addDispBeam2D.call(this, o.i, o.j, o.section, o.integration === undefined ? null : o.integration);
   }
   const err = new Error("addElement: unsupported element spec" + (kind ? ' (kind="' + kind + '")' : ""));
   err.name = "FeaError";
@@ -86,8 +111,8 @@ import * as wasm from "./wasm-node/feajs_wasm.js";
 ${fixShim}
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, Steel01, Concrete01, Truss, Linear2D, ElasticBeamColumn2D, LinearSeries, ConstantSeries, LoadControl, DisplacementControl, Linear, NewtonRaphson, ModifiedNewton, PlainPattern, Analysis, ElementRef, version } = wasm;
-export { RectPatch, StraightLayer, FiberSection, ZeroLengthSection };
+export const { Elastic, Steel01, Concrete01, Truss, Linear2D, ElasticBeamColumn2D, Legendre, Lobatto, LinearSeries, ConstantSeries, LoadControl, DisplacementControl, Linear, NewtonRaphson, ModifiedNewton, PlainPattern, Analysis, ElementRef, version } = wasm;
+export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D };
 `,
 );
 
@@ -100,8 +125,8 @@ ${fixShim}
 export { init };
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, Steel01, Concrete01, Truss, Linear2D, ElasticBeamColumn2D, LinearSeries, ConstantSeries, LoadControl, DisplacementControl, Linear, NewtonRaphson, ModifiedNewton, PlainPattern, Analysis, ElementRef, version } = wasm;
-export { RectPatch, StraightLayer, FiberSection, ZeroLengthSection };
+export const { Elastic, Steel01, Concrete01, Truss, Linear2D, ElasticBeamColumn2D, Legendre, Lobatto, LinearSeries, ConstantSeries, LoadControl, DisplacementControl, Linear, NewtonRaphson, ModifiedNewton, PlainPattern, Analysis, ElementRef, version } = wasm;
+export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D };
 `,
 );
 
@@ -112,7 +137,7 @@ export declare function version(): string;
 export declare class Model {
   constructor(opts: { ndm: number; ndf: number });
   addNode(tag: number, ...coords: number[]): Node;
-  addElement(el: Truss | ElasticBeamColumn2D | ZeroLengthSection): ElementRef;
+  addElement(el: Truss | ElasticBeamColumn2D | ZeroLengthSection | DispBeamColumn2D): ElementRef;
   plainPattern(series?: LinearSeries | ConstantSeries): PlainPattern;
   analysis(kind: "static", opts?: { solver?: SolverName; integrator?: LoadControl | DisplacementControl; algorithm?: Linear | NewtonRaphson | ModifiedNewton }): Analysis;
   reactions(): Float64Array;
@@ -154,16 +179,34 @@ export declare class StraightLayer {
   constructor(opts: { n: number; area: number; y: number | number[]; z: number | number[]; material: Elastic | Steel01 | Concrete01 });
   readonly kind: "StraightLayer";
 }
+export declare class CircPatch {
+  constructor(opts: { nCirc: number; nRad: number; yCenter: number; zCenter: number; intRad: number; extRad: number; material: Elastic | Steel01 | Concrete01 });
+  readonly kind: "CircPatch";
+}
 export declare class FiberSection {
-  constructor(opts: { patches?: RectPatch[]; layers?: StraightLayer[] });
+  constructor(opts: { patches?: Array<RectPatch | CircPatch>; layers?: StraightLayer[] });
   readonly kind: "FiberSection";
 }
 export declare class ZeroLengthSection {
   constructor(opts: { i: Node; j: Node; section: FiberSection });
   readonly kind: "ZeroLengthSection";
 }
+export declare class Legendre {
+  constructor(opts?: { points?: number });
+  readonly points: number;
+  readonly kind: "Legendre";
+}
+export declare class Lobatto {
+  constructor(opts?: { points?: number });
+  readonly points: number;
+  readonly kind: "Lobatto";
+}
+export declare class DispBeamColumn2D {
+  constructor(opts: { i: Node; j: Node; section: FiberSection; integration?: Legendre | Lobatto; transform?: Linear2D });
+  readonly kind: "DispBeamColumn2D";
+}
 export declare class Truss {
-  constructor(opts: { i: Node; j: Node; A: number; material: Elastic | Steel01 });
+  constructor(opts: { i: Node; j: Node; A: number; material: Elastic | Steel01 | Concrete01 });
   readonly kind: "Truss";
 }
 export declare class Linear2D {
@@ -224,6 +267,8 @@ export declare class ElementRef {
   force(): Float64Array;
   basicForce(): Float64Array;
   basicDeformation(): Float64Array;
+  sectionForce(): Float64Array;
+  sectionDeformation(): Float64Array;
 }
 `,
 );

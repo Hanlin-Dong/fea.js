@@ -11,6 +11,7 @@
 | [`cantilever_beam2d.js`](cantilever_beam2d.js) | **M2** · `ElasticBeamColumn2D` + `Linear2D`：2D 悬臂梁（`ndm=2, ndf=3`），`PL³/3EI` 闭合解 | `tests/js/l2_beam2d.test.ts` | `tests/golden/L2_beam2d.json` |
 | [`steel01_bar.js`](steel01_bar.js) | **M2-02** · `Steel01` + `NewtonRaphson`：单杆 5 步拉伸（弹性 → 屈服 → 硬化），迭代次数对 OpenSees | `tests/js/l2_steel01.test.ts` | `tests/golden/L2_steel01.json` |
 | [`moment_curvature.js`](moment_curvature.js) | **M2-03** · `FiberSection`(Concrete01+Steel01) + `ZeroLengthSection` + `DisplacementControl`：轴压 −100 后 30 步弯矩–曲率（κ→6e-4） | `tests/js/l2_moment_curvature.test.ts` | `tests/golden/L2_moment_curvature.json` |
+| [`pushover_column.js`](pushover_column.js) | **M2-04** · `DispBeamColumn2D`(纤维截面 Concrete01+Steel01, `Lobatto` 5) + `DisplacementControl`：纤维柱侧向 pushover 80 步（ux→4.0） | `tests/js/l2_pushover.test.ts` | `tests/golden/L2_pushover.json` |
 
 ## 运行
 
@@ -24,6 +25,7 @@ node examples/truss_3d.js
 node examples/cantilever_beam2d.js
 node examples/steel01_bar.js
 node examples/moment_curvature.js
+node examples/pushover_column.js
 ```
 
 ## 预期输出
@@ -95,4 +97,20 @@ step     kappa        M          ux        iters
   20  4.0000e-4    3200.89  3.2716e-3  [4]  (N=-100.00)
   25  5.0000e-4    3257.11  4.1843e-3  [3]  (N=-100.00)
   30  6.0000e-4    3286.64  5.1891e-3  [5]  (N=-100.00)
+```
+
+```
+$ node examples/pushover_column.js
+axial: uy=-4.649536e-3  R1y=80.0000
+step   ux       uy        baseV     baseM      N        iters
+   1  0.050  -4.1426e-3    7.2865     728.65   -80.00  [5]
+  10  0.500  2.9736e-2   32.6344    3263.44   -80.00  [4]
+  20  1.000  7.2474e-2   51.7529    5175.29   -80.00  [3]
+  30  1.500  1.2632e-1   57.4460    5744.60   -80.00  [4]
+  40  2.000  1.9082e-1   58.6298    5862.98   -80.00  [4]
+  50  2.500  2.5652e-1   59.3289    5932.89   -80.00  [4]
+  60  3.000  3.1824e-1   59.8058    5980.58   -80.00  [4]
+  70  3.500  3.7894e-1   60.2293    6022.93   -80.00  [4]
+  80  4.000  4.3829e-1   60.5857    6058.57   -80.00  [3]
+section deformation (5 IPs, [eps0, kappa]): first kappa=-1.0486e-3, last kappa=-3.0277e-4
 ```

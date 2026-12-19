@@ -49,3 +49,15 @@
   （`LoadControl{step} | DisplacementControl{node,dof,step}`）；`Session::run_with(solver, steps, integrator, algorithm)`
   统一 `a.run(n)` 分派。
 - 注意 wasm-bindgen 允许 `#[wasm_bindgen(getter)] fn dof(&self) -> JsValue`（按存储类型返回 string / number）。
+
+## M2 落地补充 3（2026-12-19，M2-04）
+
+- 新增 wasm 类 `Legendre` / `Lobatto`（`{points?}`，getter `points`/`kind`；构造器用 `IntegrationRule::points_weights()` 校验）。
+- `Model.addDispBeam2D(i: &Node, j: &Node, section: JsValue, integration: JsValue)`（`js_name = addDispBeam2D`）：
+  `integration` 为 `null` 时在 Rust 侧默认 `Legendre{3}`；`section` 仍走 `parse_fiber_section`（新增 `CircPatch` 分支）。
+- facade 数据类 `CircPatch` / `DispBeamColumn2D`；`addElement` 的 `DispBeamColumn2D` 分支在调用 wasm 前检查
+  `o.i/o.j instanceof Node_`（wasm-bindgen 对 `&Node` 参数给的是原生 `TypeError`，不是 `FeaError`——要 `badArgs` 就在 facade 挡）
+  以及 `transform.kind`（仅 `Linear2D`；`PDelta2D` → `unimplemented`）。
+- `ElementRef.sectionForce()/sectionDeformation()` → `Float64Array(2·nIP)`；`Session::{section_force, section_deformation}`；
+  `Element` trait 增默认 `None` 的 `section_force()/section_deformation()`。
+- 元素自身持有 `Vec<Box<dyn Section2D>>`（构造时 `clone_box` 出 n 份）——「元素内多份截面」用 trait 对象数组，wasm 侧不暴露。

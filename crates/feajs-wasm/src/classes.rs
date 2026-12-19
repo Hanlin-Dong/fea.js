@@ -10,11 +10,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use feajs_api::{Algorithm, Integrator, Session};
+use feajs_api::{Algorithm, IntegrationRule, Integrator, Session};
 use feajs_core::{Constant as CoreConstant, FeaError, Linear as CoreLinear, UniaxialMaterial};
 use feajs_materials::{
-    rect_patch_fibers, straight_layer_fibers, Concrete01 as CoreConcrete01, Elastic as CoreElastic,
-    FiberInput, FiberSection2D, Steel01 as CoreSteel01,
+    circ_patch_fibers, rect_patch_fibers, straight_layer_fibers, Concrete01 as CoreConcrete01,
+    Elastic as CoreElastic, FiberInput, FiberSection2D, Steel01 as CoreSteel01,
 };
 use feajs_numerics::SolverKind;
 use wasm_bindgen::prelude::*;
@@ -110,6 +110,31 @@ impl Model {
             .inner
             .borrow_mut()
             .add_zero_length_section(i.tag, j.tag, Box::new(sec))
+            .map_err(to_js_err)?;
+        Ok(ElementRef {
+            model: Rc::clone(&self.inner),
+            tag,
+        })
+    }
+
+    /// `m.addDispBeam2D(iNode, jNode, section, integration) → ElementRef`（M2-04；facade `addElement` 分派）
+    ///
+    /// `section`：`FiberSection` 数据对象；`integration`：`Legendre`/`Lobatto`（wasm 类）或 `null`（默认
+    /// `Legendre{points:3}`）。
+    #[wasm_bindgen(js_name = addDispBeam2D)]
+    pub fn add_disp_beam2d_el(
+        &self,
+        i: &Node,
+        j: &Node,
+        section: JsValue,
+        integration: JsValue,
+    ) -> Result<ElementRef, JsValue> {
+        let sec = parse_fiber_section(&section).map_err(to_js_err)?;
+        let rule = parse_integration(&integration).map_err(to_js_err)?;
+        let tag = self
+            .inner
+            .borrow_mut()
+            .add_disp_beam2d(i.tag, j.tag, Box::new(sec), rule)
             .map_err(to_js_err)?;
         Ok(ElementRef {
             model: Rc::clone(&self.inner),
@@ -848,6 +873,130 @@ impl ElementRef {
             .element_force(self.tag)
             .map_err(to_js_err)
     }
+
+    /// `el.sectionForce() → Float64Array`（M2-04 纤维梁：各积分点 `[N, M]` 展平）
+    #[wasm_bindgen(js_name = sectionForce)]
+    pub fn section_force(&self) -> Result<Vec<f64>, JsValue> {
+        self.model
+            .borrow()
+            .section_force(self.tag)
+            .map_err(to_js_err)
+    }
+
+    /// `el.sectionDeformation() → Float64Array`（M2-04 纤维梁：各积分点 `[ε0, κ]` 展平）
+    #[wasm_bindgen(js_name = sectionDeformation)]
+    pub fn section_deformation(&self) -> Result<Vec<f64>, JsValue> {
+        self.model
+            .borrow()
+            .section_deformation(self.tag)
+            .map_err(to_js_err)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 梁积分规则（M2-04）：Legendre / Lobatto
+// ---------------------------------------------------------------------------
+
+fn integration_from_opts(opts: &JsValue, kind: &str) -> Result<IntegrationRule, FeaError> {
+    let points = int_prop(opts, "points")?;
+    let rule = match kind {
+        "Legendre" => IntegrationRule::Legendre { points },
+        "Lobatto" => IntegrationRule::Lobatto { points },
+        other => {
+            return Err(FeaError::bad_args(format!(
+                "unknown integration kind {other:?} (expected Legendre / Lobatto)"
+            )))
+        }
+    };
+    rule.points_weights()?;
+    Ok(rule)
+}
+
+/// `new Legendre({ points })` — Gauss–Legendre 积分（`points = 1..=5`，默认 `3`）。
+#[wasm_bindgen]
+pub struct Legendre {
+    points: usize,
+}
+
+#[wasm_bindgen]
+impl Legendre {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<Legendre, JsValue> {
+        let points = if opts.is_undefined() || opts.is_null() {
+            3
+        } else {
+            int_prop(&opts, "points").map_err(to_js_err)?
+        };
+        IntegrationRule::Legendre { points }
+            .points_weights()
+            .map_err(to_js_err)?;
+        Ok(Legendre { points })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn points(&self) -> u32 {
+        self.points as u32
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "Legendre".to_string()
+    }
+}
+
+/// `new Lobatto({ points })` — Gauss–Lobatto 积分（含两端；`points = 2..=5`，默认 `3`）。
+#[wasm_bindgen]
+pub struct Lobatto {
+    points: usize,
+}
+
+#[wasm_bindgen]
+impl Lobatto {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<Lobatto, JsValue> {
+        let points = if opts.is_undefined() || opts.is_null() {
+            3
+        } else {
+            int_prop(&opts, "points").map_err(to_js_err)?
+        };
+        IntegrationRule::Lobatto { points }
+            .points_weights()
+            .map_err(to_js_err)?;
+        Ok(Lobatto { points })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn points(&self) -> u32 {
+        self.points as u32
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "Lobatto".to_string()
+    }
+}
+
+/// 解析 `DispBeamColumn2D` 的 `integration` 选项：`null/undefined` → `Legendre{3}`；
+/// 否则须为 `Legendre`/`Lobatto` 对象（读 `kind` 与 `points`）。
+fn parse_integration(v: &JsValue) -> Result<IntegrationRule, FeaError> {
+    if v.is_undefined() || v.is_null() {
+        return Ok(IntegrationRule::Legendre { points: 3 });
+    }
+    let kind = get_prop(v, "kind")
+        .and_then(|k| k.as_string())
+        .ok_or_else(|| FeaError::bad_args("integration: expected Legendre or Lobatto"))?;
+    let points = get_f64(v, "points")?;
+    if !points.is_finite() {
+        return Err(FeaError::NonFinite(format!(
+            "integration: points = {points}"
+        )));
+    }
+    if points.fract() != 0.0 || points < 1.0 {
+        return Err(FeaError::bad_args(format!(
+            "integration: points must be a positive integer, got {points}"
+        )));
+    }
+    integration_from_opts(v, &kind)
 }
 
 // ---------------------------------------------------------------------------
@@ -977,9 +1126,25 @@ fn parse_fiber_section(v: &JsValue) -> Result<FiberSection2D, FeaError> {
                     fibers.extend(rect_patch_fibers(y_i, z_i, y_j, z_j, ny, nz, mat.build()?)?);
                 }
                 "CircPatch" => {
-                    return Err(FeaError::Unimplemented(
-                        "CircPatch: not implemented yet".to_string(),
-                    ))
+                    let n_circ = int_prop(&p, "nCirc")?;
+                    let n_rad = int_prop(&p, "nRad")?;
+                    let y_c = get_f64(&p, "yCenter")?;
+                    let z_c = get_f64(&p, "zCenter")?;
+                    let r_in = get_f64(&p, "intRad")?;
+                    let r_out = get_f64(&p, "extRad")?;
+                    let mat_js = get_prop(&p, "material").ok_or_else(|| {
+                        FeaError::bad_args("CircPatch: option \"material\" is required")
+                    })?;
+                    let mat = MatSpec::from_js(&mat_js)?;
+                    fibers.extend(circ_patch_fibers(
+                        n_circ,
+                        n_rad,
+                        y_c,
+                        z_c,
+                        r_in,
+                        r_out,
+                        mat.build()?,
+                    )?);
                 }
                 other => {
                     return Err(FeaError::bad_args(format!(

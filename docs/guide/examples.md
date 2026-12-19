@@ -11,6 +11,7 @@ node examples/queries.js
 node examples/cantilever_beam2d.js
 node examples/steel01_bar.js
 node examples/moment_curvature.js
+node examples/pushover_column.js
 ```
 
 | 示例 | 内容 | 测试（读同一个 golden） | golden |
@@ -22,6 +23,7 @@ node examples/moment_curvature.js
 | [`cantilever_beam2d.js`](../../examples/cantilever_beam2d.js) | **M2** · `ElasticBeamColumn2D` + `Linear2D` 悬臂梁（`PL³/3EI`） | `tests/js/l2_beam2d.test.ts` | `tests/golden/L2_beam2d.json` |
 | [`steel01_bar.js`](../../examples/steel01_bar.js) | **M2-02** · `Steel01` + `NewtonRaphson` 单杆 5 步拉伸 | `tests/js/l2_steel01.test.ts` | `tests/golden/L2_steel01.json` |
 | [`moment_curvature.js`](../../examples/moment_curvature.js) | **M2-03** · `FiberSection`（Concrete01 + Steel01）+ `ZeroLengthSection` + `DisplacementControl` 弯矩–曲率 30 步 | `tests/js/l2_moment_curvature.test.ts` | `tests/golden/L2_moment_curvature.json` |
+| [`pushover_column.js`](../../examples/pushover_column.js) | **M2-04** · `DispBeamColumn2D`（纤维截面 + `Lobatto` 5）+ `DisplacementControl` 侧向 pushover 80 步 | `tests/js/l2_pushover.test.ts` | `tests/golden/L2_pushover.json` |
 
 ## 1. `example1_1.js` · 2D 三杆桁架
 
@@ -85,7 +87,22 @@ a.run(1);
 | 步 20（κ=4e-4） | `M = 3200.89`，`ux = 3.2716e-3` |
 | 步 30（κ=6e-4） | `M = 3286.64`，`ux = 5.1891e-3` |
 
-## 5. 这些数字怎么来的
+## 5. `pushover_column.js` · 纤维柱侧向 pushover
+
+竖向悬臂柱 (0,0)–(0,100)，底固支；20×20 截面（`RectPatch 10×1` `Concrete01` + 上下各 3 根 `A=0.8` @ `y=±8` `Steel01`）；
+`DispBeamColumn2D` + `Lobatto({ points: 5 })`。先轴压 −80（Constant），再 `DisplacementControl` 在 `ux` 上加 0.05 × 80 步（到 4.0）。
+
+**输出**（Lobatto 5；golden 同值）：
+
+| 步 | `ux` | `uy` | 基底剪力（−R1x） | `Mi` | `N` |
+|---|---|---|---|---|---|
+| 1 | 0.05 | −4.1426e-3 | 7.2865 | 728.65 | −80.0 |
+| 10 | 0.5 | 2.9736e-2 | 32.6344 | 3263.44 | −80.0 |
+| 20 | 1.0 | 7.2474e-2 | 51.7529 | 5175.29 | −80.0 |
+| 40 | 2.0 | 0.19082 | 58.6298 | 5862.98 | −80.0 |
+| 80 | 4.0 | 0.43829 | 60.5857 | 6058.57 | −80.0 |
+
+## 6. 这些数字怎么来的
 
 - `oracle/cases/L1_*.py` 用 OpenSeesPy 3.8.0 建同一个模型 → `oracle/gen.py` 写出 `tests/golden/*.json`（仅开发机，不入发布物）。
 - Rust 集成测试 `crates/feajs-api/tests/l1_*.rs` 与 JS 测试 `tests/js/l1_*.test.ts`（`pnpm test` / vitest）都读同一份 golden 做断言。
