@@ -106,4 +106,4 @@ JS 测试（14 文件）：`l1_*` 4 文件 + `l2_{beam2d,steel01,moment_curvatur
 | Nit | `docs/adr/0004-wasm-binding.md` 尾部多余空行（`git diff --check`） | **已修** |
 | Nit | `rg -i opensees` 命中源码/测试注释（25+23+2 文件） | **保留**：均为 “oracle（openseespy 黑盒）对拍/语义对照” 说明，非源码拷贝、非对外 API/命名；clean-room 五条未被违反（见 `docs/03` §5） |
 
-**修订后验证**：`cargo fmt --all --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓ · `cargo test --workspace` **147 passed, 0 failed** · `pnpm build:js` ✓ · `pnpm test` **14 files / 74 tests passed** · `node examples/*.js` **12/12** · `git status` clean。修订提交见下（`git log`）。
+**修订后验证**：`cargo fmt --all --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓ · `cargo test --workspace` **147 passed, 0 failed** · `pnpm build:js` ✓ · `pnpm test` **14 files / 74 tests passed** · `node examples/*.js` **12/12** · `git status` clean。修订提交 `81b0f68`。
