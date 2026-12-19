@@ -111,7 +111,7 @@ import * as wasm from "./wasm-node/feajs_wasm.js";
 ${fixShim}
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, Steel01, Concrete01, Truss, Linear2D, ElasticBeamColumn2D, Legendre, Lobatto, LinearSeries, ConstantSeries, LoadControl, DisplacementControl, Linear, NewtonRaphson, ModifiedNewton, PlainPattern, Analysis, ElementRef, version } = wasm;
+export const { Elastic, Steel01, Steel02, ElasticPP, Concrete01, Truss, Linear2D, ElasticBeamColumn2D, Legendre, Lobatto, LinearSeries, ConstantSeries, LoadControl, DisplacementControl, Linear, NewtonRaphson, ModifiedNewton, PlainPattern, Analysis, ElementRef, version } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D };
 `,
 );
@@ -125,7 +125,7 @@ ${fixShim}
 export { init };
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, Steel01, Concrete01, Truss, Linear2D, ElasticBeamColumn2D, Legendre, Lobatto, LinearSeries, ConstantSeries, LoadControl, DisplacementControl, Linear, NewtonRaphson, ModifiedNewton, PlainPattern, Analysis, ElementRef, version } = wasm;
+export const { Elastic, Steel01, Steel02, ElasticPP, Concrete01, Truss, Linear2D, ElasticBeamColumn2D, Legendre, Lobatto, LinearSeries, ConstantSeries, LoadControl, DisplacementControl, Linear, NewtonRaphson, ModifiedNewton, PlainPattern, Analysis, ElementRef, version } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D };
 `,
 );
@@ -163,6 +163,24 @@ export declare class Steel01 {
   readonly b: number;
   readonly kind: "Steel01";
 }
+export declare class Steel02 {
+  constructor(opts: { Fy: number; E: number; b: number; R0?: number; cR1?: number; cR2?: number });
+  readonly Fy: number;
+  readonly E: number;
+  readonly b: number;
+  readonly R0: number;
+  readonly cR1: number;
+  readonly cR2: number;
+  readonly kind: "Steel02";
+}
+export declare class ElasticPP {
+  constructor(opts: { E: number; epsyP: number; epsyN: number; eps0?: number });
+  readonly E: number;
+  readonly epsyP: number;
+  readonly epsyN: number;
+  readonly eps0: number;
+  readonly kind: "ElasticPP";
+}
 export declare class Concrete01 {
   constructor(opts: { fpc: number; epsc0: number; fpcu: number; epsU: number });
   readonly fpc: number;
@@ -172,15 +190,15 @@ export declare class Concrete01 {
   readonly kind: "Concrete01";
 }
 export declare class RectPatch {
-  constructor(opts: { yI: number; zI: number; yJ: number; zJ: number; ny: number; nz: number; material: Elastic | Steel01 | Concrete01 });
+  constructor(opts: { yI: number; zI: number; yJ: number; zJ: number; ny: number; nz: number; material: Elastic | Steel01 | Steel02 | ElasticPP | Concrete01 });
   readonly kind: "RectPatch";
 }
 export declare class StraightLayer {
-  constructor(opts: { n: number; area: number; y: number | number[]; z: number | number[]; material: Elastic | Steel01 | Concrete01 });
+  constructor(opts: { n: number; area: number; y: number | number[]; z: number | number[]; material: Elastic | Steel01 | Steel02 | ElasticPP | Concrete01 });
   readonly kind: "StraightLayer";
 }
 export declare class CircPatch {
-  constructor(opts: { nCirc: number; nRad: number; yCenter: number; zCenter: number; intRad: number; extRad: number; material: Elastic | Steel01 | Concrete01 });
+  constructor(opts: { nCirc: number; nRad: number; yCenter: number; zCenter: number; intRad: number; extRad: number; material: Elastic | Steel01 | Steel02 | ElasticPP | Concrete01 });
   readonly kind: "CircPatch";
 }
 export declare class FiberSection {
@@ -206,7 +224,7 @@ export declare class DispBeamColumn2D {
   readonly kind: "DispBeamColumn2D";
 }
 export declare class Truss {
-  constructor(opts: { i: Node; j: Node; A: number; material: Elastic | Steel01 | Concrete01 });
+  constructor(opts: { i: Node; j: Node; A: number; material: Elastic | Steel01 | Steel02 | ElasticPP | Concrete01 });
   readonly kind: "Truss";
 }
 export declare class Linear2D {

@@ -14,7 +14,8 @@ use feajs_api::{Algorithm, IntegrationRule, Integrator, Session};
 use feajs_core::{Constant as CoreConstant, FeaError, Linear as CoreLinear, UniaxialMaterial};
 use feajs_materials::{
     circ_patch_fibers, rect_patch_fibers, straight_layer_fibers, Concrete01 as CoreConcrete01,
-    Elastic as CoreElastic, FiberInput, FiberSection2D, Steel01 as CoreSteel01,
+    Elastic as CoreElastic, ElasticPP as CoreElasticPP, FiberInput, FiberSection2D,
+    Steel01 as CoreSteel01, Steel02 as CoreSteel02,
 };
 use feajs_numerics::SolverKind;
 use wasm_bindgen::prelude::*;
@@ -490,6 +491,134 @@ impl Steel01 {
     }
 }
 
+/// `new ElasticPP({ E, epsyP, epsyN, eps0? })` — 单轴弹性-理想塑性材料（M2-05）。
+#[wasm_bindgen]
+pub struct ElasticPP {
+    e: f64,
+    epsy_p: f64,
+    epsy_n: f64,
+    eps0: f64,
+}
+
+#[wasm_bindgen]
+impl ElasticPP {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<ElasticPP, JsValue> {
+        let e = get_f64(&opts, "E").map_err(to_js_err)?;
+        let epsy_p = get_f64(&opts, "epsyP").map_err(to_js_err)?;
+        let epsy_n = get_f64(&opts, "epsyN").map_err(to_js_err)?;
+        let eps0 = opt_f64(&opts, "eps0").map_err(to_js_err)?.unwrap_or(0.0);
+        let m = CoreElasticPP::new(e, epsy_p, epsy_n, eps0).map_err(to_js_err)?;
+        Ok(ElasticPP {
+            e,
+            epsy_p,
+            epsy_n: m.epsy_n(),
+            eps0,
+        })
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn E(&self) -> f64 {
+        self.e
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn epsyP(&self) -> f64 {
+        self.epsy_p
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn epsyN(&self) -> f64 {
+        self.epsy_n
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn eps0(&self) -> f64 {
+        self.eps0
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "ElasticPP".to_string()
+    }
+}
+
+/// `new Steel02({ Fy, E, b, R0?, cR1?, cR2? })` — Giuffré–Menegotto–Pinto 钢（M2-05）。
+#[wasm_bindgen]
+pub struct Steel02 {
+    fy: f64,
+    e: f64,
+    b: f64,
+    r0: f64,
+    cr1: f64,
+    cr2: f64,
+}
+
+#[wasm_bindgen]
+impl Steel02 {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<Steel02, JsValue> {
+        let fy = get_f64(&opts, "Fy").map_err(to_js_err)?;
+        let e = get_f64(&opts, "E").map_err(to_js_err)?;
+        let b = get_f64(&opts, "b").map_err(to_js_err)?;
+        let r0 = opt_f64(&opts, "R0").map_err(to_js_err)?.unwrap_or(15.0);
+        let cr1 = opt_f64(&opts, "cR1").map_err(to_js_err)?.unwrap_or(0.925);
+        let cr2 = opt_f64(&opts, "cR2").map_err(to_js_err)?.unwrap_or(0.15);
+        CoreSteel02::new(fy, e, b, r0, cr1, cr2).map_err(to_js_err)?;
+        Ok(Steel02 {
+            fy,
+            e,
+            b,
+            r0,
+            cr1,
+            cr2,
+        })
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn Fy(&self) -> f64 {
+        self.fy
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn E(&self) -> f64 {
+        self.e
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn b(&self) -> f64 {
+        self.b
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn R0(&self) -> f64 {
+        self.r0
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn cR1(&self) -> f64 {
+        self.cr1
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn cR2(&self) -> f64 {
+        self.cr2
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "Steel02".to_string()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Truss
 // ---------------------------------------------------------------------------
@@ -511,6 +640,20 @@ enum MatSpec {
         fpcu: f64,
         epsu: f64,
     },
+    ElasticPP {
+        e: f64,
+        epsy_p: f64,
+        epsy_n: f64,
+        eps0: f64,
+    },
+    Steel02 {
+        fy: f64,
+        e: f64,
+        b: f64,
+        r0: f64,
+        cr1: f64,
+        cr2: f64,
+    },
 }
 
 impl MatSpec {
@@ -518,7 +661,9 @@ impl MatSpec {
         let kind = get_prop(v, "kind")
             .and_then(|k| k.as_string())
             .ok_or_else(|| {
-                FeaError::bad_args("material: expected Elastic / Steel01 / Concrete01")
+                FeaError::bad_args(
+                    "material: expected Elastic / Steel01 / Steel02 / Concrete01 / ElasticPP",
+                )
             })?;
         Ok(match kind.as_str() {
             "Elastic" => {
@@ -546,9 +691,39 @@ impl MatSpec {
                     epsu,
                 }
             }
+            "ElasticPP" => {
+                let e = get_f64(v, "E")?;
+                let epsy_p = get_f64(v, "epsyP")?;
+                let epsy_n = get_f64(v, "epsyN")?;
+                let eps0 = opt_f64(v, "eps0")?.unwrap_or(0.0);
+                let m = CoreElasticPP::new(e, epsy_p, epsy_n, eps0)?;
+                MatSpec::ElasticPP {
+                    e,
+                    epsy_p,
+                    epsy_n: m.epsy_n(),
+                    eps0,
+                }
+            }
+            "Steel02" => {
+                let fy = get_f64(v, "Fy")?;
+                let e = get_f64(v, "E")?;
+                let b = get_f64(v, "b")?;
+                let r0 = opt_f64(v, "R0")?.unwrap_or(15.0);
+                let cr1 = opt_f64(v, "cR1")?.unwrap_or(0.925);
+                let cr2 = opt_f64(v, "cR2")?.unwrap_or(0.15);
+                CoreSteel02::new(fy, e, b, r0, cr1, cr2)?;
+                MatSpec::Steel02 {
+                    fy,
+                    e,
+                    b,
+                    r0,
+                    cr1,
+                    cr2,
+                }
+            }
             other => {
                 return Err(FeaError::bad_args(format!(
-                    "material: unsupported kind {other:?} (expected Elastic / Steel01 / Concrete01)"
+                    "material: unsupported kind {other:?} (expected Elastic / Steel01 / Steel02 / Concrete01 / ElasticPP)"
                 )))
             }
         })
@@ -564,6 +739,20 @@ impl MatSpec {
                 fpcu,
                 epsu,
             } => Box::new(CoreConcrete01::new(*fpc, *epsc0, *fpcu, *epsu)?),
+            MatSpec::ElasticPP {
+                e,
+                epsy_p,
+                epsy_n,
+                eps0,
+            } => Box::new(CoreElasticPP::new(*e, *epsy_p, *epsy_n, *eps0)?),
+            MatSpec::Steel02 {
+                fy,
+                e,
+                b,
+                r0,
+                cr1,
+                cr2,
+            } => Box::new(CoreSteel02::new(*fy, *e, *b, *r0, *cr1, *cr2)?),
         })
     }
 }

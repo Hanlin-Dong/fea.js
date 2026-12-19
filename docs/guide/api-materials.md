@@ -1,6 +1,6 @@
-# API · 材料（`Elastic` · `Steel01` · `Concrete01`）
+# API · 材料（`Elastic` · `Steel01` · `Steel02` · `ElasticPP` · `Concrete01`）
 
-材料是**可复用的规格对象**：`new Elastic({ E })` / `new Steel01({ Fy, E, b })` / `new Concrete01({ fpc, epsc0, fpcu, epsU })` 不消耗、不绑 tag，
+材料是**可复用的规格对象**：`new Elastic({ E })` / `new Steel01({ Fy, E, b })` / `new Steel02({...})` / `new ElasticPP({...})` / `new Concrete01({ fpc, epsc0, fpcu, epsU })` 不消耗、不绑 tag，
 可以同时传给任意多个单元（每个单元在 `addElement` 时拿一份自己的克隆，提交/回滚状态互不影响）。
 
 ## `Elastic` — 线弹性单轴材料
@@ -60,6 +60,69 @@ E_t = b·E                            屈服后切线
   [`docs/specs/M2-02-steel01-newton.md`](../specs/M2-02-steel01-newton.md) §1.1。
 
 **错误**：`Fy ≤ 0` / `E ≤ 0` / `b ∉ [0,1)` → `badArgs`；NaN/Inf → `nonFinite`。
+
+## `ElasticPP` — 单轴弹性-理想塑性（**M2-05**）
+
+```js
+const m = new ElasticPP({ E: 1000, epsyP: 0.01, epsyN: -0.02 });   // eps0 可选（默认 0）
+```
+
+| 选项 | 类型 | 说明 |
+|---|---|---|
+| `E` | `number` | 弹性模量，`> 0` |
+| `epsyP` | `number` | 受拉屈服应变，`> 0`（`σ_y⁺ = E·epsyP`） |
+| `epsyN` | `number` | 受压屈服应变，`≠ 0`（**传入 `> 0` 会取相反数**，与 OpenSees 一致）；`σ_y⁻ = E·epsyN` |
+| `eps0` | `number` | 初始应变（默认 0）；有效应变 `ε_eff = ε − eps0` |
+
+getters：`E` · `epsyP` · `epsyN`（取反后）· `eps0` · `kind = "ElasticPP"`。
+
+**本构**（无硬化，`σ_y⁺ = E·epsyP`、`σ_y⁻ = E·epsyN`，状态 = 塑性应变 `ε_p`）：
+
+```
+σ_tr = E·(ε_eff − ε_p)
+σ_tr ≥ σ_y⁺ → σ = σ_y⁺，ε_p ← ε_eff − σ_y⁺/E，Et = 0
+σ_tr ≤ σ_y⁻ → σ = σ_y⁻，ε_p ← ε_eff − σ_y⁻/E，Et = 0
+否则        → σ = σ_tr，Et = E
+```
+
+**错误**：`E ≤ 0` / `epsyP ≤ 0` / `epsyN = 0` → `badArgs`；NaN/Inf → `nonFinite`。
+OpenSeesPy 19 点实测路径见 [`docs/specs/M2-05a-materials-elasticpp-steel02.md`](../specs/M2-05a-materials-elasticpp-steel02.md) §1；
+单杆循环 golden `tests/golden/L2_materials.json`。
+
+## `Steel02` — Giuffré–Menegotto–Pinto 钢（**M2-05**）
+
+```js
+const s = new Steel02({ Fy: 60, E: 29000, b: 0.01 });               // R0=15, cR1=0.925, cR2=0.15
+const s2 = new Steel02({ Fy: 60, E: 29000, b: 0.01, R0: 18, cR1: 0.9, cR2: 0.1 });
+```
+
+| 选项 | 类型 | 说明 |
+|---|---|---|
+| `Fy` | `number` | 屈服应力，`> 0` |
+| `E` | `number` | 初始弹性模量，`> 0`（`ε_y = Fy/E`） |
+| `b` | `number` | 屈服后切线比，`0 ≤ b < 1` |
+| `R0` | `number` | 过渡曲率（默认 15，`> 0`） |
+| `cR1` | `number` | 曲率软化参数（默认 0.925，`≥ 0`） |
+| `cR2` | `number` | 曲率软化参数（默认 0.15，`≥ 0`） |
+
+getters：`Fy` · `E` · `b` · `R0` · `cR1` · `cR2` · `kind = "Steel02"`。
+
+**本构**（每条分支以反向点 `(ε_r, σ_r)`、方向 `d = ±1` 定义）：
+
+```
+ε_0 = d·ε_y + (E·ε_r − σ_r)/(E(1−b))       σ_0 = σ_r + E(ε_0 − ε_r)
+ε*  = (ε − ε_r)/(ε_0 − ε_r)
+σ   = σ_r + (σ_0 − σ_r)·[ b·ε* + (1−b)·ε*/(1+|ε*|^R)^{1/R} ]
+Et  = [ b + (1−b)/(1+|ε*|^R)^{1+1/R} ]·(σ_0 − σ_r)/(ε_0 − ε_r)
+```
+
+- 分支起点（首次加载 / 反向）：`ξ = |ε_m − ε_0|/ε_y`（`ε_m` = `ε_max`（正向）或 `ε_min`（反向）；
+  `ε_max/ε_min` 初值 `±ε_y`），`R = R0·(1 − cR1·ξ/(cR2+ξ))`；`R` 在分支内不变。
+- 零应变增量 → 保持 committed 应力/切线；方向改变 → 以 committed 点为新反向点（新分支）。
+- 各向同性硬化参数 `a1..a4`、`sigInit` **未暴露**（= OpenSees 默认 `a1 = 0`，关闭）。
+- OpenSeesPy 30 点循环实测（σ / Et 1e-8 内一致）见 spec M2-05a §2；单杆循环 golden 同 `L2_materials.json`。
+
+**错误**：`Fy ≤ 0` / `E ≤ 0` / `b ∉ [0,1)` / `R0 ≤ 0` / `cR1 < 0` / `cR2 < 0` → `badArgs`；NaN/Inf → `nonFinite`。
 
 ## `Concrete01` — 单轴 Kent–Scott–Park 混凝土（**M2-03**）
 
@@ -125,6 +188,6 @@ const c = new Truss({ i: n1, j: n2, A: 4, material: new Concrete01({ fpc: -4, ep
 
 ## 还没做的（M2 之后）
 
-- `Concrete02`（带受拉软化）、`Steel02`（Giuffré-Menegotto-Pinto）、`ElasticPP`、`Hysteretic` → 以后
+- `Concrete02`（带受拉软化）、`Hysteretic` → 以后（M2-05c / backlog）
 - 材料应变探针（`setTrialStrain` / `stress()` / `tangent()` 直接调）→ 未暴露
 - `Parallel` / `Series` 组合、截面/连续体材料 → M2+ / M4

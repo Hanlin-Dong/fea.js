@@ -61,3 +61,10 @@
 - `ElementRef.sectionForce()/sectionDeformation()` → `Float64Array(2·nIP)`；`Session::{section_force, section_deformation}`；
   `Element` trait 增默认 `None` 的 `section_force()/section_deformation()`。
 - 元素自身持有 `Vec<Box<dyn Section2D>>`（构造时 `clone_box` 出 n 份）——「元素内多份截面」用 trait 对象数组，wasm 侧不暴露。
+
+## M2 落地补充 4（2026-12-19，M2-05a）
+
+- 新 wasm 材料类 `ElasticPP`（`{E, epsyP, epsyN, eps0?}`）· `Steel02`（`{Fy, E, b, R0?, cR1?, cR2?}`，默认 15/0.925/0.15）。
+- `MatSpec` 增 `ElasticPP` / `Steel02` 变体（`from_js` 读同名字段；缺省参数用 `opt_f64(...).unwrap_or(默认)`）——`Truss` 与
+  `RectPatch`/`StraightLayer` 的 `material` 自动可用。
+- `ElasticPP` 的 `epsyN` 在构造器里若 `> 0` 取相反数（与 OpenSees 行为一致）；getter 回读取反后的值。
