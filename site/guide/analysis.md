@@ -141,7 +141,7 @@ m.setTime(2.0);                  // 只改时间（不动已冻结荷载）
 | `new Path({ dt, values, factor?, startTime?, useLast? })` | 分段线性时序：`t < startTime` → 0；区间内线性插值；`t ≥ startTime+(n−1)·dt` → `useLast ? 末值 : 0`（缺省端点也是 0）；结果 ×`factor` |
 | `new Trig({ tStart, tEnd, period, factor?, shift?, zeroShift? })` | 正弦时序：窗口 `[tStart, tEnd]` 内 `zeroShift + factor·sin(2π(t−tStart)/period + φ)`，`φ = shift − (period/2π)·arcsin(zeroShift/factor)`；窗口外 0 |
 | `m.uniformExcitation({ direction, series })` | 地震动激励：等效荷载 `P_eff(t) = −a_g(t)·(M·r_dir)`（`M` = 节点 + 单元质量；`a_g(t) = series.factor_at(t)`）。`direction`：`1..ndm` 或 `"ux"`/`"uy"`/`"uz"`；可多个叠加 |
-| `m.loadConst(opts?)` | 冻结当前荷载因子（`loadConst()` 不改 `time`；`{ time }` 同时重设 `time`）；之后荷载不随时间变 |
+| `m.loadConst(opts?)` | 冻结调用时已存在的 Plain / UniformExcitation 模式（`loadConst()` 不改 `time`；`{ time }` 同时重设 `time`）；之后新增的模式不冻结 |
 | `m.setTime(t)` | 直接设 `time = t` |
 
 ## 结果读取

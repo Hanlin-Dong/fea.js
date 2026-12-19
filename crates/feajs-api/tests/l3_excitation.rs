@@ -281,14 +281,20 @@ fn excitation_and_time_api_validation() {
     assert_eq!(m.set_time(f64::INFINITY).unwrap_err().code(), "nonFinite");
     m.set_time(1.5).unwrap();
     assert_eq!(m.time, 1.5);
-    // loadConst 不传 time → time 不变；冻结后再 loadConst 不改变冻结值
+    // loadConst 只冻结调用时已存在的模式（Plain / UniformExcitation）；不传 time → time 不变
+    let p = m.plain_pattern_with(Box::new(Linear::default()));
+    m.nodal_load(p, 2, vec![1.0, 0.0]).unwrap();
+    m.add_uniform_excitation(0, Box::new(Constant::new(1.0)))
+        .unwrap();
     m.load_const(None).unwrap();
     assert_eq!(m.time, 1.5);
-    assert_eq!(m.frozen_load_time, Some(1.5));
+    assert_eq!(m.patterns[0].frozen, Some(1.5));
+    assert_eq!(m.uniform_excitations[0].frozen, Some(1.5));
     m.set_time(3.0).unwrap();
     m.load_const(Some(0.25)).unwrap();
     assert_eq!(m.time, 0.25);
-    assert_eq!(m.frozen_load_time, Some(1.5));
+    assert_eq!(m.patterns[0].frozen, Some(1.5));
+    assert_eq!(m.uniform_excitations[0].frozen, Some(1.5));
     // Path / Trig 校验
     assert_eq!(
         Path::new(0.0, vec![1.0], 1.0, 0.0, false)
@@ -312,4 +318,111 @@ fn excitation_and_time_api_validation() {
         Trig::new(0.0, 1.0, 1.0, 1.0, 0.0, 2.0).unwrap_err().code(),
         "badArgs"
     );
+}
+
+#[test]
+fn loadconst_new_patterns_and_uniform_combos() {
+    // 1) loadConst 冻结调用时已存在的模式；之后新增的 Plain 模式不冻结（与 OpenSees 一致）
+    let mut m = sdof();
+    let p0 = m.plain_pattern_with(Box::new(Linear::default()));
+    m.nodal_load(p0, 2, vec![1.0, 0.0]).unwrap();
+    m.run_static_with(SolverKind::BandGeneral, 2, 0.5, Algorithm::Linear)
+        .unwrap(); // t=1, f=1
+    m.load_const(None).unwrap(); // 冻结 p0 @ t=1
+    let p1 = m.plain_pattern_with(Box::new(Linear::default()));
+    m.nodal_load(p1, 2, vec![1.0, 0.0]).unwrap();
+    let st = m
+        .run_static_with(SolverKind::BandGeneral, 1, 0.5, Algorithm::Linear)
+        .unwrap(); // t=1.5
+    assert!((st.time - 1.5).abs() < 1e-12);
+    // p0 冻结 f=1；p1 未冻结按 t=1.5 → 合计 2.5 → u = 0.025
+    let u = m.node_disp(2).unwrap()[0];
+    assert!((u - 0.025).abs() < 1e-12, "u = {u}");
+    assert_eq!(m.patterns[0].frozen, Some(1.0));
+    assert_eq!(m.patterns[1].frozen, None);
+
+    // 2) 多激励叠加 + Rayleigh：NewtonRaphson 与 Linear 一致（线性体系）；阻尼改变结果
+    let build = |rayleigh: (f64, f64)| -> Session {
+        let mut m = Session::new(2, 2).unwrap();
+        m.add_node(1, &[0.0, 0.0]).unwrap();
+        m.add_node(2, &[1.0, 0.0]).unwrap();
+        m.fix_node(1, &[0, 1]).unwrap();
+        m.fix_node(2, &[1]).unwrap();
+        m.set_node_mass(2, &[1.0, 0.0]).unwrap();
+        m.add_truss(1, 2, 1.0, Box::new(Elastic::new(100.0).unwrap()))
+            .unwrap();
+        m.set_rayleigh(rayleigh.0, rayleigh.1).unwrap();
+        let path = Path::new(0.05, vec![0.0, 1.0, 2.0, 1.0, 0.0, -1.0], 2.0, 0.0, false).unwrap();
+        m.add_uniform_excitation(0, Box::new(path)).unwrap();
+        m.add_uniform_excitation(0, Box::new(Constant::new(0.25)))
+            .unwrap();
+        m
+    };
+    let mut a = build((0.2, 0.01));
+    let mut b = build((0.2, 0.01));
+    let sa = a
+        .run_transient(
+            SolverKind::BandGeneral,
+            5,
+            0.05,
+            Newmark::default(),
+            Algorithm::Linear,
+        )
+        .unwrap();
+    let sb = b
+        .run_transient(
+            SolverKind::BandGeneral,
+            5,
+            0.05,
+            Newmark::default(),
+            Algorithm::NewtonRaphson {
+                tol: 1e-10,
+                max_iter: 30,
+            },
+        )
+        .unwrap();
+    let ua = a.node_disp(2).unwrap()[0];
+    let ub = b.node_disp(2).unwrap()[0];
+    assert!((ua - ub).abs() < 1e-10, "linear {ua} vs newton {ub}");
+    assert_eq!(sa.steps, 5);
+    assert_eq!(sb.steps, 5);
+    let mut c = build((0.0, 0.0));
+    c.run_transient(
+        SolverKind::BandGeneral,
+        5,
+        0.05,
+        Newmark::default(),
+        Algorithm::Linear,
+    )
+    .unwrap();
+    let uc = c.node_disp(2).unwrap()[0];
+    assert!((ua - uc).abs() > 1e-6, "rayleigh effect: {ua} vs {uc}");
+
+    // 3) DisplacementControl + UniformExcitation（Linear 序列 a_g = t → P = −t·M22 = −t，dP/dt = −1）：
+    //    SDOF 控制 ux = 0.01 → 平衡 100·0.01 = −t → t = −1
+    let mut m = Session::new(2, 2).unwrap();
+    m.add_node(1, &[0.0, 0.0]).unwrap();
+    m.add_node(2, &[1.0, 0.0]).unwrap();
+    m.fix_node(1, &[0, 1]).unwrap();
+    m.fix_node(2, &[1]).unwrap();
+    m.set_node_mass(2, &[1.0, 0.0]).unwrap();
+    m.add_truss(1, 2, 1.0, Box::new(Elastic::new(100.0).unwrap()))
+        .unwrap();
+    m.add_uniform_excitation(0, Box::new(Linear::default()))
+        .unwrap();
+    let st = m
+        .run_displacement_control(
+            SolverKind::BandGeneral,
+            1,
+            2,
+            0,
+            0.01,
+            Algorithm::NewtonRaphson {
+                tol: 1e-10,
+                max_iter: 20,
+            },
+        )
+        .unwrap();
+    assert!((m.node_disp(2).unwrap()[0] - 0.01).abs() < 1e-12);
+    assert!((st.time + 1.0).abs() < 1e-8, "t = {}", st.time);
 }

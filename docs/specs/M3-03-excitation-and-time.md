@@ -12,14 +12,15 @@
 |---|---|
 | `new Path({ dt, values, factor?, startTime?, useLast? })` | 分段线性时程序列（M3-03）。`values`：`number[]`/`Float64Array`（非空）；`dt > 0`；`factor` 缺省 1；`startTime` 缺省 0；`useLast` 缺省 `false`。getters `dt` · `values`(Float64Array) · `factor` · `startTime` · `useLast` · `kind="Path"`。未知键/缺 `dt`/缺 `values`/`dt ≤ 0`/空 values/`useLast` 非布尔 → `badArgs`；非有限 → `nonFinite` |
 | `new Trig({ tStart, tEnd, period, factor?, shift?, zeroShift? })` | 正弦时程序列。`tStart/tEnd/period` 必填；`factor` 缺省 1，`shift`/`zeroShift` 缺省 0。校验：`period > 0`、`tEnd ≥ tStart`、`factor ≠ 0`、`|zeroShift| ≤ |factor|` → 否则 `badArgs`；非有限 `nonFinite`。getters `tStart` · `tEnd` · `period` · `factor` · `shift` · `zeroShift` · `kind="Trig"` |
-| `m.uniformExcitation({ direction, series })` | 地震动激励（可多次调用叠加）。`direction`：`1..=ndm`（1 = x）或平动 dof 名 `"ux"`/`"uy"`/`"uz"`；`series`：`LinearSeries`/`ConstantSeries`/`Path`/`Trig`（其 `factor_at(t)` 视作地面加速度 `a_g(t)`）。未知键、越界、非平动 dof 名、缺 `series` → `badArgs`；`direction` 非有限 → `nonFinite` |
-| `m.loadConst(opts?)` | `m.loadConst()`：冻结当前荷载（按当前 `time` 求值），`time` 不变。`m.loadConst({ time })`：先冻结再令 `time = time`（如 `{time: 0}` 重置时间轴、荷载保持）。之后 `dP/dt = 0`（荷载不随 `t` 变）。未知键 → `badArgs`；`time` 非有限 → `nonFinite` |
+| `m.uniformExcitation({ direction, series })` | 地震动激励（可多次调用叠加）。`direction`：`1..=ndm` 且 `< ndf`（1 = x）或平动 dof 名 `"ux"`/`"uy"`/`"uz"`；`series`：`LinearSeries`/`ConstantSeries`/`Path`/`Trig`（其 `factor_at(t)` 视作地面加速度 `a_g(t)`）。未知键、越界、非平动 dof 名、缺 `series` → `badArgs`；`direction` 非有限 → `nonFinite` |
+| `m.loadConst(opts?)` | `m.loadConst()`：冻结**调用时已存在**的 Plain / UniformExcitation 模式（按当前 `time` 求值；已冻结的保持原冻结时刻），`time` 不变。`m.loadConst({ time })`：先冻结再令 `time = time`（如 `{time: 0}` 重置时间轴、荷载保持）。**之后新增的模式不冻结**（与 OpenSees 一致）。冻结的模式 `dP/dt = 0`。未知键 → `badArgs`；`time` 非有限 → `nonFinite` |
 | `m.setTime(t)` | 直接设 `time = t`（`setTime(0)` 重置时间轴）；不改变已冻结的荷载。非数字 → `badArgs`；非有限 → `nonFinite` |
 | `plainPattern(series?)` | 序列参数现接受 `LinearSeries` / `ConstantSeries` / `Path` / `Trig`（此前仅前两种） |
 
 Rust 面：`feajs_core::{Path, Trig}`（`TimeSeries` 实现；`Path::new(dt, values, factor, start_time, use_last)`、`Trig::new(t_start, t_end, period, factor, shift, zero_shift)`）；
 `feajs_api::{Path, Trig, UniformExcitation}` 重导出；`Session::{add_uniform_excitation(dir, series), load_const(time: Option<f64>), set_time(t)}`；
-`Session` 字段 `uniform_excitations: Vec<UniformExcitation>`、`frozen_load_time: Option<f64>`；自由函数 `load_vectors(patterns, uniform_terms, ndf, order, pos, frozen, t) -> (P, dP/dt)`。
+`Session` 字段 `uniform_excitations: Vec<UniformExcitation>`；**冻结状态按模式存**：`PlainPattern.frozen: Option<f64>` 与 `UniformExcitation.frozen: Option<f64>`（`None` = 未冻结）；自由函数 `load_vectors(patterns, uniform_terms, ndf, order, pos, t) -> (P, dP/dt)`（`uniform_terms` 项为 `(series, w=M·r_dir, frozen)`）。
+> 约定：选项值显式 `null` 视同缺省（`get_prop` 约定）；`opts` 为数组 → `badArgs`（`check_opts_keys` 拒数组）。
 
 ## 2. 公式
 
@@ -61,9 +62,9 @@ dP_eff/dt = − factor_rate(t) · (M · r_dir)
 
 ### 2.4 `loadConst` / `setTime`
 
-- `load_const(time)`：`t_eval = frozen_load_time.unwrap_or(time 当前值)`；`frozen_load_time = Some(t_eval)`；若给 `time` 则 `self.time = time`。
-  之后所有荷载（Plain + UniformExcitation）按 `t_eval` 求值，`rate = 0`；`time` 仍可继续推进（静力 LoadControl / 时程 t+=dt）。
-- 再次 `loadConst` 不改变原冻结时刻（`frozen_load_time` 已 `Some` 则保持）。
+- `load_const(time)`：对**调用时已存在**的每个模式（`PlainPattern` 与 `UniformExcitation`）：若 `frozen` 为 `None` 则置 `Some(当前 time)`（已冻结的保持原冻结时刻）；若给 `time` 则再令 `self.time = time`。
+  冻结的模式按 `frozen` 时刻求值且 `rate = 0`；未冻结模式（含之后新增的）照常随 `t` 变；`time` 仍可继续推进（静力 LoadControl / 时程 t+=dt）。
+- 再次 `loadConst`：已冻结模式不变；上次冻结之后新增的模式在这次被冻结（取当时的 `time`）。
 - `set_time(t)`：`self.time = t`；冻结状态不变（实测：`loadConst` 后 `setTime(2.0)`，下一静力步 `t=2.5`、荷载仍是冻结值）。
 
 ## 3. Oracle 探针（OpenSees 3.8.0.0）
@@ -97,8 +98,8 @@ dP_eff/dt = − factor_rate(t) · (M · r_dir)
 | 层 | 内容 |
 |---|---|
 | `feajs-core::timeseries::tests` | +2：`path_matches_opensees_probe` · `trig_matches_opensees_probe` |
-| `crates/feajs-api/tests/l3_excitation.rs` | 5：`sdof_uniform_excitation_path_and_trig_match_golden` · `beam_nodal_and_truss_element_mass_uniform_match_golden` · `static_loadconst_and_settime_match_golden` · `beam_element_mass_uniform_excitation_uses_full_m`（`uy=−1/1900, rz=−3/3800` 闭式，锁定 `−(M·r)` 语义）· `excitation_and_time_api_validation` |
-| `tests/js/l3_excitation.test.ts` | 7：sdof Path（`u1=−1/850`）· sdof Trig · beam nodal dir2 · truss elem dir1（`−0.02/232`）· loadConst · setTime · 选项契约（Path/Trig/uniformExcitation/loadConst/setTime 非法输入） |
+| `crates/feajs-api/tests/l3_excitation.rs` | 6：`sdof_uniform_excitation_path_and_trig_match_golden` · `beam_nodal_and_truss_element_mass_uniform_match_golden` · `static_loadconst_and_settime_match_golden` · `beam_element_mass_uniform_excitation_uses_full_m`（`uy=−1/1900, rz=−3/3800` 闭式，锁定 `−(M·r)` 语义）· `excitation_and_time_api_validation` · `loadconst_new_patterns_and_uniform_combos`（新增模式不冻结 · 多激励 + Rayleigh Linear≡Newton · DC + 激励 `t=−1`） |
+| `tests/js/l3_excitation.test.ts` | 8：sdof Path（`u1=−1/850`）· sdof Trig · beam nodal dir2 · truss elem dir1（`−0.02/232`）· loadConst · setTime · 组合（新增模式不冻结 · 多激励 + Rayleigh Linear≡Newton）· 选项契约（Path/Trig/uniformExcitation/loadConst/setTime 非法输入） |
 | Example | `examples/uniform_excitation.js`（Path / Trig 两段 12 步表） |
 
 ## 6. 实现落点
@@ -115,5 +116,8 @@ dP_eff/dt = − factor_rate(t) · (M · r_dir)
 - `Path` 的 `time` 数组 / `filePath` / `fileTime` / `-prependZero` 未实现（未知键 → `badArgs`）；`Trig` 全部参数已实现。
 - `UniformExcitation` 只实现 `-accel`（速度/位移型激励 `-vel`/`-disp` 未实现）；`-fact` 缩放未暴露（需要时乘进 `series.factor`）。
 - **OpenSees 3.8 梁单元质量在 `UniformExcitation` 下是 `−2·M_el·r`**（探针实测，成因未查，疑为其 `addInertiaLoadToUnbalance` 行为）——fea.js 不跟随，按 `−(M_node+M_el)·r` 的物理一致形式实现；golden 中梁 case 只用节点质量、Truss 单元质量 case 两边一致（1×）。
-- `loadConst` 冻结后没有“解冻”API（与 OpenSees 一致：只能继续用冻结荷载或新建模型）；`setTime` 不改变冻结状态（实测一致）。
+- `loadConst` 冻结后没有“解冻”API（与 OpenSees 一致：只能继续用冻结荷载或新建模型）；`setTime` 不改变冻结状态（实测一致）。`loadConst` 只冻结调用时已存在的模式，之后新增的模式不冻结（与 OpenSees 实测一致）。
+- **位移控制（DC）与冻结 / 激励的边界**：DC + `loadConst` 冻结后 `dP/dt = 0` → 增广方程最后一列全零 → fea.js 返回 `singular`（OpenSees 3.8 仍能推进反力，语义不同，未跟随）；DC + 仅 `UniformExcitation`：fea.js 按 `dP/dt` 求解（`Linear` 序列有解析解），OpenSees 3.8 报 `zero reference load`。
+- 静力 `LoadControl` + `UniformExcitation`：fea.js 按 `P_eff(t)` 求（等价于跟时间变化的等效静力），OpenSees 3.8 静力分析不接受仅 UniformExcitation 的模型（未对拍）。
 - 自由 dof 上的 `UniformExcitation` 残差同样计入 `reaction`（`reaction = f_int + M a + C v − P`）。
+- 可选属性显式 `null` 视同缺省（`useLast: null` → `false`，`factor: null` → 1，`loadConst({time: null})` → 不改 time）；`opts` 为数组 → `badArgs`。方向索引须 `< ndm` 且 `< ndf`（`dir < ndf`，否则 `badArgs`）。

@@ -15,6 +15,7 @@ import {
   Path,
   Trig,
   Newmark,
+  NewtonRaphson,
   Linear,
   LoadControl,
 } from "fea.js";
@@ -145,6 +146,48 @@ describe("L3 · UniformExcitation + Path / Trig + loadConst / setTime (M3-03)", 
     res = a.run(1);
     expect(close(res.time, g.t[1])).toBe(true);
     expect(close(100 * n2.disp()[0], g.f[1])).toBe(true);
+  });
+
+  it("loadConst freezes only existing patterns; multiple excitations + Rayleigh + NewtonRaphson agree", () => {
+    // (1) loadConst 之后再新增的 Plain 模式不冻结
+    {
+      const { m, n2 } = sdof();
+      m.plainPattern(new LinearSeries()).nodalLoad(n2, { fx: 1 });
+      const a = m.analysis("static", { integrator: new LoadControl({ stepSize: 0.5 }), algorithm: new Linear() });
+      a.run(2); // t=1, f=1
+      m.loadConst(); // 冻结 p0 @ t=1（time 仍 1）
+      m.plainPattern(new LinearSeries()).nodalLoad(n2, { fx: 1 });
+      const res = a.run(1); // t=1.5：p0 f=1（冻结）+ p1 f=1.5 → u = 0.025
+      expect(close(res.time, 1.5)).toBe(true);
+      expect(close(n2.disp()[0], 0.025)).toBe(true);
+    }
+    // (2) 多激励叠加 + Rayleigh：NewtonRaphson 与 Linear 一致；阻尼改变结果
+    const build = (damped: boolean) => {
+      const { m, n2 } = sdof();
+      n2.mass({ ux: 1 });
+      if (damped) m.rayleigh({ alphaM: 0.2, betaK: 0.01 });
+      m.uniformExcitation({
+        direction: "ux",
+        series: new Path({ dt: 0.05, values: [0, 1, 2, 1, 0, -1], factor: 2 }),
+      });
+      m.uniformExcitation({ direction: "ux", series: new ConstantSeries({ factor: 0.25 }) });
+      return { m, n2 };
+    };
+    {
+      const A = build(true);
+      const a = A.m.analysis("transient", { dt: 0.05, algorithm: new Linear() });
+      a.run(5);
+      const ua = A.n2.disp()[0];
+      const B = build(true);
+      const b = B.m.analysis("transient", { dt: 0.05, algorithm: new NewtonRaphson({ tol: 1e-10, maxIter: 30 }) });
+      b.run(5);
+      const ub = B.n2.disp()[0];
+      expect(Math.abs(ua - ub)).toBeLessThan(1e-10);
+      const C = build(false);
+      const c = C.m.analysis("transient", { dt: 0.05, algorithm: new Linear() });
+      c.run(5);
+      expect(Math.abs(C.n2.disp()[0] - ua)).toBeGreaterThan(1e-6);
+    }
   });
 
   it("option contract: Path / Trig / uniformExcitation / loadConst / setTime", () => {

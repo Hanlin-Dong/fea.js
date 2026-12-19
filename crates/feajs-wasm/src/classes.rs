@@ -528,9 +528,10 @@ impl Model {
                     "uniformExcitation: direction = {f}"
                 ))));
             }
-            if f.fract() != 0.0 || f < 1.0 || f > ndm as f64 {
+            if f.fract() != 0.0 || f < 1.0 || f > ndm as f64 || f > ndf as f64 {
                 return Err(to_js_err(FeaError::bad_args(format!(
-                    "uniformExcitation: direction must be 1..={ndm} or a translational dof name (\"ux\"/\"uy\"/\"uz\"), got {f}"
+                    "uniformExcitation: direction must be 1..={} or a translational dof name (\"ux\"/\"uy\"/\"uz\"), got {f}",
+                    ndm.min(ndf)
                 ))));
             }
             (f as usize) - 1
@@ -1162,9 +1163,9 @@ fn node_tag_from(v: &JsValue, what: &str) -> Result<i32, FeaError> {
 
 /// 规格对象校验（M3-02）：必须是对象（`null`/primitive 拒绝）；`Object.keys` 中不在 `allowed` 的键 → `badArgs`。
 fn check_opts_keys(opts: &JsValue, what: &str, allowed: &[&str]) -> Result<(), FeaError> {
-    if opts.is_null() || !opts.is_object() {
+    if opts.is_null() || !opts.is_object() || js_sys::Array::is_array(opts) {
         return Err(FeaError::bad_args(format!(
-            "{what}: options must be an object (e.g. {{ i, j, ... }})"
+            "{what}: options must be a plain object (e.g. {{ i, j, ... }})"
         )));
     }
     let obj: &js_sys::Object = opts.unchecked_ref();
