@@ -83,6 +83,12 @@ Model_.prototype.addElement = function (el) {
   if (kind === "ElasticBeamColumn3D") return __addBeam3D.call(this, el);
   if (kind === "ZeroLengthSection") {
     const o = el.opts || {};
+    if (!(o.i instanceof Node_) || !(o.j instanceof Node_)) {
+      const ne = new Error("ZeroLengthSection: i and j must be Node handles");
+      ne.name = "FeaError";
+      ne.code = "badArgs";
+      throw ne;
+    }
     return __addZLS.call(this, o.i, o.j, o.section);
   }
   if (kind === "DispBeamColumn2D") {

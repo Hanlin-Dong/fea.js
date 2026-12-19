@@ -24,6 +24,10 @@ pub struct FiberSection2D {
     deformation: [f64; 2],
     force: [f64; 2],
     tangent: [[f64; 2]; 2],
+    // 最近一次 commit 的快照（revert_to_last_commit 恢复截面自身的变形/力/切线）
+    c_deformation: [f64; 2],
+    c_force: [f64; 2],
+    c_tangent: [[f64; 2]; 2],
 }
 
 /// 荷载：单个纤维 `(y, z, A, material)`（`z` 在 2D 仅存储/占位，不参与本构）。
@@ -66,6 +70,9 @@ impl FiberSection2D {
             deformation: [0.0; 2],
             force: [0.0; 2],
             tangent: [[0.0; 2]; 2],
+            c_deformation: [0.0; 2],
+            c_force: [0.0; 2],
+            c_tangent: [[0.0; 2]; 2],
         })
     }
 
@@ -94,6 +101,9 @@ impl Clone for FiberSection2D {
             deformation: self.deformation,
             force: self.force,
             tangent: self.tangent,
+            c_deformation: self.c_deformation,
+            c_force: self.c_force,
+            c_tangent: self.c_tangent,
         }
     }
 }
@@ -149,6 +159,9 @@ impl Section2D for FiberSection2D {
         for f in self.fibers.iter_mut() {
             f.material.commit_state()?;
         }
+        self.c_deformation = self.deformation;
+        self.c_force = self.force;
+        self.c_tangent = self.tangent;
         Ok(())
     }
 
@@ -156,6 +169,9 @@ impl Section2D for FiberSection2D {
         for f in self.fibers.iter_mut() {
             f.material.revert_to_last_commit()?;
         }
+        self.deformation = self.c_deformation;
+        self.force = self.c_force;
+        self.tangent = self.c_tangent;
         Ok(())
     }
 
@@ -166,6 +182,9 @@ impl Section2D for FiberSection2D {
         self.deformation = [0.0; 2];
         self.force = [0.0; 2];
         self.tangent = [[0.0; 2]; 2];
+        self.c_deformation = [0.0; 2];
+        self.c_force = [0.0; 2];
+        self.c_tangent = [[0.0; 2]; 2];
         Ok(())
     }
 
@@ -467,6 +486,10 @@ mod tests {
         s.commit_state().unwrap();
         s.set_trial_deformation([0.0, 0.02]).unwrap();
         s.revert_to_last_commit().unwrap();
+        // 截面自身的查询态（deformation / force / tangent）也回到 commit 时刻（不是 trial 值）
+        assert_eq!(s.deformation(), [0.0, 0.01]);
+        assert_eq!(s.force(), [0.0, 20.0]);
+        assert_eq!(s.tangent(), [[2000.0, 0.0], [0.0, 2000.0]]);
         s.set_trial_deformation([0.0, 0.01]).unwrap();
         assert!((s.force()[1] - 20.0).abs() < 1e-9);
     }

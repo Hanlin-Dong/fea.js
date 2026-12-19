@@ -65,6 +65,10 @@ pub struct ElasticBeamColumn3D {
     basic_deformation: [f64; NDOF],
     basic_force: [f64; NDOF],
     force_global: [f64; NDOF],
+    // 最近一次 commit 的快照（revert_to_last_commit 恢复查询缓存）
+    c_basic_deformation: [f64; NDOF],
+    c_basic_force: [f64; NDOF],
+    c_force_global: [f64; NDOF],
 }
 
 impl ElasticBeamColumn3D {
@@ -120,6 +124,9 @@ impl ElasticBeamColumn3D {
             basic_deformation: [0.0; NDOF],
             basic_force: [0.0; NDOF],
             force_global: [0.0; NDOF],
+            c_basic_deformation: [0.0; NDOF],
+            c_basic_force: [0.0; NDOF],
+            c_force_global: [0.0; NDOF],
         })
     }
 
@@ -277,6 +284,9 @@ impl Clone for ElasticBeamColumn3D {
             basic_deformation: self.basic_deformation,
             basic_force: self.basic_force,
             force_global: self.force_global,
+            c_basic_deformation: self.c_basic_deformation,
+            c_basic_force: self.c_basic_force,
+            c_force_global: self.c_force_global,
         }
     }
 }
@@ -393,16 +403,24 @@ impl Element for ElasticBeamColumn3D {
     }
 
     fn commit_state(&mut self) -> Result<(), FeaError> {
+        self.c_basic_deformation = self.basic_deformation;
+        self.c_basic_force = self.basic_force;
+        self.c_force_global = self.force_global;
         Ok(())
     }
 
     fn revert_to_last_commit(&mut self) -> Result<(), FeaError> {
-        self.clear_cache();
+        self.basic_deformation = self.c_basic_deformation;
+        self.basic_force = self.c_basic_force;
+        self.force_global = self.c_force_global;
         Ok(())
     }
 
     fn revert_to_start(&mut self) -> Result<(), FeaError> {
         self.clear_cache();
+        self.c_basic_deformation = [0.0; NDOF];
+        self.c_basic_force = [0.0; NDOF];
+        self.c_force_global = [0.0; NDOF];
         Ok(())
     }
 

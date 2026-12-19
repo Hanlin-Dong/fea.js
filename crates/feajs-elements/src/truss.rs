@@ -24,6 +24,9 @@ pub struct Truss {
     elongation: f64,
     length: f64,
     dir: [f64; 3],
+    // 最近一次 commit 的快照（revert_to_last_commit 恢复查询缓存）
+    c_axial: f64,
+    c_elongation: f64,
 }
 
 impl Truss {
@@ -67,6 +70,8 @@ impl Truss {
             elongation: 0.0,
             length: 0.0,
             dir: [0.0; 3],
+            c_axial: 0.0,
+            c_elongation: 0.0,
         })
     }
 
@@ -140,6 +145,8 @@ impl Clone for Truss {
             elongation: self.elongation,
             length: self.length,
             dir: self.dir,
+            c_axial: self.c_axial,
+            c_elongation: self.c_elongation,
         }
     }
 }
@@ -225,17 +232,25 @@ impl Element for Truss {
     }
 
     fn commit_state(&mut self) -> Result<(), FeaError> {
-        self.material.commit_state()
+        self.material.commit_state()?;
+        self.c_axial = self.axial;
+        self.c_elongation = self.elongation;
+        Ok(())
     }
 
     fn revert_to_last_commit(&mut self) -> Result<(), FeaError> {
-        self.material.revert_to_last_commit()
+        self.material.revert_to_last_commit()?;
+        self.axial = self.c_axial;
+        self.elongation = self.c_elongation;
+        Ok(())
     }
 
     fn revert_to_start(&mut self) -> Result<(), FeaError> {
         self.material.revert_to_start()?;
         self.axial = 0.0;
         self.elongation = 0.0;
+        self.c_axial = 0.0;
+        self.c_elongation = 0.0;
         Ok(())
     }
 

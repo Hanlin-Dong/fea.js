@@ -146,6 +146,21 @@ pub fn run_static_step(
     load_vector: &[f64],
     solver: SolverKind,
 ) -> Result<RunStats, FeaError> {
+    match run_static_step_inner(domain, load_vector, solver) {
+        Ok(stats) => Ok(stats),
+        Err(e) => {
+            // 任何失败（求解奇异 / 状态确定错误等）→ 回滚到上一收敛步（节点 + 单元查询缓存）
+            domain.revert_to_last_commit()?;
+            Err(e)
+        }
+    }
+}
+
+fn run_static_step_inner(
+    domain: &mut Domain,
+    load_vector: &[f64],
+    solver: SolverKind,
+) -> Result<RunStats, FeaError> {
     let ndf = domain.ndf;
     let order: Vec<Tag> = domain.node_order();
     let ndof = order.len() * ndf;
@@ -222,6 +237,22 @@ pub fn run_newton_step(
     solver: SolverKind,
     algorithm: Algorithm,
 ) -> Result<RunStats, FeaError> {
+    match run_newton_step_inner(domain, load_vector, solver, algorithm) {
+        Ok(stats) => Ok(stats),
+        Err(e) => {
+            // 不收敛 / 求解奇异 / 状态确定错误 → 统一回滚到上一收敛步
+            domain.revert_to_last_commit()?;
+            Err(e)
+        }
+    }
+}
+
+fn run_newton_step_inner(
+    domain: &mut Domain,
+    load_vector: &[f64],
+    solver: SolverKind,
+    algorithm: Algorithm,
+) -> Result<RunStats, FeaError> {
     let (tol, max_iter, modified) = match algorithm {
         Algorithm::NewtonRaphson { tol, max_iter } => (tol, max_iter, false),
         Algorithm::ModifiedNewton { tol, max_iter } => (tol, max_iter, true),
@@ -292,13 +323,7 @@ pub fn run_newton_step(
                 trip.push((a, b, *v));
             }
         }
-        let du = match feajs_numerics::solve(solver, nfree, &trip, &rhs) {
-            Ok(v) => v,
-            Err(e) => {
-                domain.revert_to_last_commit()?;
-                return Err(e);
-            }
-        };
+        let du = feajs_numerics::solve(solver, nfree, &trip, &rhs)?;
 
         // ---- u ← u + Δu ----
         let mut norm2 = 0.0f64;
@@ -321,8 +346,7 @@ pub fn run_newton_step(
     }
 
     if !converged {
-        // 不收敛 → 回滚到上一收敛步
-        domain.revert_to_last_commit()?;
+        // 不收敛 → 由外层包装回滚到上一收敛步
         return Err(FeaError::Convergence {
             iter: iterations,
             norm: last_norm,
@@ -372,6 +396,30 @@ pub enum Integrator {
 /// 返回 `(RunStats, t_final)`。不收敛 / 求解失败 → 回滚 + 错误。
 #[allow(clippy::too_many_arguments)]
 pub fn run_disp_ctrl_step<F>(
+    domain: &mut Domain,
+    load_fn: &F,
+    t0: f64,
+    node: Tag,
+    dof: usize,
+    incr: f64,
+    solver: SolverKind,
+    algorithm: Algorithm,
+) -> Result<(RunStats, f64), FeaError>
+where
+    F: Fn(f64) -> Result<(Vec<f64>, Vec<f64>), FeaError>,
+{
+    match run_disp_ctrl_step_inner(domain, load_fn, t0, node, dof, incr, solver, algorithm) {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            // 不收敛 / 求解奇异 / 状态确定错误 → 统一回滚到上一收敛步
+            domain.revert_to_last_commit()?;
+            Err(e)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_disp_ctrl_step_inner<F>(
     domain: &mut Domain,
     load_fn: &F,
     t0: f64,
@@ -508,13 +556,7 @@ where
                 }
             }
         }
-        let du = match feajs_numerics::solve(solver, nfree, &trip, &rhs) {
-            Ok(v) => v,
-            Err(e) => {
-                domain.revert_to_last_commit()?;
-                return Err(e);
-            }
-        };
+        let du = feajs_numerics::solve(solver, nfree, &trip, &rhs)?;
         // ---- 更新 u（受控 dof 除外）与 t ----
         let dt = du[c_col];
         for (i, tag) in order.iter().enumerate() {
@@ -534,7 +576,6 @@ where
     }
 
     if !converged {
-        domain.revert_to_last_commit()?;
         return Err(FeaError::Convergence {
             iter: iterations,
             norm: last_norm,

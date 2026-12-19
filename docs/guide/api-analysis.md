@@ -13,7 +13,8 @@ const a = m.analysis("static", { solver: "bandSPD" });
 | `opts.integrator` | `LoadControl` \| `DisplacementControl` | `new LoadControl({ stepSize: 1 })` | 荷载控制：每步 `t += stepSize`；位移控制：每步受控 dof `+= step`、`t` 由平衡解出（**M2-03**） |
 | `opts.algorithm` | `Linear` \| `NewtonRaphson` \| `ModifiedNewton` | `new Linear()` | 线性一次求解，或 Newton 迭代（见下） |
 
-> `opts.numberer` / `opts.constraints`：M1 未实现 → `unimplemented`（不会静默忽略）。
+> `opts.numberer` / `opts.constraints`：未实现 → `unimplemented`（不会静默忽略）。
+> **未知选项键**（不在 `solver` / `integrator` / `algorithm` / `numberer` / `constraints` 内）→ `FeaError("badArgs")`（值为 `undefined` 的键忽略）。
 > 未知 solver 字符串 / 未知 `integrator` / `algorithm` 类型 → `FeaError("badArgs")`；
 > 已知但未实现（`Newmark` / `HHT` / `TRBDF2` / `KrylovNewton` …）→ `unimplemented`；`DisplacementControl` 已在 M2-03 支持（见下）。
 
@@ -131,11 +132,12 @@ m.systemMatrix();       // { n, values, rowIndices, colIndices } 全局切线刚
 | `m.analysis("static", { solver: "nope" })` | `badArgs` |
 | `m.analysis("static", { algorithm: { kind: "NewtonRaphson" } })` | `unimplemented`（M1 只支持 `new Linear()`） |
 | `m.analysis("static", { integrator: { kind: "Newmark" } })` | `unimplemented` |
+| `m.analysis("static", { bogus: 1 })` | `badArgs`（未知选项，不静默忽略） |
 | `m.analysis("static", { numberer: "rcm" })` / `{ constraints: "plain" }` | `unimplemented`（rcm 暂缓） |
 | `new LoadControl({ stepSize: 0 })` / `{ stepSize: NaN }` | `badArgs` / `nonFinite` |
 | `m.analysis("static", { integrator: 42 })` | `badArgs` |
 | `a.run(1)`（约束不足） | `singular` |
-| `a.run(1)`（Newton / DC 不收敛） | `convergence`（状态回滚到上一收敛步） |
+| `a.run(1)`（Newton / DC 不收敛） | `convergence`（节点位移、材料/截面状态与 `basicForce` / `basicDeformation` / `force` / `sectionForce` 等 ElementRef 查询全部回滚到上一收敛步） |
 | `new DisplacementControl({ step: 0 })` / `step: NaN` | `badArgs` / `nonFinite` |
 | `analysis({ integrator: DC })` 的 `dof` 越界或未知名 | `badArgs` |
 | DC 的受控 dof 是固定 dof | `badArgs`（`run` 时） |

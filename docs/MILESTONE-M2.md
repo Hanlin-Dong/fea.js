@@ -53,22 +53,22 @@
 - **PDelta2D**：基本系统同 Linear；`f += (N/L)Δh`、`K += (N/L) h hᵀ`，`h=[s,−c,0,−s,c,0]`，`Δ=h·d=v_j'−v_i'`；`N` = 当前基本轴力（拉正；force beam 取收敛 `Q[0]`）；切线不含 `∂N/∂d`（同 OpenSees）。
 - **Linear3D / ElasticBeamColumn3D**：`x=(pj−pi)/L`、`z=normalize(vecxz−(vecxz·x)x)`、`y=z×x`；`T=diag(R,R,R,R)`；局部 12 元杆端力 = OpenSees `localForce`（`[0]=−N`）。
 - **DisplacementControl**：`t` 为未知量，增广方程 `KΔu − (dP/dt)Δt = R`，`‖R‖₂<tol`；`Algorithm::Linear` 与 DC 组合 → `badArgs`。
-- **不收敛回滚**：`Analysis.run` 失败时节点位移、各积分点截面/纤维状态、`time` 全部回到上一收敛步。
+- **失败回滚（含查询缓存）**：`Analysis.run` 任何失败（不收敛 / 求解奇异 / 状态确定错误）→ 节点位移、各积分点截面/纤维状态、`time` 以及**单元查询缓存**（`basicForce` / `basicDeformation` / `force` / `sectionForce` / `sectionDeformation` / `axialForce`）全部回到上一收敛步——各单元 `commit_state` 存查询快照、`revert_to_last_commit` 恢复（不是清零、也不是失败 trial 值）。
 
 ## 5. 测试与验证（M2 收尾实测，2026-12-19）
 
 | 项 | 结果 |
 |---|---|
-| `cargo test --workspace` | **142 passed, 0 failed**（各 crate 单元测试 40+… + api 集成 15 个测试文件 + wasm；api 集成见下） |
+| `cargo test --workspace` | **147 passed, 0 failed**（lib 单测 95 + api 集成 14 文件 52；api 集成见下） |
 | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
 | `cargo fmt --all --check` | clean |
-| `pnpm test`（vitest 5.1.2） | **13 files / 68 tests passed** |
+| `pnpm test`（vitest 5.1.2） | **14 files / 74 tests passed** |
 | `pnpm build:js` | wasm node + web 双 target 构建通过 |
 | `node examples/*.js` | **12 个示例** 全部可跑（输出见 `examples/README.md`） |
 | oracle 用例 | `oracle/cases/L2_*.py` 9 个（beam2d · steel01 · moment_curvature · pushover · materials · force_beam · pdelta · beam3d · concrete02） |
 
-API 集成测试文件（15）：`l1_example1_1` 3 · `l1_multistep` 4 · `l1_queries` 5 · `l1_truss_3d` 1 · `l2_beam2d` 5 · `l2_steel01` 5 · `l2_moment_curvature` 3 · `l2_pushover` 3 · `l2_materials` 2 · `l2_force_beam` 3 · `l2_pdelta` 7 · `l2_beam3d` 4 · `l2_concrete02` 2。
-JS 测试（13 文件）：`l1_*` 4 文件 + `l2_{beam2d,steel01,moment_curvature,pushover,materials,force_beam,pdelta,beam3d,concrete02}` 9 文件。
+API 集成测试文件（14）：`l1_example1_1` 3 · `l1_multistep` 4 · `l1_queries` 5 · `l1_truss_3d` 1 · `l2_beam2d` 5 · `l2_steel01` 5 · `l2_moment_curvature` 3 · `l2_pushover` 3 · `l2_materials` 2 · `l2_force_beam` 3 · `l2_pdelta` 7 · `l2_beam3d` 4 · `l2_concrete02` 2 · `l2_rollback` 5（审查修订回归）。
+JS 测试（14 文件）：`l1_*` 4 文件 + `l2_{beam2d,steel01,moment_curvature,pushover,materials,force_beam,pdelta,beam3d,concrete02,rollback}` 10 文件。
 
 ## 6. 已知缺口 / 推迟（诚实清单）
 
@@ -86,3 +86,24 @@ JS 测试（13 文件）：`l1_*` 4 文件 + `l2_{beam2d,steel01,moment_curvatur
 1. 动力分析骨架（Newmark/HHT + 质量矩阵 + Rayleigh 阻尼）——M3 主线（见 `docs/00-开发路径.md` §3e）。
 2. 趁 M3 重构装配层时一并做：约束处理器抽象（transformation / penalty）+ `equalDOF`、`ZeroLength` 弹簧类。
 3. backlog 材料：`Hysteretic`（三线性骨架 + 捏缩/损伤，需要 spec + golden）。
+
+---
+
+## 8. 独立审查（本机 Codex CLI，2026-12-19）与修订
+
+**方式**：`codex exec -s danger-full-access -m auto/deepseek-v4.1-flash` 在 `D:/OpenSeesRust` 做只读独立审计（只允许读 + 跑验证命令；`git status` 审前审后均 clean、HEAD 不变）：亲自重跑全量 gates、9 个 `oracle/cases/L2_*.py` 独立进程对拍（**9/9 diff=0**，openseespy 3.8.0.0）、9 类非 golden 黑盒抽查（材料/斜梁/斜 3D 梁/斜柱 PDelta/自定义 patch+Steel01+Lobatto4 的 Disp/Force 梁/偏心 CircPatch 零长度截面：位移误差 ≤2.8e−17、N/T 误差 ≤1.9e−8）、clean-room 检查（60 个新源文件 SPDX 齐全；无 OpenSees 源码/版权头拷贝）。
+
+**结论**：`有实质缺陷（置信度：高）` —— 数值/golden 全对，但 `Analysis.run` 失败后的回滚未覆盖公开的 `ElementRef` 查询 API（违反本报告 §4 与 `docs/00` 的“状态完整回滚”承诺）。
+
+| 级别 | 发现 | 处置 |
+|---|---|---|
+| Major | 失败步回滚后 `ElementRef` 查询返回零值或失败 trial 状态：Disp/Force 梁 `revert` 清零缓存、弹性梁 no-op/清缓存、`ZeroLengthSection`/`FiberSection` 只回滚纤维材料未回滚自身 `deformation/force/tangent`（复现：Disp 梁第 2 步失败后 `basicForce` 由 `[0,5940,0]` 变 0；`ZeroLengthSection` 返回失败 trial 值） | **已修**：各单元/截面 `commit_state` 存查询快照（`c_*`），`revert_to_last_commit` 恢复（Disp/Force 2D、Elastic 2D/3D、`ZeroLengthSection`、`Truss`、`FiberSection2D`）；`static_analysis` 三个入口（`run_static_step`/`run_newton_step`/`run_disp_ctrl_step`）加外层包装：任何错误（不收敛/奇异/状态确定错误）统一回滚。回归：`crates/feajs-api/tests/l2_rollback.rs` 5 + `tests/js/l2_rollback.test.ts` 6 + 既有单元测试更新 |
+| Minor | 非法节点句柄：`ZeroLengthSection` 抛非 `FeaError` 的 wasm 类型错误；`Truss` 接受 `{tag:1}` 裸对象 | **已修**：facade `ZeroLengthSection` 校验 `instanceof Node`；wasm `node_tag_from` 要求 wasm `Node` 实例（`__wbg_ptr`），Truss/ElasticBeamColumn2D/3D/DisplacementControl 统一 `badArgs` |
+| Minor | `Steel02` 允许 `cR2 = 0` 但 `R=R0(1−cR1·ξ/(cR2+ξ))` 在 ξ=0 时 0/0 → 首步 `nonFinite` | **已修**：校验收紧为 `cR2 > 0`（`badArgs`）+ spec/guide 同步（OpenSeesPy 3.8.0 同参数也失败，现契约明确） |
+| Minor | 未知 `analysis` 选项被静默忽略，与 README“绝不静默忽略”不符 | **已修**：`Model.analysis` 白名单（`solver/integrator/algorithm/numberer/constraints`），其他键 → `badArgs`（值为 `undefined` 的忽略）；`numberer/constraints` 仍 `unimplemented` |
+| Minor | 文档过时：M2 报告两处 API 测试文件数 15（实 13→加回归后 14）、`README.md` 进度行“M2 进行中 / Rust 95 / vitest 47 / examples 8”、`docs/00` 阶段“M1 进行中” | **已修**：更新为 14 / 147 / 74 / 12 及 M2 完成状态 |
+| Nit | wasm 错误文案残留 “M1 supports only… / M1 uses plain numbering…” | **已修**：改为 “only \"static\" is supported” / “not implemented yet (plain numbering + plain constraints only)” |
+| Nit | `docs/adr/0004-wasm-binding.md` 尾部多余空行（`git diff --check`） | **已修** |
+| Nit | `rg -i opensees` 命中源码/测试注释（25+23+2 文件） | **保留**：均为 “oracle（openseespy 黑盒）对拍/语义对照” 说明，非源码拷贝、非对外 API/命名；clean-room 五条未被违反（见 `docs/03` §5） |
+
+**修订后验证**：`cargo fmt --all --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓ · `cargo test --workspace` **147 passed, 0 failed** · `pnpm build:js` ✓ · `pnpm test` **14 files / 74 tests passed** · `node examples/*.js` **12/12** · `git status` clean。修订提交见下（`git log`）。

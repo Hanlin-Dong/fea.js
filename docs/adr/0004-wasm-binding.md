@@ -96,4 +96,3 @@
 - `MatSpec` 增 `Concrete02` 变体（`from_js` 用 `opt_f64(...).unwrap_or(缺省)` 读可选参数）——`Truss` 与 patch/layer 自动可用。
 - `feajs-materials` 增 dev-dependency `serde_json = "1"`（`concrete02` 单测直接读 `tests/golden/L2_concrete02.json` 的 41 点材料路径）。
 - 错误模型不变；`Concrete02` 结构字段较多，`new(...)` 7 参数 → `#[allow(clippy::too_many_arguments)]`。
-

@@ -56,7 +56,7 @@ pub struct Steel02 {
 }
 
 impl Steel02 {
-    /// `Fy > 0`、`E > 0`、`0 ≤ b < 1`、`R0 > 0`、`cR1 ≥ 0`、`cR2 ≥ 0`；NaN/Inf → `nonFinite`。
+    /// `Fy > 0`、`E > 0`、`0 ≤ b < 1`、`R0 > 0`、`cR1 ≥ 0`、`cR2 > 0`（`cR2+ξ` 为分母，ξ 可为 0）；NaN/Inf → `nonFinite`。
     pub fn new(fy: f64, e0: f64, b: f64, r0: f64, cr1: f64, cr2: f64) -> Result<Self, FeaError> {
         for (name, v) in [
             ("Fy", fy),
@@ -90,9 +90,10 @@ impl Steel02 {
                 "Steel02: R0 must be > 0, got {r0}"
             )));
         }
-        if cr1 < 0.0 || cr2 < 0.0 {
+        if cr1 < 0.0 || cr2 <= 0.0 {
+            // cR2 是 R 退化公式分母项 `cR2 + ξ` 的常数（ξ≥0，首次进入弹塑性分支时 ξ 可为 0）→ 必须 > 0
             return Err(FeaError::bad_args(format!(
-                "Steel02: cR1/cR2 must be >= 0, got cR1={cr1}, cR2={cr2}"
+                "Steel02: cR1 must be >= 0 and cR2 must be > 0, got cR1={cr1}, cR2={cr2}"
             )));
         }
         let ey = fy / e0;

@@ -103,7 +103,7 @@ const s2 = new Steel02({ Fy: 60, E: 29000, b: 0.01, R0: 18, cR1: 0.9, cR2: 0.1 }
 | `b` | `number` | 屈服后切线比，`0 ≤ b < 1` |
 | `R0` | `number` | 过渡曲率（默认 15，`> 0`） |
 | `cR1` | `number` | 曲率软化参数（默认 0.925，`≥ 0`） |
-| `cR2` | `number` | 曲率软化参数（默认 0.15，`≥ 0`） |
+| `cR2` | `number` | 曲率软化参数（默认 0.15，`> 0`：`cR2+ξ` 是分母） |
 
 getters：`Fy` · `E` · `b` · `R0` · `cR1` · `cR2` · `kind = "Steel02"`。
 
@@ -122,7 +122,7 @@ Et  = [ b + (1−b)/(1+|ε*|^R)^{1+1/R} ]·(σ_0 − σ_r)/(ε_0 − ε_r)
 - 各向同性硬化参数 `a1..a4`、`sigInit` **未暴露**（= OpenSees 默认 `a1 = 0`，关闭）。
 - OpenSeesPy 30 点循环实测（σ / Et 1e-8 内一致）见 spec M2-05a §2；单杆循环 golden 同 `L2_materials.json`。
 
-**错误**：`Fy ≤ 0` / `E ≤ 0` / `b ∉ [0,1)` / `R0 ≤ 0` / `cR1 < 0` / `cR2 < 0` → `badArgs`；NaN/Inf → `nonFinite`。
+**错误**：`Fy ≤ 0` / `E ≤ 0` / `b ∉ [0,1)` / `R0 ≤ 0` / `cR1 < 0` / `cR2 ≤ 0` → `badArgs`；NaN/Inf → `nonFinite`。
 
 ## `Concrete02` — Kent–Scott–Park 混凝土 + 线性受拉软化 + 循环退化（**M2-05c**）
 

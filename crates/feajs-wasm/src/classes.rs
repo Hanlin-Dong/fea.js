@@ -262,7 +262,7 @@ impl Model {
     pub fn analysis(&self, kind: &str, opts: Option<JsValue>) -> Result<Analysis, JsValue> {
         if kind != "static" {
             return Err(to_js_err(FeaError::Unimplemented(format!(
-                "analysis type {kind:?}: M1 supports only \"static\""
+                "analysis type {kind:?}: only \"static\" is supported"
             ))));
         }
         let mut solver = SolverKind::BandGeneral;
@@ -274,6 +274,25 @@ impl Model {
         };
         if let Some(o) = opts {
             if !o.is_undefined() && !o.is_null() {
+                // 白名单：未知选项 → badArgs（不静默忽略）；numberer / constraints 识别但未实现 → unimplemented
+                let obj: &js_sys::Object = o.unchecked_ref();
+                for k in js_sys::Object::keys(obj).iter() {
+                    if let Some(key) = k.as_string() {
+                        let known = matches!(
+                            key.as_str(),
+                            "solver" | "integrator" | "algorithm" | "numberer" | "constraints"
+                        );
+                        if !known {
+                            let v = js_sys::Reflect::get(&o, &JsValue::from_str(&key))
+                                .unwrap_or(JsValue::UNDEFINED);
+                            if !v.is_undefined() {
+                                return Err(to_js_err(FeaError::bad_args(format!(
+                                    "analysis: unknown option {key:?} (supported: solver, integrator, algorithm)"
+                                ))));
+                            }
+                        }
+                    }
+                }
                 if let Some(s) = get_prop(&o, "solver") {
                     let s = s.as_string().ok_or_else(|| {
                         to_js_err(FeaError::bad_args("analysis: solver must be a string"))
@@ -362,7 +381,7 @@ impl Model {
                 for key in ["numberer", "constraints"] {
                     if get_prop(&o, key).is_some() {
                         return Err(to_js_err(FeaError::Unimplemented(format!(
-                            "analysis option {key:?}: M1 uses plain numbering + plain constraints only"
+                            "analysis option {key:?}: not implemented yet (plain numbering + plain constraints only)"
                         ))));
                     }
                 }
@@ -880,6 +899,17 @@ impl Truss {
 }
 
 fn node_tag_from(v: &JsValue, what: &str) -> Result<i32, FeaError> {
+    // 必须是 wasm `Node` 实例（wasm-bindgen 实例带内部指针 `__wbg_ptr`）；拒绝 `{ tag: 1 }` 之类裸对象
+    let is_node_instance = js_sys::Reflect::get(v, &JsValue::from_str("__wbg_ptr"))
+        .ok()
+        .and_then(|p| p.as_f64())
+        .map(|p| p != 0.0)
+        .unwrap_or(false);
+    if !is_node_instance {
+        return Err(FeaError::bad_args(format!(
+            "{what} must be a Node handle returned by addNode()"
+        )));
+    }
     match get_prop(v, "tag").and_then(|t| t.as_f64()) {
         Some(t) if t.fract() == 0.0 => Ok(t as i32),
         _ => Err(FeaError::bad_args(format!(

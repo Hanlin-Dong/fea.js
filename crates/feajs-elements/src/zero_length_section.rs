@@ -23,6 +23,10 @@ pub struct ZeroLengthSection {
     deformation: [f64; 2],
     force: [f64; 2],
     tangent: [[f64; 2]; 2],
+    // 最近一次 commit 的快照（revert_to_last_commit 恢复查询缓存）
+    c_deformation: [f64; 2],
+    c_force: [f64; 2],
+    c_tangent: [[f64; 2]; 2],
 }
 
 impl ZeroLengthSection {
@@ -41,6 +45,9 @@ impl ZeroLengthSection {
             deformation: [0.0; 2],
             force: [0.0; 2],
             tangent: [[0.0; 2]; 2],
+            c_deformation: [0.0; 2],
+            c_force: [0.0; 2],
+            c_tangent: [[0.0; 2]; 2],
         })
     }
 
@@ -81,6 +88,9 @@ impl Clone for ZeroLengthSection {
             deformation: self.deformation,
             force: self.force,
             tangent: self.tangent,
+            c_deformation: self.c_deformation,
+            c_force: self.c_force,
+            c_tangent: self.c_tangent,
         }
     }
 }
@@ -160,11 +170,20 @@ impl Element for ZeroLengthSection {
     }
 
     fn commit_state(&mut self) -> Result<(), FeaError> {
-        self.section.commit_state()
+        self.section.commit_state()?;
+        self.c_deformation = self.deformation;
+        self.c_force = self.force;
+        self.c_tangent = self.tangent;
+        Ok(())
     }
 
     fn revert_to_last_commit(&mut self) -> Result<(), FeaError> {
-        self.section.revert_to_last_commit()
+        self.section.revert_to_last_commit()?;
+        // 恢复最近 commit 的变形/力/切线（不是保留失败 trial 值）
+        self.deformation = self.c_deformation;
+        self.force = self.c_force;
+        self.tangent = self.c_tangent;
+        Ok(())
     }
 
     fn revert_to_start(&mut self) -> Result<(), FeaError> {
@@ -172,6 +191,9 @@ impl Element for ZeroLengthSection {
         self.deformation = [0.0; 2];
         self.force = [0.0; 2];
         self.tangent = [[0.0; 2]; 2];
+        self.c_deformation = [0.0; 2];
+        self.c_force = [0.0; 2];
+        self.c_tangent = [[0.0; 2]; 2];
         Ok(())
     }
 

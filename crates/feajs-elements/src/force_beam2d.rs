@@ -46,6 +46,11 @@ pub struct ForceBeamColumn2D {
     tangent_global: [[f64; NDOF]; NDOF],
     section_deformations: Vec<[f64; 2]>,
     section_forces: Vec<[f64; 2]>,
+    // 最近一次 commit 的查询缓存快照（revert_to_last_commit 恢复）
+    c_force_global: [f64; NDOF],
+    c_tangent_global: [[f64; NDOF]; NDOF],
+    c_section_deformations: Vec<[f64; 2]>,
+    c_section_forces: Vec<[f64; 2]>,
 }
 
 fn transform_matrix(c: f64, s: f64) -> [[f64; NDOF]; NDOF] {
@@ -232,6 +237,10 @@ impl ForceBeamColumn2D {
             tangent_global: [[0.0; NDOF]; NDOF],
             section_deformations: vec![[0.0; 2]; n],
             section_forces: vec![[0.0; 2]; n],
+            c_force_global: [0.0; NDOF],
+            c_tangent_global: [[0.0; NDOF]; NDOF],
+            c_section_deformations: vec![[0.0; 2]; n],
+            c_section_forces: vec![[0.0; 2]; n],
         })
     }
 
@@ -339,6 +348,10 @@ impl Clone for ForceBeamColumn2D {
             tangent_global: self.tangent_global,
             section_deformations: self.section_deformations.clone(),
             section_forces: self.section_forces.clone(),
+            c_force_global: self.c_force_global,
+            c_tangent_global: self.c_tangent_global,
+            c_section_deformations: self.c_section_deformations.clone(),
+            c_section_forces: self.c_section_forces.clone(),
         }
     }
 }
@@ -601,6 +614,10 @@ impl Element for ForceBeamColumn2D {
         self.c_basic_force = self.basic_force;
         self.c_basic_deformation = self.basic_deformation;
         self.c_kb = self.k_b;
+        self.c_force_global = self.force_global;
+        self.c_tangent_global = self.tangent_global;
+        self.c_section_deformations = self.section_deformations.clone();
+        self.c_section_forces = self.section_forces.clone();
         Ok(())
     }
 
@@ -608,7 +625,14 @@ impl Element for ForceBeamColumn2D {
         for s in self.sections.iter_mut() {
             s.revert_to_last_commit()?;
         }
-        self.clear_cache();
+        // 恢复最近 commit 的查询缓存（不是清零、也不是保留失败 trial 值）
+        self.basic_force = self.c_basic_force;
+        self.basic_deformation = self.c_basic_deformation;
+        self.k_b = self.c_kb;
+        self.force_global = self.c_force_global;
+        self.tangent_global = self.c_tangent_global;
+        self.section_deformations = self.c_section_deformations.clone();
+        self.section_forces = self.c_section_forces.clone();
         Ok(())
     }
 
@@ -620,6 +644,14 @@ impl Element for ForceBeamColumn2D {
         self.c_basic_deformation = [0.0; 3];
         self.c_kb = [[0.0; 3]; 3];
         self.k_b = [[0.0; 3]; 3];
+        self.c_force_global = [0.0; NDOF];
+        self.c_tangent_global = [[0.0; NDOF]; NDOF];
+        for e in self.c_section_deformations.iter_mut() {
+            *e = [0.0; 2];
+        }
+        for f in self.c_section_forces.iter_mut() {
+            *f = [0.0; 2];
+        }
         self.clear_cache();
         Ok(())
     }
@@ -815,12 +847,13 @@ mod tests {
         el.update(&mut ctx1).unwrap();
         let q1 = el.basic_force();
         assert!((q1[0] - 22.0).abs() < 1e-7, "N1 = {}", q1[0]);
-        // revert 清缓存；回到 committed 位移重新 update → N=3
+        // revert → 查询缓存回到最近 commit 的 q0（不是清零、也不是失败 trial 的 q1）；重新 update → 仍为 q0
         let mut ns = nodes(100.0, 0.0);
         ns.get_mut(&2).unwrap().disp[0] = 0.15;
         let mut ctx = ctx_of(&mut ns);
         el.revert_to_last_commit().unwrap();
-        assert_eq!(el.basic_force(), [0.0; 3]);
+        assert_eq!(el.basic_force(), q0);
+        assert_eq!(el.basic_deformation(), [0.15, 0.0, 0.0]);
         el.update(&mut ctx).unwrap();
         let q2 = el.basic_force();
         assert!((q2[0] - q0[0]).abs() < 1e-8, "N after revert = {}", q2[0]);

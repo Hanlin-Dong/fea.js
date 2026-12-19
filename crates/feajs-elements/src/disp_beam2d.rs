@@ -37,6 +37,13 @@ pub struct DispBeamColumn2D {
     tangent_global: [[f64; NDOF]; NDOF],
     section_deformations: Vec<[f64; 2]>,
     section_forces: Vec<[f64; 2]>,
+    // 最近一次 commit 的快照（revert_to_last_commit 恢复查询缓存，与节点/材料回滚一致）
+    c_basic_deformation: [f64; 3],
+    c_basic_force: [f64; 3],
+    c_force_global: [f64; NDOF],
+    c_tangent_global: [[f64; NDOF]; NDOF],
+    c_section_deformations: Vec<[f64; 2]>,
+    c_section_forces: Vec<[f64; 2]>,
 }
 
 /// 6×6 变换 `T`：`u_local = T u_global`（与 `ElasticBeamColumn2D` 相同）。
@@ -89,6 +96,12 @@ impl DispBeamColumn2D {
             tangent_global: [[0.0; NDOF]; NDOF],
             section_deformations: vec![[0.0; 2]; n],
             section_forces: vec![[0.0; 2]; n],
+            c_basic_deformation: [0.0; 3],
+            c_basic_force: [0.0; 3],
+            c_force_global: [0.0; NDOF],
+            c_tangent_global: [[0.0; NDOF]; NDOF],
+            c_section_deformations: vec![[0.0; 2]; n],
+            c_section_forces: vec![[0.0; 2]; n],
         })
     }
 
@@ -199,6 +212,12 @@ impl Clone for DispBeamColumn2D {
             tangent_global: self.tangent_global,
             section_deformations: self.section_deformations.clone(),
             section_forces: self.section_forces.clone(),
+            c_basic_deformation: self.c_basic_deformation,
+            c_basic_force: self.c_basic_force,
+            c_force_global: self.c_force_global,
+            c_tangent_global: self.c_tangent_global,
+            c_section_deformations: self.c_section_deformations.clone(),
+            c_section_forces: self.c_section_forces.clone(),
         }
     }
 }
@@ -384,6 +403,13 @@ impl Element for DispBeamColumn2D {
         for s in self.sections.iter_mut() {
             s.commit_state()?;
         }
+        // 快照：revert_to_last_commit 恢复查询缓存用（与节点位移/材料回滚保持一致）
+        self.c_basic_deformation = self.basic_deformation;
+        self.c_basic_force = self.basic_force;
+        self.c_force_global = self.force_global;
+        self.c_tangent_global = self.tangent_global;
+        self.c_section_deformations = self.section_deformations.clone();
+        self.c_section_forces = self.section_forces.clone();
         Ok(())
     }
 
@@ -391,7 +417,13 @@ impl Element for DispBeamColumn2D {
         for s in self.sections.iter_mut() {
             s.revert_to_last_commit()?;
         }
-        self.clear_cache();
+        // 恢复最近 commit 的查询缓存（不是清零、也不是保留失败 trial 值）
+        self.basic_deformation = self.c_basic_deformation;
+        self.basic_force = self.c_basic_force;
+        self.force_global = self.c_force_global;
+        self.tangent_global = self.c_tangent_global;
+        self.section_deformations = self.c_section_deformations.clone();
+        self.section_forces = self.c_section_forces.clone();
         Ok(())
     }
 
@@ -400,6 +432,16 @@ impl Element for DispBeamColumn2D {
             s.revert_to_start()?;
         }
         self.clear_cache();
+        self.c_basic_deformation = [0.0; 3];
+        self.c_basic_force = [0.0; 3];
+        self.c_force_global = [0.0; NDOF];
+        self.c_tangent_global = [[0.0; NDOF]; NDOF];
+        for e in self.c_section_deformations.iter_mut() {
+            *e = [0.0; 2];
+        }
+        for f in self.c_section_forces.iter_mut() {
+            *f = [0.0; 2];
+        }
         Ok(())
     }
 
@@ -608,8 +650,7 @@ mod tests {
 
     #[test]
     fn nonlinear_state_rolls_back_with_revert() {
-        // 弹性截面 + 预拉伸 → 用 Schweizer? 简化：用 FiberSection2D + Elastic（无状态）验证缓存清空，
-        // 再用 FiberSection2D + Steel01 验证截面/材料状态随 revert 回滚。
+        // FiberSection2D + Steel01：验证截面/材料状态与查询缓存（basicForce 等）都随 revert 回滚到最近 commit。
         use feajs_materials::Steel01;
         let sec = FiberSection2D::new(vec![
             (
@@ -647,12 +688,18 @@ mod tests {
         el.update(&mut ctx).unwrap();
         let q1 = el.basic_force();
         assert!((q1[0] - 22.0).abs() < 1e-8, "N1 = {}", q1[0]);
-        // revert → 缓存清空；重新 update 到 committed 位移 → 回到 q0
+        // revert → 查询缓存回到最近 commit 的 q0（不是清零、也不是失败 trial 的 q1）；重新 update → 仍为 q0
         let mut ns = nodes(100.0, 0.0);
         ns.get_mut(&2).unwrap().disp[0] = 0.15;
         let mut ctx = ctx_of(&mut ns);
         el.revert_to_last_commit().unwrap();
-        assert_eq!(el.basic_force(), [0.0; 3]);
+        assert_eq!(el.basic_force(), q0);
+        assert_eq!(el.basic_deformation(), [0.15, 0.0, 0.0]);
+        assert!(
+            (el.force_global[0] + 3.0).abs() < 1e-9,
+            "f = {:?}",
+            el.force_global
+        );
         el.update(&mut ctx).unwrap();
         let q2 = el.basic_force();
         assert!((q2[0] - q0[0]).abs() < 1e-9, "N after revert = {}", q2[0]);
