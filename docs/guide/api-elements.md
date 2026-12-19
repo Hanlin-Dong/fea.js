@@ -3,7 +3,7 @@
 ## `Truss` — 2D/3D 线弹性桁架单元
 
 ```js
-new Truss({ i, j, A, material })
+new Truss({ i, j, A, material, rho?, consistent? })
 ```
 
 | 选项 | 类型 | 说明 |
@@ -11,13 +11,16 @@ new Truss({ i, j, A, material })
 | `i` | `Node` | 起点节点（`addNode` 的返回值），必须属于同一个 `Model` |
 | `j` | `Node` | 终点节点 |
 | `A` | `number` | 截面面积，有限且 `> 0` |
-| `material` | `Elastic` \| `Steel01` \| `Concrete01` | 单轴材料（`new Elastic({E})` / `new Steel01({Fy,E,b})` / `new Concrete01({...})`；按 `material.kind` 判别） |
+| `material` | `Elastic` \| `Steel01` \| … | 单轴材料（`new Elastic({E})` / `new Steel01({Fy,E,b})` / …；按 `material.kind` 判别） |
+| `rho` | `number` | 可选（**M3-02**）：质量密度，有限、`≥ 0`，缺省 `0`（无质量）；总质量 `m = rho·A·L` |
+| `consistent` | `boolean` | 可选（**M3-02**），缺省 `false` = 集中质量（每节点每平动 dof `m/2`，各向同性）；`true` = 一致质量（`m/6·[[2I, I],[I, 2I]]`） |
 
 **错误**：`A ≤ 0` → `badArgs`；`A` 为 `NaN`/`Inf` → `nonFinite`；`i`/`j` 不是 `Node` 句柄 → `badArgs`；
-`material` 不是 `Elastic`/`Steel01`/`Concrete01`（或没有 `kind`）→ `badArgs`。非线性材料（`Steel01`）需配合 `NewtonRaphson`/`ModifiedNewton` 算法（`Linear` 算法只做一次求解，不能跟踪屈服）。
+`material` 不是合法材料（或没有 `kind`）→ `badArgs`；`rho < 0` / `consistent` 非布尔 / 未知选项键 → `badArgs`；`rho` NaN/Inf → `nonFinite`。非线性材料（`Steel01`）需配合 `NewtonRaphson`/`ModifiedNewton` 算法（`Linear` 算法只做一次求解，不能跟踪屈服）。
 `addElement` 时若节点不存在 → `notFound`；若两节点重合（长度 0）→ 运行时 `badArgs`。
 
-`Truss` 是**规格对象**（只存 `i.tag`、`j.tag`、`A`、`E`）；真正的单元在 `m.addElement(truss)` 时进入模型并拿到 tag。
+`Truss` 是**规格对象**（只存 `i.tag`、`j.tag`、`A`、`E`、`rho`、`consistent`）；真正的单元在 `m.addElement(truss)` 时进入模型并拿到 tag。
+质量（M3-02）：`rho > 0` 时在时程分析里贡献单元质量矩阵 `M_e`（集中/一致，见 `docs/specs/M3-02-element-mass.md`）。
 
 ## `ElasticBeamColumn2D` — 2D 弹性梁柱单元（**M2**）
 
@@ -42,11 +45,13 @@ const el = m.addElement(new ElasticBeamColumn2D({
 | `E` | `number` | 弹性模量，`> 0` |
 | `I` | `number` | 截面惯性矩（`Iz`），`> 0` |
 | `transform` | `Linear2D` \| `PDelta2D` | 几何变换；省略 = `Linear2D`。`PDelta2D` → P-Δ 几何刚度（M2-05b，见下） |
+| `rho` | `number` | 可选（**M3-02**）：质量密度，缺省 `0`；总质量 `m = rho·A·L` |
+| `consistent` | `boolean` | 可选（**M3-02**），缺省 `false` = 集中（平动 `m/2`、转动 0）；`true` = Euler–Bernoulli 一致质量 `m/420·[…]`（无转动惯量项） |
 
 **要求模型 `ndm = 2, ndf = 3`**（dof 顺序 `[ux, uy, rz]`）；否则 `addElement` → `badArgs`。
 `A/E/I ≤ 0`、零长度 → `badArgs`；`NaN/Inf` → `nonFinite`；`transform` 未知 kind → `badArgs`；节点不存在 → `notFound`。
 
-- Euler–Bernoulli 梁（无剪切变形、无几何非线性、无质量）；局部 6×6 刚度 + 坐标变换见
+- Euler–Bernoulli 梁（无剪切变形、无几何非线性）；`rho > 0` 时含单元质量（M3-02；集中/一致，`Tᵀ M T`）；局部 6×6 刚度 + 坐标变换见
   [`docs/specs/M2-01-elastic-beam-2d.md`](../specs/M2-01-elastic-beam-2d.md)。
 - 闭合解：悬臂端力 `P` → `uy = −PL³/3EI`、`θz = −PL²/2EI`；端弯矩 `M` → `θz = ML/EI`。
 
@@ -324,7 +329,7 @@ N = (EA/L₀) · cᵀ(u_j − u_i)     受拉为正
 ```
 
 - 单元只用前 `ndm` 个平动 dof（`ndf ≥ ndm`）；转动 dof 上刚度为 0。
-- 无几何非线性（corotTruss 在 M2+）、无质量（动力在 M3）。
+- 无几何非线性（corotTruss 在 M2+）；质量：`rho` / `consistent`（M3-02，集中/一致，`m = rho·A·L`）。
 
 出处：Cook, Malkus, Plesha & Witt, *Concepts and Applications of Finite Element Analysis*, 4th ed. §3.2；
 Bathe, *Finite Element Procedures* (1996) §3.3.2。推导与测试向量见

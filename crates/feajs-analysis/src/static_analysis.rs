@@ -54,6 +54,51 @@ pub fn assemble_tangent(domain: &mut Domain) -> Result<Vec<(usize, usize, f64)>,
     Ok(triplets)
 }
 
+/// 装配全局质量矩阵三元组（完整 dof，按节点 tag 升序 × ndf 编号；对称）：节点对角质量（`Node::mass`）
+/// + 各单元质量矩阵（M3-02：`rho > 0` 的 `Truss` / `ElasticBeamColumn2D`）。重复项由求解器累加。
+pub fn assemble_mass_matrix(domain: &mut Domain) -> Result<Vec<(usize, usize, f64)>, FeaError> {
+    let ndm = domain.ndm;
+    let ndf = domain.ndf;
+    let order = domain.node_order();
+    let pos: BTreeMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
+    let mut triplets: Vec<(usize, usize, f64)> = Vec::new();
+    for (i, tag) in order.iter().enumerate() {
+        let n = domain.node(*tag)?;
+        for (d, &v) in n.mass.iter().enumerate() {
+            if v != 0.0 {
+                triplets.push((i * ndf + d, i * ndf + d, v));
+            }
+        }
+    }
+    {
+        let Domain {
+            nodes, elements, ..
+        } = domain;
+        let mut ctx = ElemCtx { nodes, ndm, ndf };
+        for el in elements.values_mut() {
+            if !el.has_mass() {
+                continue;
+            }
+            let nd = el.num_dof();
+            let mut me = Matrix::zeros(nd, nd);
+            el.mass_matrix(&mut ctx, &mut me)?;
+            let tags = el.node_tags();
+            debug_assert_eq!(tags.len() * ndf, nd);
+            for a in 0..nd {
+                let ga = pos[&tags[a / ndf]] * ndf + (a % ndf);
+                for b in 0..nd {
+                    let v = me[a][b];
+                    if v != 0.0 {
+                        let gb = pos[&tags[b / ndf]] * ndf + (b % ndf);
+                        triplets.push((ga, gb, v));
+                    }
+                }
+            }
+        }
+    }
+    Ok(triplets)
+}
+
 /// 静力步的收敛算法（M2-02）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Algorithm {

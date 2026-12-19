@@ -96,6 +96,25 @@ impl Session {
         Ok(tag)
     }
 
+    /// 带质量的 `Truss`（M3-02）：`rho` = 质量密度，`consistent` = 一致质量（`false` = 集中，默认）。
+    pub fn add_truss_with_mass(
+        &mut self,
+        i: Tag,
+        j: Tag,
+        a: f64,
+        material: Box<dyn UniaxialMaterial>,
+        rho: f64,
+        consistent: bool,
+    ) -> Result<Tag, FeaError> {
+        let tag = self.next_elem_tag;
+        let ndm = self.domain.ndm;
+        let ndf = self.domain.ndf;
+        let truss = Truss::new(tag, i, j, a, ndm, ndf, material)?.with_mass(rho, consistent)?;
+        self.domain.add_element(Box::new(truss))?;
+        self.next_elem_tag += 1;
+        Ok(tag)
+    }
+
     /// 添加 `ElasticBeamColumn2D` 单元（2D 弹性梁柱，Linear2D 变换；自动分配 tag）。
     ///
     /// 要求模型 `ndm = 2, ndf = 3`；`A/E/I` 有限且 > 0；节点存在；零长度 → `badArgs`。
@@ -113,6 +132,23 @@ impl Session {
         iz: f64,
         pdelta: bool,
     ) -> Result<Tag, FeaError> {
+        self.add_beam2d_with_mass(i, j, a, e, iz, pdelta, 0.0, false)
+    }
+
+    /// 带质量的 `ElasticBeamColumn2D`（M3-02）：`rho` = 质量密度（质量/体积），
+    /// `consistent` = 一致质量（`false` = 集中：每节点平动 `m/2`、转动 0）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_beam2d_with_mass(
+        &mut self,
+        i: Tag,
+        j: Tag,
+        a: f64,
+        e: f64,
+        iz: f64,
+        pdelta: bool,
+        rho: f64,
+        consistent: bool,
+    ) -> Result<Tag, FeaError> {
         if self.domain.ndm != 2 || self.domain.ndf != 3 {
             return Err(FeaError::bad_args(format!(
                 "ElasticBeamColumn2D requires ndm=2, ndf=3 (model has ndm={}, ndf={})",
@@ -120,7 +156,9 @@ impl Session {
             )));
         }
         let tag = self.next_elem_tag;
-        let beam = ElasticBeamColumn2D::new(tag, i, j, a, e, iz)?.with_pdelta(pdelta);
+        let beam = ElasticBeamColumn2D::new(tag, i, j, a, e, iz)?
+            .with_pdelta(pdelta)
+            .with_mass(rho, consistent)?;
         // 提前校验：节点存在 + 非零长度
         let ci = self.domain.node(i)?.coords.clone();
         let cj = self.domain.node(j)?.coords.clone();

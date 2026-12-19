@@ -277,7 +277,9 @@ export declare class PDelta2D {
   readonly kind: "PDelta2D";
 }
 export declare class Truss {
-  constructor(opts: { i: Node; j: Node; A: number; material: Elastic | Steel01 | Steel02 | ElasticPP | Concrete01 | Concrete02 });
+  constructor(opts: { i: Node; j: Node; A: number; material: Elastic | Steel01 | Steel02 | ElasticPP | Concrete01 | Concrete02; rho?: number; consistent?: boolean });
+  readonly rho: number;
+  readonly consistent: boolean;
   readonly kind: "Truss";
 }
 export declare class Linear2D {
@@ -285,7 +287,9 @@ export declare class Linear2D {
   readonly kind: "Linear2D";
 }
 export declare class ElasticBeamColumn2D {
-  constructor(opts: { i: Node; j: Node; A: number; E: number; I: number; transform?: Linear2D | PDelta2D });
+  constructor(opts: { i: Node; j: Node; A: number; E: number; I: number; transform?: Linear2D | PDelta2D; rho?: number; consistent?: boolean });
+  readonly rho: number;
+  readonly consistent: boolean;
   readonly kind: "ElasticBeamColumn2D";
 }
 export declare class Linear3D {

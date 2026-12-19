@@ -122,7 +122,8 @@ const r = a.run(1);      // 1 步：t += dt
 - 每步：Newmark 递推 → 解 `K_eff = K_t + a0·M + a1·C`（`a0 = 1/(β·dt²)`，`a1 = γ/(β·dt)`）→ 收敛后写回 `vel` / `accel` 并提交。
   `Linear` 算法一步求解（线性问题精确）；`NewtonRaphson` / `ModifiedNewton` 迭代到 `‖Δu‖₂ < tol`。
 - 任何失败（不收敛 / 奇异 / 状态错误）→ 抛 `FeaError` 并回滚：节点位移/速度/加速度、材料与截面状态、单元查询结果、时间全部回到上一收敛步。
-- 未实现：`HHT` / `TRBDF2`、`betaKinit` / `betaKcomm` 阻尼、单元自身质量（`ElasticBeamColumn2D` 的 `mass` 等后续支持）。
+- 质量矩阵 `M` = 节点对角质量（`node.mass`）+ 单元质量（`Truss` / `ElasticBeamColumn2D` 的 `rho` 与 `consistent`，`m = rho·A·L`）。
+- 未实现：`HHT` / `TRBDF2`、`betaKinit` / `betaKcomm` 阻尼、3D 梁 / 纤维梁的单元质量。
 
 ## 结果读取
 

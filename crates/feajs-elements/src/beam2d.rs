@@ -24,6 +24,9 @@ pub struct ElasticBeamColumn2D {
     e: f64,
     iz: f64,
     pdelta: bool,
+    // 质量参数（M3-02）：rho = 质量密度（0 = 无质量），consistent = 一致质量（false = 集中，默认）
+    rho: f64,
+    consistent: bool,
     // update() 缓存（查询 / 抗力用）
     basic_deformation: [f64; 3],
     basic_force: [f64; 3],
@@ -97,6 +100,8 @@ impl ElasticBeamColumn2D {
             e,
             iz,
             pdelta: false,
+            rho: 0.0,
+            consistent: false,
             basic_deformation: [0.0; 3],
             basic_force: [0.0; 3],
             force_global: [0.0; NDOF],
@@ -171,6 +176,36 @@ impl ElasticBeamColumn2D {
         self
     }
 
+    /// 质量参数（M3-02）：`rho` = 质量密度（有限、`≥ 0`；`0` = 无质量），`consistent` = 一致质量
+    /// （`false` = 集中，默认，与 OpenSees 3.8 `elasticBeamColumn -mass $rho`（不带 `-cMass`）一致）。
+    pub fn with_mass(mut self, rho: f64, consistent: bool) -> Result<Self, FeaError> {
+        if !rho.is_finite() {
+            return Err(FeaError::NonFinite(format!(
+                "ElasticBeamColumn2D {}: rho = {rho}",
+                self.tag
+            )));
+        }
+        if rho < 0.0 {
+            return Err(FeaError::bad_args(format!(
+                "ElasticBeamColumn2D {}: rho must be >= 0, got {rho}",
+                self.tag
+            )));
+        }
+        self.rho = rho;
+        self.consistent = consistent;
+        Ok(self)
+    }
+
+    /// 质量密度（M3-02；0 = 无质量）。
+    pub fn rho(&self) -> f64 {
+        self.rho
+    }
+
+    /// 是否一致质量（false = 集中）。
+    pub fn consistent(&self) -> bool {
+        self.consistent
+    }
+
     /// 当前基本变形 `[δ, θ_i', θ_j']`（最近一次 `update()` 之后有效）。
     pub fn basic_deformation(&self) -> [f64; 3] {
         self.basic_deformation
@@ -192,6 +227,8 @@ impl Clone for ElasticBeamColumn2D {
             e: self.e,
             iz: self.iz,
             pdelta: self.pdelta,
+            rho: self.rho,
+            consistent: self.consistent,
             basic_deformation: self.basic_deformation,
             basic_force: self.basic_force,
             force_global: self.force_global,
@@ -361,6 +398,77 @@ impl Element for ElasticBeamColumn2D {
 
     fn basic_deformation(&self) -> Option<Vec<f64>> {
         Some(self.basic_deformation.to_vec())
+    }
+
+    fn has_mass(&self) -> bool {
+        self.rho > 0.0
+    }
+
+    #[allow(clippy::needless_range_loop)]
+    fn mass_matrix(&mut self, ctx: &mut ElemCtx, out: &mut Matrix) -> Result<(), FeaError> {
+        if out.rows() != NDOF || out.cols() != NDOF {
+            return Err(FeaError::bad_args(format!(
+                "ElasticBeamColumn2D {}: mass_matrix expects a {NDOF}x{NDOF} matrix, got {}x{}",
+                self.tag,
+                out.rows(),
+                out.cols()
+            )));
+        }
+        out.zero();
+        if self.rho <= 0.0 {
+            return Ok(());
+        }
+        self.require_frame(ctx)?;
+        let (l, c, s) = self.geometry(ctx)?;
+        let m = self.rho * self.a * l;
+        let mut ml = [[0.0f64; NDOF]; NDOF];
+        if self.consistent {
+            // 轴向一致质量
+            ml[0][0] = m / 3.0;
+            ml[3][3] = m / 3.0;
+            ml[0][3] = m / 6.0;
+            ml[3][0] = m / 6.0;
+            // 弯曲一致质量（Euler–Bernoulli，无转动惯量项；m/420·[…]；局部 dof [v1,θ1,v2,θ2] = [1,2,4,5]）
+            let coef = [
+                [156.0, 22.0 * l, 54.0, -13.0 * l],
+                [22.0 * l, 4.0 * l * l, 13.0 * l, -3.0 * l * l],
+                [54.0, 13.0 * l, 156.0, -22.0 * l],
+                [-13.0 * l, -3.0 * l * l, -22.0 * l, 4.0 * l * l],
+            ];
+            let idx = [1usize, 2, 4, 5];
+            for a in 0..4 {
+                for b in 0..4 {
+                    ml[idx[a]][idx[b]] = m / 420.0 * coef[a][b];
+                }
+            }
+        } else {
+            // 集中质量：每节点平动 dof m/2、转动 0
+            for d in [0usize, 1, 3, 4] {
+                ml[d][d] = m / 2.0;
+            }
+        }
+        // 全局：M_g = Tᵀ M_l T（局部方向 c,s 由几何给出）
+        let t = transform_matrix(c, s);
+        let mut tmp = [[0.0f64; NDOF]; NDOF];
+        for r in 0..NDOF {
+            for k in 0..NDOF {
+                let mut sum = 0.0;
+                for p in 0..NDOF {
+                    sum += ml[r][p] * t[p][k];
+                }
+                tmp[r][k] = sum;
+            }
+        }
+        for r in 0..NDOF {
+            for k in 0..NDOF {
+                let mut sum = 0.0;
+                for p in 0..NDOF {
+                    sum += t[p][r] * tmp[p][k];
+                }
+                out[r][k] += sum;
+            }
+        }
+        Ok(())
     }
 
     fn clone_box(&self) -> Box<dyn Element> {

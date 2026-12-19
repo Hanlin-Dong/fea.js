@@ -19,6 +19,9 @@ pub struct Truss {
     ndm: usize,
     ndf: usize,
     material: Box<dyn UniaxialMaterial>,
+    // 质量参数（M3-02）：rho = 质量密度（0 = 无质量），consistent = 一致质量（false = 集中，默认）
+    rho: f64,
+    consistent: bool,
     // 最近一次 update() 的结果（查询 / 抗力用）
     axial: f64,
     elongation: f64,
@@ -66,6 +69,8 @@ impl Truss {
             ndm,
             ndf,
             material,
+            rho: 0.0,
+            consistent: false,
             axial: 0.0,
             elongation: 0.0,
             length: 0.0,
@@ -77,6 +82,36 @@ impl Truss {
 
     pub fn material(&self) -> &dyn UniaxialMaterial {
         self.material.as_ref()
+    }
+
+    /// 设质量参数（M3-02）：`rho` = 质量密度（有限、`≥ 0`；`0` = 无质量），`consistent` = 一致质量
+    /// （`false` = 集中，默认，与 OpenSees 3.8 `-rho`（不带 `-cMass`）一致）。
+    pub fn with_mass(mut self, rho: f64, consistent: bool) -> Result<Self, FeaError> {
+        if !rho.is_finite() {
+            return Err(FeaError::NonFinite(format!(
+                "Truss {}: rho = {rho}",
+                self.tag
+            )));
+        }
+        if rho < 0.0 {
+            return Err(FeaError::bad_args(format!(
+                "Truss {}: rho must be >= 0, got {rho}",
+                self.tag
+            )));
+        }
+        self.rho = rho;
+        self.consistent = consistent;
+        Ok(self)
+    }
+
+    /// 质量密度（M3-02；0 = 无质量）。
+    pub fn rho(&self) -> f64 {
+        self.rho
+    }
+
+    /// 是否一致质量（false = 集中）。
+    pub fn consistent(&self) -> bool {
+        self.consistent
     }
 
     /// 当前长度 L₀（update 之后有效）。
@@ -141,6 +176,8 @@ impl Clone for Truss {
             ndm: self.ndm,
             ndf: self.ndf,
             material: self.material.clone_box(),
+            rho: self.rho,
+            consistent: self.consistent,
             axial: self.axial,
             elongation: self.elongation,
             length: self.length,
@@ -256,6 +293,45 @@ impl Element for Truss {
 
     fn axial_force(&self) -> Option<f64> {
         Some(self.axial)
+    }
+
+    fn has_mass(&self) -> bool {
+        self.rho > 0.0
+    }
+
+    fn mass_matrix(&mut self, ctx: &mut ElemCtx, out: &mut Matrix) -> Result<(), FeaError> {
+        let ndof = self.num_dof();
+        if out.rows() != ndof || out.cols() != ndof {
+            return Err(FeaError::bad_args(format!(
+                "Truss {}: mass_matrix expects a {ndof}x{ndof} matrix, got {}x{}",
+                self.tag,
+                out.rows(),
+                out.cols()
+            )));
+        }
+        out.zero();
+        if self.rho <= 0.0 {
+            return Ok(());
+        }
+        let (l, _c) = self.geometry(ctx)?;
+        let m = self.rho * self.a * l;
+        if self.consistent {
+            // 一致质量（OpenSees 3.8 `-cMass 1` 实测：各向同性 m/6·[[2I, I],[I, 2I]]）
+            for d in 0..self.ndm {
+                let gj = self.ndf + d;
+                out[d][d] += m / 3.0;
+                out[gj][gj] += m / 3.0;
+                out[d][gj] += m / 6.0;
+                out[gj][d] += m / 6.0;
+            }
+        } else {
+            // 集中质量（OpenSees 3.8 `-rho` 实测）：每节点每个平动 dof m/2
+            for d in 0..self.ndm {
+                out[d][d] += m / 2.0;
+                out[self.ndf + d][self.ndf + d] += m / 2.0;
+            }
+        }
+        Ok(())
     }
 
     fn clone_box(&self) -> Box<dyn Element> {

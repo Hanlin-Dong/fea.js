@@ -158,7 +158,8 @@ K_eff = K_t + a0 M + a1 C ，  R = P − (M a + C v + f_int(u))
 - 收敛后写回 `vel`/`accel`；`reaction = f_int + M a + C v − P`（固定 dof 上是支座反力）。
 - 任何失败 → `FeaError`（`convergence` / `singular` / `nonFinite` …），节点 disp/vel/accel、材料/截面状态、单元查询缓存、`time` 全部回滚到上一收敛步；可继续 `run`。
 - `ConstantSeries`：荷载恒定；`LinearSeries`：按 `t_new` 线性增长。
-- 未实现：`HHT`/`TRBDF2`、`betaKinit`/`betaKcomm`、单元质量（M3-02）。
+- 质量矩阵 `M` = 节点对角质量（`Node.mass`）+ 单元质量（M3-02：`Truss` / `ElasticBeamColumn2D` 的 `rho` + `consistent`，`m = rho·A·L`）；`C = αM·M + βK·K`。
+- 未实现：`HHT`/`TRBDF2`、`betaKinit`/`betaKcomm`。
 
 ## 错误速查
 
@@ -208,7 +209,7 @@ res.iterations;   // 本步实际迭代次数（数组，长度 = steps）
 
 ## 还没做的（后续）
 
-- `HHT` / `TRBDF2` 积分器；`UniformExcitation` / `Path` / `Trig` / `recorder`（M3+）；单元质量（M3-02）
+- `HHT` / `TRBDF2` 积分器；`UniformExcitation` / `Path` / `Trig` / `recorder`（M3+）；3D 梁 / 纤维梁的单元质量
 - `numberer: "rcm"` 真正重编号 → **暂缓**（现在固定按 tag 升序 = plain）
 - `constraints` 选项（`plain` 之外）→ 以后
 - recorder → M3+

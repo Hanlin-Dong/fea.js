@@ -26,6 +26,8 @@ new Truss({ i: n1, j: n2, A: 10, material: new Elastic({ E: 3000 }) });
 | `i`, `j` | `Node` 句柄 |
 | `A` | 截面面积（`> 0`） |
 | `material` | 任一单轴材料（`Elastic` / `Steel01` / `Steel02` / `ElasticPP` / `Concrete01` / `Concrete02`） |
+| `rho` | 可选：质量密度（`≥ 0`，缺省 0）；总质量 `m = rho·A·L` |
+| `consistent` | 可选：`true` = 一致质量；缺省 `false` = 集中（每节点每平动 dof `m/2`，各向同性） |
 
 只使用前 `ndm` 个平动 dof。轴向应变 = 节点相对位移在杆轴方向的投影 / 原长；`axialForce()` = `σ·A`（受拉为正）。
 
@@ -48,8 +50,11 @@ new ElasticBeamColumn2D({ i: n1, j: n2, A: 1, E: 100, I: 1, transform: new Linea
 |---|---|
 | `A`, `E`, `I` | 面积、弹性模量、截面惯性矩（均 `> 0`） |
 | `transform` | `Linear2D`（省略时默认）或 `PDelta2D` |
+| `rho` | 可选：质量密度（缺省 0）；总质量 `m = rho·A·L` |
+| `consistent` | 可选：`true` = Euler–Bernoulli 一致质量（`m/420·[…]`）；缺省 `false` = 集中（平动 `m/2`、转动 0） |
 
 局部刚度：轴向 `EA/L`、弯曲 `EI` 的标准 6×6 Euler–Bernoulli 刚度（`[ux, uy, rz]` × 2 端）；全局 `K = Tᵀ k T`。
+带 `rho` 时单元质量矩阵同样 `Tᵀ m T` 到全局，进入时程分析的 `M`（`K_eff = K + a0·M + a1·C`）。
 
 ## `ElasticBeamColumn3D`
 

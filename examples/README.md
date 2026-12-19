@@ -17,6 +17,7 @@
 | [`beam3d_frame.js`](beam3d_frame.js) | **M2-06** · `ElasticBeamColumn3D` + `Linear3D`（vecxz）：3 杆 3D 刚架（柱 + 两梁），节点位移 / 反力 / 杆端力 | `tests/js/l2_beam3d.test.ts` | `tests/golden/L2_beam3d.json` |
 | [`concrete02_cycle.js`](concrete02_cycle.js) | **M2-05c** · `Concrete02`：单杆桁架位移控制循环（受拉软化 → 受压 → 卸载过零 → 拉死 → 再加载），76 步 | `tests/js/l2_concrete02.test.ts` | `tests/golden/L2_concrete02.json` |
 | [`sdof_newmark.js`](sdof_newmark.js) | **M3-01** · SDOF 时程：`Newmark(0.5,0.25)` + `Node.mass` + `Model.rayleigh({ alphaM })`（恒载 F=1，dt=0.05，200 步） | `tests/js/l3_newmark.test.ts` | `tests/golden/L3_newmark.json` |
+| [`beam2d_mass_newmark.js`](beam2d_mass_newmark.js) | **M3-02** · 悬臂梁时程：`ElasticBeamColumn2D({ rho })` 集中 / 一致质量 + Newmark（dt=0.05，10 步） | `tests/js/l3_element_mass.test.ts` | `tests/golden/L3_element_mass.json` |
 
 ## 运行
 

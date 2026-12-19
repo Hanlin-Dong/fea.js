@@ -67,6 +67,18 @@ pub trait Element: Send {
     fn section_deformation(&self) -> Option<Vec<f64>> {
         None
     }
+    /// 是否带单元质量（M3-02：`rho > 0` 的 `Truss` / `ElasticBeamColumn2D`）。
+    fn has_mass(&self) -> bool {
+        false
+    }
+    /// 单元质量矩阵（全局坐标，`num_dof × num_dof`，行主序，先清零 `out` 再写）——M3-02：
+    /// `Truss`：`rho`（集中 = 每节点每平动 dof `m/2`；一致 = 各向同性 `m/6·[[2I, I],[I, 2I]]`）；
+    /// `ElasticBeamColumn2D`：`rho`（集中 = 平动 `m/2`、转动 0；一致 = Euler–Bernoulli 一致质量
+    /// `m/420·[…]`，`Tᵀ m T` 到全局）。默认无质量（不动 `out`）。
+    fn mass_matrix(&mut self, ctx: &mut ElemCtx, out: &mut Matrix) -> Result<(), FeaError> {
+        let _ = (ctx, out);
+        Ok(())
+    }
     fn clone_box(&self) -> Box<dyn Element>;
 }
 

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! M3-01 · 动力时程核心：Newmark（平均加速度族）+ 对角节点质量 + Rayleigh 阻尼。
+//! M3-01/M3-02 · 动力时程核心：Newmark（平均加速度族）+ 质量矩阵 + Rayleigh 阻尼。
 //!
 //! 半离散运动方程：`M a_{n+1} + C v_{n+1} + f_int(u_{n+1}) = P(t_{n+1})`，其中
-//! `M` = 节点对角质量（`Node::mass`，每个 dof 一个数），`C = αM·M + βK·K`（Rayleigh，`K` = 当前切线刚度），
+//! `M` = 节点对角质量（`Node::mass`）+ 单元质量矩阵（M3-02：`assemble_mass_matrix`；`Truss` /
+//! `ElasticBeamColumn2D` 的 `rho`，集中或一致），`C = αM·M + βK·K`（Rayleigh，`K` = 当前切线刚度），
 //! `f_int` 由 `assemble_internal_force` 给出（与静力同一套单元状态确定）。
 //!
 //! Newmark（`γ, β`）：
@@ -28,7 +29,8 @@ use feajs_core::{Domain, FeaError, Tag};
 use feajs_numerics::SolverKind;
 
 use crate::static_analysis::{
-    assemble_internal_force, assemble_tangent, free_dof_map, Algorithm, RunStats,
+    assemble_internal_force, assemble_mass_matrix, assemble_tangent, free_dof_map, Algorithm,
+    RunStats,
 };
 
 /// Newmark 积分参数（`γ, β`）；平均加速度法 `γ = 0.5, β = 0.25`。
@@ -188,6 +190,7 @@ fn step_inner(
     }
     let pos: BTreeMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
     let (free_of, nfree) = free_dof_map(domain, &order)?;
+    let m_trip = assemble_mass_matrix(domain)?;
 
     let (gamma, beta) = (newmark.gamma, newmark.beta);
     let (am, bk) = (damping.alpha_m, damping.beta_k);
@@ -198,8 +201,7 @@ fn step_inner(
     let c_v = 1.0 - gamma / beta;
     let c_a = dt * (1.0 - gamma / (2.0 * beta));
 
-    // 质量对角向量（全 dof）与上一步（committed）状态
-    let mut mass = vec![0.0f64; ndof];
+    // 上一步（committed）状态：位移 / 速度 / 加速度（全 dof）；质量矩阵 M 见 `m_trip`
     let mut u_n = vec![0.0f64; ndof];
     let mut v_n = vec![0.0f64; ndof];
     let mut a_n = vec![0.0f64; ndof];
@@ -207,7 +209,6 @@ fn step_inner(
         let n = domain.node(*tag)?;
         for d in 0..ndf {
             let g = i * ndf + d;
-            mass[g] = n.mass[d];
             u_n[g] = n.disp_commit[d];
             v_n[g] = n.vel_commit[d];
             a_n[g] = n.accel_commit[d];
@@ -252,35 +253,32 @@ fn step_inner(
         };
         let f_int = assemble_internal_force(domain, &pos)?;
 
-        // K·v（全 dof）
-        let mut kv = vec![0.0f64; ndof];
-        for (i, j, v) in &k_trip {
-            kv[*i] += v * vel[*j];
-        }
+        // 矩阵-向量乘（全 dof）：K·v、M·v、M·a
+        let kv = matvec(ndof, &k_trip, &vel);
+        let mv = matvec(ndof, &m_trip, &vel);
+        let ma = matvec(ndof, &m_trip, &acc);
 
         // 残差（自由 dof）：R = P − (M a + C v + f_int)，C v = αM·(M v) + βK·(K v)
         let mut rhs = vec![0.0f64; nfree];
         for g in 0..ndof {
             if let Some(f) = free_of[g] {
-                let cv = am * (mass[g] * vel[g]) + bk * kv[g];
-                rhs[f] = load_vector[g] - (mass[g] * acc[g] + cv + f_int[g]);
+                let cv = am * mv[g] + bk * kv[g];
+                rhs[f] = load_vector[g] - (ma[g] + cv + f_int[g]);
             }
         }
 
         // K_eff = (1 + a1·βK)·K_t + (a0 + a1·αM)·M（自由 dof 缩减）
         let ck = 1.0 + a1 * bk;
         let cm = a0 + a1 * am;
-        let mut trip: Vec<(usize, usize, f64)> = Vec::with_capacity(k_trip.len() + nfree);
+        let mut trip: Vec<(usize, usize, f64)> = Vec::with_capacity(k_trip.len() + m_trip.len());
         for (i, j, v) in &k_trip {
             if let (Some(a), Some(b)) = (free_of[*i], free_of[*j]) {
                 trip.push((a, b, ck * v));
             }
         }
-        for g in 0..ndof {
-            if let Some(a) = free_of[g] {
-                if mass[g] != 0.0 {
-                    trip.push((a, a, cm * mass[g]));
-                }
+        for (i, j, v) in &m_trip {
+            if let (Some(a), Some(b)) = (free_of[*i], free_of[*j]) {
+                trip.push((a, b, cm * v));
             }
         }
 
@@ -344,16 +342,15 @@ fn step_inner(
     // 反力 R = f_int + M a + C v − P（固定 dof 上即支座反力；自由 dof ≈ 0）
     let k_trip = assemble_tangent(domain)?;
     let f_int = assemble_internal_force(domain, &pos)?;
-    let mut kv = vec![0.0f64; ndof];
-    for (i, j, v) in &k_trip {
-        kv[*i] += v * vel[*j];
-    }
+    let kv = matvec(ndof, &k_trip, &vel);
+    let mv = matvec(ndof, &m_trip, &vel);
+    let ma = matvec(ndof, &m_trip, &acc);
     for (i, tag) in order.iter().enumerate() {
         let n = domain.node_mut(*tag)?;
         for (d, r) in n.reaction.iter_mut().enumerate() {
             let g = i * ndf + d;
-            let cv = am * (mass[g] * vel[g]) + bk * kv[g];
-            *r = f_int[g] + mass[g] * acc[g] + cv - load_vector[g];
+            let cv = am * mv[g] + bk * kv[g];
+            *r = f_int[g] + ma[g] + cv - load_vector[g];
         }
     }
     domain.commit_state()?;
@@ -363,6 +360,15 @@ fn step_inner(
         iterations: vec![iterations],
         time: 0.0,
     })
+}
+
+/// 稀疏三元组（可含重复项、半对称）乘向量：`y[i] = Σ_{(i,j,v)} v·x[j]`。
+fn matvec(n: usize, trip: &[(usize, usize, f64)], x: &[f64]) -> Vec<f64> {
+    let mut y = vec![0.0f64; n];
+    for &(i, j, v) in trip {
+        y[i] += v * x[j];
+    }
+    y
 }
 
 #[cfg(test)]

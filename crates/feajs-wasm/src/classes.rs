@@ -98,7 +98,7 @@ impl Model {
         let tag = self
             .inner
             .borrow_mut()
-            .add_truss(el.i, el.j, el.a, material)
+            .add_truss_with_mass(el.i, el.j, el.a, material, el.rho, el.consistent)
             .map_err(to_js_err)?;
         Ok(ElementRef {
             model: Rc::clone(&self.inner),
@@ -112,7 +112,16 @@ impl Model {
         let tag = self
             .inner
             .borrow_mut()
-            .add_beam2d_with(el.i, el.j, el.a, el.e, el.iz, el.pdelta)
+            .add_beam2d_with_mass(
+                el.i,
+                el.j,
+                el.a,
+                el.e,
+                el.iz,
+                el.pdelta,
+                el.rho,
+                el.consistent,
+            )
             .map_err(to_js_err)?;
         Ok(ElementRef {
             model: Rc::clone(&self.inner),
@@ -1050,6 +1059,8 @@ pub struct Truss {
     j: i32,
     a: f64,
     mat: MatSpec,
+    rho: f64,
+    consistent: bool,
 }
 
 impl Truss {
@@ -1078,10 +1089,62 @@ fn node_tag_from(v: &JsValue, what: &str) -> Result<i32, FeaError> {
     }
 }
 
+/// 规格对象校验（M3-02）：必须是对象（`null`/primitive 拒绝）；`Object.keys` 中不在 `allowed` 的键 → `badArgs`。
+fn check_opts_keys(opts: &JsValue, what: &str, allowed: &[&str]) -> Result<(), FeaError> {
+    if opts.is_null() || !opts.is_object() {
+        return Err(FeaError::bad_args(format!(
+            "{what}: options must be an object (e.g. {{ i, j, ... }})"
+        )));
+    }
+    let obj: &js_sys::Object = opts.unchecked_ref();
+    for k in js_sys::Object::keys(obj).iter() {
+        if let Some(key) = k.as_string() {
+            if !allowed.contains(&key.as_str()) {
+                return Err(FeaError::bad_args(format!(
+                    "{what}: unknown option {key:?} (supported: {})",
+                    allowed.join(", ")
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 读可选布尔项（缺省/`undefined` → 默认值；非布尔 → `badArgs`）。
+fn opt_bool(opts: &JsValue, what: &str, key: &str, default: bool) -> Result<bool, FeaError> {
+    match get_prop(opts, key) {
+        None => Ok(default),
+        Some(v) if v.is_undefined() => Ok(default),
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| FeaError::bad_args(format!("{what}: option {key:?} must be a boolean"))),
+    }
+}
+
+/// 读可选质量密度 `rho`（缺省 → 0；有限、`≥ 0`）。
+fn opt_rho(opts: &JsValue, what: &str) -> Result<f64, FeaError> {
+    let rho = opt_f64(opts, "rho")?.unwrap_or(0.0);
+    if !rho.is_finite() {
+        return Err(FeaError::NonFinite(format!("{what}: rho = {rho}")));
+    }
+    if rho < 0.0 {
+        return Err(FeaError::bad_args(format!(
+            "{what}: rho must be >= 0, got {rho}"
+        )));
+    }
+    Ok(rho)
+}
+
 #[wasm_bindgen]
 impl Truss {
     #[wasm_bindgen(constructor)]
     pub fn new(opts: JsValue) -> Result<Truss, JsValue> {
+        check_opts_keys(
+            &opts,
+            "Truss",
+            &["i", "j", "A", "material", "rho", "consistent"],
+        )
+        .map_err(to_js_err)?;
         let i_js = get_prop(&opts, "i")
             .ok_or_else(|| to_js_err(FeaError::bad_args("Truss: option \"i\" is required")))?;
         let j_js = get_prop(&opts, "j")
@@ -1101,12 +1164,33 @@ impl Truss {
             to_js_err(FeaError::bad_args("Truss: option \"material\" is required"))
         })?;
         let mat = MatSpec::from_js(&mat_js).map_err(to_js_err)?;
-        Ok(Truss { i, j, a, mat })
+        let rho = opt_rho(&opts, "Truss").map_err(to_js_err)?;
+        let consistent = opt_bool(&opts, "Truss", "consistent", false).map_err(to_js_err)?;
+        Ok(Truss {
+            i,
+            j,
+            a,
+            mat,
+            rho,
+            consistent,
+        })
     }
 
     #[wasm_bindgen(getter)]
     pub fn kind(&self) -> String {
         "Truss".to_string()
+    }
+
+    /// 质量密度（M3-02；0 = 无质量）。
+    #[wasm_bindgen(getter)]
+    pub fn rho(&self) -> f64 {
+        self.rho
+    }
+
+    /// 是否一致质量（false = 集中，默认）。
+    #[wasm_bindgen(getter)]
+    pub fn consistent(&self) -> bool {
+        self.consistent
     }
 }
 
@@ -1330,12 +1414,20 @@ pub struct ElasticBeamColumn2D {
     e: f64,
     iz: f64,
     pdelta: bool,
+    rho: f64,
+    consistent: bool,
 }
 
 #[wasm_bindgen]
 impl ElasticBeamColumn2D {
     #[wasm_bindgen(constructor)]
     pub fn new(opts: JsValue) -> Result<ElasticBeamColumn2D, JsValue> {
+        check_opts_keys(
+            &opts,
+            "ElasticBeamColumn2D",
+            &["i", "j", "A", "E", "I", "transform", "rho", "consistent"],
+        )
+        .map_err(to_js_err)?;
         let i_js = get_prop(&opts, "i").ok_or_else(|| {
             to_js_err(FeaError::bad_args(
                 "ElasticBeamColumn2D: option \"i\" is required",
@@ -1384,6 +1476,9 @@ impl ElasticBeamColumn2D {
                 }
             }
         }
+        let rho = opt_rho(&opts, "ElasticBeamColumn2D").map_err(to_js_err)?;
+        let consistent =
+            opt_bool(&opts, "ElasticBeamColumn2D", "consistent", false).map_err(to_js_err)?;
         Ok(ElasticBeamColumn2D {
             i,
             j,
@@ -1391,12 +1486,26 @@ impl ElasticBeamColumn2D {
             e: vals[1],
             iz: vals[2],
             pdelta,
+            rho,
+            consistent,
         })
     }
 
     #[wasm_bindgen(getter)]
     pub fn kind(&self) -> String {
         "ElasticBeamColumn2D".to_string()
+    }
+
+    /// 质量密度（M3-02；0 = 无质量）。
+    #[wasm_bindgen(getter)]
+    pub fn rho(&self) -> f64 {
+        self.rho
+    }
+
+    /// 是否一致质量（false = 集中，默认）。
+    #[wasm_bindgen(getter)]
+    pub fn consistent(&self) -> bool {
+        self.consistent
     }
 }
 
