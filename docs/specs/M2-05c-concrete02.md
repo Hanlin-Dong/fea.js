@@ -129,6 +129,6 @@ committed 状态：`strain, stress, tangent`；`ε_c, σ_c, ε_p, E_sec, E2, ε_
 | Example | `examples/concrete02_cycle.js` |
 | 文档 | 本 spec · `guide/api-materials.md` · `guide/examples.md` · `examples/README.md` · `docs/00` · `docs/MILESTONE-M2.md` · `README.md` · ADR-0004 |
 
-**Gate**（含 2026-12-19 独立审查修订后）：fmt/clippy 干净 · `cargo test --workspace` **147 passed** · `pnpm test` **14 files / 74 tests** · `pnpm build:js` · 12 examples 全过。
+**Gate**（2026-12-19）：fmt/clippy 干净 · `cargo test --workspace` **147 passed** · `pnpm test` **14 files / 74 tests** · `pnpm build:js` · 12 examples 全过。
 
 **未做**：`Hysteretic`（三线性骨架 + 捏缩/损伤）——按 `docs/00` M2-05c 括号约定**记入 backlog**（`docs/MILESTONE-M2.md` §6）。
