@@ -43,7 +43,7 @@ n3.disp();                                // Float64Array(2)
 | [`docs/specs/M2-01-elastic-beam-2d.md`](docs/specs/M2-01-elastic-beam-2d.md) | **M2-01 spec**：弹性梁柱 2D（Euler–Bernoulli + `Linear2D` 变换 + 基本系统） |
 | [`docs/specs/M1-01-truss-elastic-static.md`](docs/specs/M1-01-truss-elastic-static.md) | **第一份实现 spec**：Truss + Elastic + Static（公式/出处、符号约定、solver 映射、测试向量） |
 | [`docs/MILESTONE-M1.md`](docs/MILESTONE-M1.md) | **M1 里程碑报告**：实现清单、对拍数字、OpenSees 语义对齐、已知缺口、复现命令 |
-| [`docs/MILESTONE-M2.md`](docs/MILESTONE-M2.md) | **M2 里程碑报告**：7 片总览（材料/纤维截面/位移法·力法纤维梁/PDelta/3D 弹性梁）、对拍数字汇总、语义对齐、缺口 backlog |
+| [`docs/MILESTONE-M2.md`](docs/MILESTONE-M2.md) | **M2 里程碑报告**：8 片总览（材料 Concrete01/02·Steel01/02·ElasticPP / 纤维截面 / 位移法·力法纤维梁 / PDelta / 3D 弹性梁）、对拍数字汇总、语义对齐、缺口 backlog |
 | [`docs/guide/`](docs/guide/README.md) | **用户文档**（将来做成文档站）：快速上手 · 概念 · `Model`/`Node` · `Elastic` · `Truss` · 分析 · 示例 |
 | [`docs/adr/`](docs/adr) | ADR 0001 所有权（arena+Tag）· 0002 数值层（faer）· 0003 JS 类 API · 0004 wasm 绑定 |
 
