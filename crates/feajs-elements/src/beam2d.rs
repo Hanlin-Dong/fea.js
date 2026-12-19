@@ -483,10 +483,10 @@ mod tests {
     #![allow(clippy::needless_range_loop)]
     use super::*;
     use feajs_core::Node;
-    use std::collections::BTreeMap;
+    use std::collections::HashMap;
 
-    fn nodes(x2: f64, y2: f64) -> BTreeMap<Tag, Node> {
-        let mut m = BTreeMap::new();
+    fn nodes(x2: f64, y2: f64) -> HashMap<Tag, Node> {
+        let mut m = HashMap::new();
         m.insert(1, Node::new(1, vec![0.0, 0.0], 3));
         m.insert(2, Node::new(2, vec![x2, y2], 3));
         m
@@ -497,7 +497,7 @@ mod tests {
         ElasticBeamColumn2D::new(1, 1, 2, 10.0, 30000.0, 100.0).unwrap()
     }
 
-    fn ctx_of(m: &mut BTreeMap<Tag, Node>) -> ElemCtx<'_> {
+    fn ctx_of(m: &mut HashMap<Tag, Node>) -> ElemCtx<'_> {
         ElemCtx {
             nodes: m,
             ndm: 2,
@@ -711,7 +711,7 @@ mod tests {
 
     #[test]
     fn missing_node_is_not_found() {
-        let mut ns = BTreeMap::new();
+        let mut ns = HashMap::new();
         ns.insert(1, Node::new(1, vec![0.0, 0.0], 3));
         let mut el = beam_2d();
         let mut ctx = ctx_of(&mut ns);

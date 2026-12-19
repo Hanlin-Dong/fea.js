@@ -5,7 +5,8 @@
 //!
 //! | solver 字符串 | 实现 |
 //! |---|---|
-//! | `bandGeneral` / `sparseGeneral` | faer sparse LU（+AMD 排序） |
+//! | `bandGeneral` | 带状 LU（部分主元，`banded.rs`；M3-04）；带宽过大（`n·(2kl+ku+1) > 4e6`）回退 faer sparse LU |
+//! | `sparseGeneral` | faer sparse LU（+AMD 排序） |
 //! | `bandSPD` / `profileSPD` | faer sparse LLT（对称）；失败或不称 → 回退 sparse LU |
 //! | `sparseSYM` | 同 LLT 路径（faer 0.24 高层 solver 无 sparse LDLT → 回退 `sparse LU`） |
 //! | `fullGeneral` | faer dense partial-pivoting LU |
@@ -174,7 +175,18 @@ pub fn solve(
             lu.solve_in_place(x.as_mut());
             (0..n).map(|i| x[(i, 0)]).collect()
         }
-        SolverKind::BandGeneral | SolverKind::SparseGeneral => {
+        SolverKind::BandGeneral => {
+            let (kl, ku) = crate::banded::bandwidth(n, triplets);
+            match crate::banded::solve_banded_lu(n, kl, ku, triplets, rhs)? {
+                Some(x) => x,
+                // 带宽过大（稠密）→ 回退 faer sparse LU
+                None => {
+                    let a = to_sparse(n, triplets)?;
+                    solve_sparse_lu(&a, n, rhs)?
+                }
+            }
+        }
+        SolverKind::SparseGeneral => {
             let a = to_sparse(n, triplets)?;
             solve_sparse_lu(&a, n, rhs)?
         }

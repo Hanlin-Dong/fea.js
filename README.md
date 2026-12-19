@@ -1,6 +1,6 @@
 # fea.js
 
-> **状态：M3 进行中（2026-12-19）** —— M1 ✅ · M2 ✅（`9160d8e` … `40c5321`；里程碑报告 [`docs/MILESTONE-M2.md`](docs/MILESTONE-M2.md)）· M3 动力时程进行中：M3-01 ✅ Newmark 核心 · M3-02 ✅ 单元质量（进度见 [`docs/00-开发路径.md`](docs/00-开发路径.md) §3e）。
+> **状态：M3 进行中（2026-12-19，收尾阶段）** —— M1 ✅ · M2 ✅（`9160d8e` … `40c5321`；里程碑报告 [`docs/MILESTONE-M2.md`](docs/MILESTONE-M2.md)）· M3 动力时程：M3-01 ✅ Newmark 核心 · M3-02 ✅ 单元质量 · M3-03 ✅ 地震动激励 · M3-04 ✅ 诊断 / recorder / 矩阵导出 / 性能（进度见 [`docs/00-开发路径.md`](docs/00-开发路径.md) §3e）。
 > **产品名：`fea.js`**（npm 包 `fea.js`，Rust crate 前缀 `feajs-`；内部代号 `OpenSeesRust` 已弃用）。
 > **商业路线**：目标商用 → 内核 **clean-room 独立实现**（不复制、不逐行翻译 OpenSees 源码）。
 > **只做 JS 直调类 API**：不做 OpenSeesPy 兼容层、不做命令解析器、不做 Python 绑定。
@@ -41,6 +41,10 @@ n3.disp();                                // Float64Array(2)
 | [`docs/specs/M2-06-elastic-beam-3d.md`](docs/specs/M2-06-elastic-beam-3d.md) | **M2-06 spec**：ElasticBeamColumn3D + Linear3D（vecxz）3D 线弹性梁柱 |
 | [`docs/specs/M2-05c-concrete02.md`](docs/specs/M2-05c-concrete02.md) | **M2-05c spec**：Concrete02（Kent–Scott–Park + 线性受拉软化 + 循环退化） |
 | [`docs/specs/M2-01-elastic-beam-2d.md`](docs/specs/M2-01-elastic-beam-2d.md) | **M2-01 spec**：弹性梁柱 2D（Euler–Bernoulli + `Linear2D` 变换 + 基本系统） |
+| [`docs/specs/M3-01-newmark-transient-core.md`](docs/specs/M3-01-newmark-transient-core.md) | **M3-01 spec**：Newmark 动力时程核心（节点质量 · Rayleigh 阻尼 · `analysis("transient")`） |
+| [`docs/specs/M3-02-element-mass.md`](docs/specs/M3-02-element-mass.md) | **M3-02 spec**：单元质量（`Truss` / `ElasticBeamColumn2D` 的 `rho` + 集中/一致质量） |
+| [`docs/specs/M3-03-excitation-and-time.md`](docs/specs/M3-03-excitation-and-time.md) | **M3-03 spec**：`UniformExcitation` + `Path` / `Trig` 时程序列 + `loadConst` / `setTime` |
+| [`docs/specs/M3-04-diagnostics-recorder-export.md`](docs/specs/M3-04-diagnostics-recorder-export.md) | **M3-04 spec**：诊断（`a.iterations()` / `a.testNorms()` / `a.time`）· `recorder` · `massMatrix()` · 性能（带状 LU、`TransientContext`、合并装配；1000 dof × 1000 步基准） |
 | [`docs/specs/M1-01-truss-elastic-static.md`](docs/specs/M1-01-truss-elastic-static.md) | **第一份实现 spec**：Truss + Elastic + Static（公式/出处、符号约定、solver 映射、测试向量） |
 | [`docs/MILESTONE-M1.md`](docs/MILESTONE-M1.md) | **M1 里程碑报告**：实现清单、对拍数字、OpenSees 语义对齐、已知缺口、复现命令 |
 | [`docs/MILESTONE-M2.md`](docs/MILESTONE-M2.md) | **M2 里程碑报告**：8 片总览（材料 Concrete01/02·Steel01/02·ElasticPP / 纤维截面 / 位移法·力法纤维梁 / PDelta / 3D 弹性梁）、对拍数字汇总、语义对齐、缺口 backlog |
@@ -55,7 +59,7 @@ n3.disp();                                // Float64Array(2)
 - **策略**：纵向切片 + 测试阶梯（L0–L6，自写）+ OpenSeesPy 数值对拍（golden，仅开发环境）+ trait 为轴 / 插件为翼。
 - **里程碑**：M0 基建（1.5 周）→ M1 静力线弹性骨架（3）→ M2 梁/纤维截面（4）→ M3 动力时程（3）→ M4 连续体（4.5）→ M5 WASM + 前端 v0.1（4）→ M6 插件（3，+M6.5 save/restore）→ M7 扩展 backlog。
 - **工期**：单人全职 ≈ **23 周**（含 20% 缓冲 ≈ 28 周）到 v0.1。
-- **数值栈**：v0.1 全用成熟库——**faer 0.24**（sparse LU/LLT/LDLT + AMD、dense LU；纯 Rust、f64、可 wasm）+ 自写对角/CG 小核；**自写 banded/skyline 删掉**（06 文档）。
+- **数值栈**：v0.1 全用成熟库——**faer 0.24**（sparse LU/LLT/LDLT + AMD、dense LU；纯 Rust、f64、可 wasm）+ 自写对角/CG 小核；自写 banded/skyline 原本删掉（06 文档），M3-04 为性能给 `bandGeneral` 加回自写**带状 LU** 快速路径（超带宽上限回退 faer sparse LU，见 ADR-0002 修订）。
 - **GPU**：v0.1 不做（wasm SIMD128 + faer 纯 Rust 稀疏直接解）；**M8 后置**——WebGPU 混合精度（CPU f64 外层 + GPU f32 PCG/SpMV/显式动力学），spike 达标才立项，见 05 文档。
 - **红线**：许可证是 UC Regents 非商业许可（内部使用可以、销售要 UC OTL 授权）→ **只能 clean-room 重写**、对外不叫 OpenSees；
   NaN 输入抛 `FeaError("nonFinite")` 而不是崩溃；未实现的选项/类型抛 `FeaError("badArgs")`，绝不静默忽略。
@@ -70,5 +74,5 @@ n3.disp();                                // Float64Array(2)
 - ✅ faer 0.24 wasm spike（+255 KB / 10k DOF 0.11 s / 100k DOF 1.5 s）→ `docs/adr/0002-numerics-faer.md`
 - ✅ **M1 完成**：2D/3D `Truss` + `Elastic` + 线性静力（6 直接法过 golden）· 多步 LoadControl + `LinearSeries`/`ConstantSeries` · 查询 API（`isFixed` / `force` / `systemMatrix`）· `LoadControl`/`Linear` 对象 · **vitest 26** / Rust **37** tests · `examples/` 4 个 · `docs/guide/` 8 页 + `docs/MILESTONE-M1.md`；rcm 暂缓 → 下一步 M2
 - ✅ **M2 完成（2026-12-19）**：M2-01 `ElasticBeamColumn2D` + `Linear2D` · M2-02 `Steel01` + `NewtonRaphson`/`ModifiedNewton` · M2-03 `Concrete01` + `FiberSection`/`RectPatch`/`StraightLayer` + `ZeroLengthSection` + `DisplacementControl` → MomentCurvature golden · M2-04 `DispBeamColumn2D` + `Legendre`/`Lobatto` + `CircPatch` → pushover golden · M2-05a `ElasticPP` + `Steel02` · M2-05b `ForceBeamColumn2D` + `PDelta2D` · M2-05c `Concrete02` · M2-06 `ElasticBeamColumn3D` + `Linear3D` → 3D golden · M2 收尾时 Rust **147** / vitest **14 files·74 tests** · `examples/` 12 个
-- 🚧 **M3 进行中（动力时程）**：M3-01 ✅ Newmark 核心（`Node.mass` · `n.vel()/n.accel()` · `Model.rayleigh({ alphaM, betaK })` · `new Newmark({gamma,beta})` · `m.analysis("transient", { dt, … })`；golden `L3_newmark.json`）· M3-02 ✅ 单元质量（`Truss` / `ElasticBeamColumn2D` 的 `rho` + `consistent`；golden `L3_element_mass.json`）· M3-03 ✅ 地震动激励（`m.uniformExcitation({ direction, series })` · `Path` / `Trig` 时程序列 · `m.loadConst` / `m.setTime`；golden `L3_excitation.json`）→ 现 **Rust 169 / vitest 17 files·93 tests** · `examples/` 15 个（含 `beam2d_mass_newmark.js`、`uniform_excitation.js`）
+- 🚧 **M3 进行中（动力时程，收尾阶段）**：M3-01 ✅ Newmark 核心（`Node.mass` · `n.vel()/n.accel()` · `Model.rayleigh({ alphaM, betaK })` · `new Newmark({gamma,beta})` · `m.analysis("transient", { dt, … })`；golden `L3_newmark.json`）· M3-02 ✅ 单元质量（`Truss` / `ElasticBeamColumn2D` 的 `rho` + `consistent`；golden `L3_element_mass.json`）· M3-03 ✅ 地震动激励（`m.uniformExcitation({ direction, series })` · `Path` / `Trig` 时程序列 · `m.loadConst` / `m.setTime`；golden `L3_excitation.json`）· M3-04 ✅ 诊断 / 记录 / 导出 / 性能（`a.iterations()` · `a.testNorms()` · `a.time` · `m.recorder(...)`（节点 disp/vel/accel/reaction、单元 axialForce；`values()/times()/toCSV()/clear()`）· `m.massMatrix()` · `bandGeneral` 带状 LU 快速路径 · 1000 dof × 1000 步 Newmark 基准 wasm 实测 **1.2–1.6 s** < 2 s）→ 现 **Rust 180 / vitest 18 files·97 tests** · `examples/` 16 个（含 `diagnostics_recorder.js`）· `benches/perf_m3.mjs`
 - 详细 checklist 与踩坑：`docs/00-开发路径.md`

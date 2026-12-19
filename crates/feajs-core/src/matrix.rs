@@ -34,6 +34,11 @@ impl Vector {
     pub fn zero(&mut self) {
         self.data.fill(0.0);
     }
+    /// 复用缓冲：重置为长度 `n` 的全零向量（容量够时不重新分配；M3-04 热路径装配用）。
+    pub fn reset_zeros(&mut self, n: usize) {
+        self.data.clear();
+        self.data.resize(n, 0.0);
+    }
     /// 点积（长度不等返回 0 并…？—— 这里返回 `FeaError` 交给调用方更好）。
     pub fn dot(&self, rhs: &Vector) -> Result<f64, FeaError> {
         if self.len() != rhs.len() {
@@ -126,6 +131,13 @@ impl Matrix {
     /// 置零（复用缓冲）。
     pub fn zero(&mut self) {
         self.data.fill(0.0);
+    }
+    /// 复用缓冲：重置为 `rows × cols` 全零矩阵（容量够时不重新分配；M3-04 热路径装配用）。
+    pub fn reset_zeros(&mut self, rows: usize, cols: usize) {
+        self.rows = rows;
+        self.cols = cols;
+        self.data.clear();
+        self.data.resize(rows * cols, 0.0);
     }
 }
 

@@ -152,7 +152,30 @@ m.setTime(2.0);                  // 只改时间（不动已冻结荷载）
 | `m.reactions()` | 全长反力 `Float64Array(n_nodes·ndf)`；固定 dof 为支座反力，自由 dof ≈ 0 |
 | `el.axialForce()` / `el.force()` / `el.basicForce()` / `el.basicDeformation()` / `el.sectionForce()` / `el.sectionDeformation()` | 单元查询，见 [单元与截面](elements.md) |
 | `m.systemMatrix()` | 当前状态的全局切线刚度（COO 三元组，未消去约束） |
+| `m.massMatrix()` | 全局质量矩阵 `M`（COO 三元组，与 `systemMatrix()` 同形；节点质量 + 单元质量） |
+| `a.iterations()` | 自创建以来每个成功步的迭代次数（`number[]`，多次 `run` 累积） |
+| `a.testNorms()` | 每步收敛测试的最终范数（时程 / Newton 静力 = `‖Δu‖₂`；DC = 残差 `‖R‖₂`） |
+| `a.time` | 当前模型时间 |
 | `res.time` | 当前伪时间 / 荷载因子 |
+
+## 诊断与记录（recorder）
+
+```js
+const rDisp = m.recorder({ node: n2, dof: "ux" });                    // response 默认 "disp"
+const rVel  = m.recorder({ node: n2, dof: "ux", response: "vel" });   // "disp" | "vel" | "accel" | "reaction"
+const rAx   = m.recorder({ element: el, field: "axialForce" });
+
+a.run(10);
+rDisp.length;        // 10（每个成功步记一条；失败步不计）
+rDisp.values();      // Float64Array(10)
+rDisp.times();       // Float64Array(10) —— 每步后的 time
+rDisp.toCSV();       // "time,value\n…"
+rDisp.clear();       // 清空历史（仍继续记录）
+```
+
+- 记录发生在每个成功步完成（状态提交、时间更新）之后；`disp`/`vel`/`accel`/`reaction` 取节点已提交状态，`axialForce` 取单元当前轴力。
+- `dof` 可写 dof 名（`"ux"`/`"uy"`/`"rz"`…）或 1-based 序号；`node` 与 `element` 二选一、选项严格校验（未知键/错类型 → `badArgs`）。
+- 目前单元字段只有 `"axialForce"`；`EnvelopeRecorder` 等更多类型后续提供。
 
 ## 错误速查
 

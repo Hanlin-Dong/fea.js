@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+mod banded;
 pub mod solvers;
 
 pub use solvers::{solve, SolverKind};

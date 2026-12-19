@@ -27,8 +27,10 @@ const m = new Model({ ndm: 2, ndf: 2 });
 | `setTime(t)` | `void` | 直接设 `time = t`（M3-03）；不改变已冻结的荷载 |
 | `reactions()` | `Float64Array` | 长度 `n_nodes · ndf`，按节点 tag 升序 × dof 顺序；自由 dof 上 ≈ 0，固定 dof 上是支座反力 |
 | `systemMatrix()` | `{ n, values, rowIndices, colIndices }` | 全局切线刚度（**完整 dof**，不消去约束；dof 编号 = 节点 tag 升序 × ndf）。坐标格式稀疏：`values/rowIndices/colIndices` 为 `Float64Array` / `Uint32Array`（同位多条相加） |
+| `massMatrix()` | `{ n, values, rowIndices, colIndices }` | 全局**质量矩阵** `M` COO（M3-04；与 `systemMatrix()` 同形）：节点对角质量 + 单元质量（M3-02）。`n = n_nodes · ndf` |
+| `recorder(opts)` | `Recorder` | 记录器（M3-04）。节点：`{ node, dof, response? }`（`response` = `"disp"`（默认）/`"vel"`/`"accel"`/`"reaction"`）；单元：`{ element, field: "axialForce" }`。每个成功步自动记 `(time, value)`；返回 `Recorder`：`values()` → `Float64Array`、`times()` → `Float64Array`、`length`、`toCSV()` → `string`、`clear()`。非法选项/错类型句柄 → `badArgs`；节点或单元不存在 → `notFound`。详见 [api-analysis](api-analysis.md) |
 
-> **还没做的**：`numberer` / `constraints` 选项（传了 → `unimplemented`）；`recorder` / `toJSON` / `dispose` 等 —— 见 [02 开发计划](../../02-feajs-开发计划.md) 里程碑。
+> **还没做的**：`numberer` / `constraints` 选项（传了 → `unimplemented`）；`recorder` 更多字段/`EnvelopeRecorder`、`toJSON` / `dispose` 等 —— 见 [02 开发计划](../../02-feajs-开发计划.md) 里程碑。
 
 ### 示例
 

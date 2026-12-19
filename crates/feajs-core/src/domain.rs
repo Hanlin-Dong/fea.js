@@ -4,14 +4,15 @@
 //! 0.1 阶段用 `BTreeMap<Tag, …>`：按 tag 排序迭代（== plain 编号顺序），
 //! 足够小且可复现。M1 之后若性能需要再换 `slotmap`。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::{Element, FeaError, Node, Tag};
 
 pub struct Domain {
     pub ndm: usize,
     pub ndf: usize,
-    pub nodes: BTreeMap<Tag, Node>,
+    /// 节点表（M3-04 起 `HashMap`：热路径按 tag 查节点是每步最大常数项；顺序无关，迭代一律走 `node_order()`）。
+    pub nodes: HashMap<Tag, Node>,
     pub elements: BTreeMap<Tag, Box<dyn Element>>,
     /// 结构改动计数（增删节点/单元 → +1）。
     pub stamp: u64,
@@ -28,7 +29,7 @@ impl Domain {
         Ok(Self {
             ndm,
             ndf,
-            nodes: BTreeMap::new(),
+            nodes: HashMap::new(),
             elements: BTreeMap::new(),
             stamp: 0,
         })
@@ -89,7 +90,9 @@ impl Domain {
 
     /// 节点 tag 升序 → 全局 dof 序号（`idx * ndf + d`）。
     pub fn node_order(&self) -> Vec<Tag> {
-        self.nodes.keys().copied().collect()
+        let mut ks: Vec<Tag> = self.nodes.keys().copied().collect();
+        ks.sort_unstable();
+        ks
     }
 
     /// 全局 dof 总数。

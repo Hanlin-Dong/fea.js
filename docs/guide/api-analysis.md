@@ -80,6 +80,26 @@ const res = a.run(1);
 `a.run(n)` = 连续 `n` 步（t 每步 `+stepSize`，默认 1）。默认 `LinearSeries` 下线性体系里 `run(1)` 两次 ⇒ 位移/反力翻倍；
 若 `ConstantSeries` ⇒ 每步都是同一个平衡解。`run` 参数必须是**非负整数**（`NaN/Inf` → `nonFinite`；负数/小数 → `badArgs`）。
 
+### 诊断：`a.iterations()` · `a.testNorms()` · `a.time`（M3-04）
+
+```js
+const a = m.analysis("transient", { dt: 0.05 });
+a.iterations();   // [] —— 还没跑
+a.run(3);
+a.iterations();   // [1, 1, 1]   自创建以来每个成功步的迭代次数（多次 run 累积）
+a.testNorms();    // [‖Δu₁‖, ‖Δu₂‖, ‖Δu₃‖]  每步收敛测试的最终范数（多次 run 累积）
+a.time;           // 0.15 = 当前模型时间（与最近一步的 res.time 相同）
+```
+
+| 方法 / 属性 | 返回 | 说明 |
+|---|---|---|
+| `a.iterations()` | `number[]` | 每个成功步的迭代次数（`Linear` 恒 1；`NewtonRaphson` 线性弹性步 = 2；失败步不计入） |
+| `a.testNorms()` | `number[]` | 每步收敛测试的最终范数：时程 / Newton 静力 = 最终 `‖Δu‖₂`（`NormDispIncr`）；静力 `Linear` = 该步解出的 `‖u‖₂`；`DisplacementControl` = 最终残差 `‖R‖₂`（`NormUnbalance`） |
+| `a.time` | `number` | 当前模型时间（`m.setTime()` / `loadConst({ time })` 也会反映） |
+
+> `res.iterations` 是**本次 `run`** 的迭代次数；`a.iterations()` / `a.testNorms()` 是**自 Analysis 创建以来**的累积历史。
+> 诊断值只读、不影响求解；`a.run` 失败时该步不入历史。
+
 ## 位移控制（`DisplacementControl`，M2-03）
 
 ```js
@@ -185,6 +205,41 @@ m.setTime(2.0);                                          // 只改时间
 
 > 已知差异：OpenSees 3.8 在 `UniformExcitation` 下对**梁单元质量**给 `2·M_el·r`（Truss 单元质量为 `1×`）；fea.js 统一按 `−(M_node+M_el)·r`（物理一致），不跟随。
 
+## 记录器 `recorder` 与质量矩阵导出（M3-04）
+
+```js
+// 节点记录器：response = "disp"（默认）| "vel" | "accel" | "reaction"
+const rDisp  = m.recorder({ node: n2, dof: "ux" });
+const rVel   = m.recorder({ node: n2, dof: "ux", response: "vel" });
+const rReac  = m.recorder({ node: n1, dof: "ux", response: "reaction" });
+// 单元记录器（当前字段：轴力）
+const rAxial = m.recorder({ element: el, field: "axialForce" });
+
+a.run(3);                 // 每个**成功步**自动追加一条 (time, value)（commit 与 time 更新之后）
+rDisp.length;             // 3
+rDisp.values();           // Float64Array —— 按成功步顺序的响应值
+rDisp.times();            // Float64Array —— 对应时刻（= 该步后的模型 time）
+rDisp.toCSV();            // "time,value\n0.05,…\n0.1,…\n0.15,…\n"
+rDisp.clear();            // 清空历史（记录器仍挂在模型上，后续步继续记录）
+
+// 质量矩阵导出（与 systemMatrix() 同形：COO）
+const mm = m.massMatrix();   // { n, values: Float64Array, rowIndices: Uint32Array, colIndices: Uint32Array }
+```
+
+| 入口 | 说明 |
+|---|---|
+| `m.recorder({ node, dof, response? })` | 节点记录器：`node` 为 `Node` 句柄；`dof` 为 dof 名（`"ux"`/`"uy"`/`"rz"`…）或 1-based 序号；`response` ∈ `"disp"`（默认）/ `"vel"` / `"accel"` / `"reaction"`。记录的是**已提交**（commit 后）的值：`disp()` / `vel()` / `accel()` / `reaction()[dof]` |
+| `m.recorder({ element, field })` | 单元记录器：`element` 为 `addElement()` 返回的 `ElementRef`；当前仅 `field: "axialForce"`（等价 `el.axialForce()`）。其余字段（`basicForce` / `sectionForce` 等）→ `badArgs` |
+| `Recorder` | `values()` → `Float64Array`；`times()` → `Float64Array`；`length` → `number`（已记录步数）；`toCSV()` → `string`（表头 `time,value` + 每步一行，最短往返精度）；`clear()` → `void` |
+| `m.massMatrix()` | 全局质量矩阵 COO（**完整 dof**，与 `systemMatrix()` 同形）：`M` = 节点对角质量 + 单元质量（M3-02） |
+| `m.systemMatrix()` | 全局切线刚度 `K` COO（M1，语义不变）——`K`/`M` 即「矩阵导出」 |
+
+- 记录时机：每一步成功完成（状态已 commit、`time` 已更新）后自动记录；失败步（回滚）不记录、不占位。
+- 校验：`node` 与 `element` 必须二选一；`dof` 仅节点记录器、`field` 仅单元记录器（混用/缺项/未知键/未知 `response`/未知 `field`/错类型句柄 → `badArgs`；节点或单元不存在 → `notFound`；`dof` 越界 → `badArgs`）。
+- 记录器挂在模型（Session）上，跨多次 `a.run` / 多个 Analysis 持续累积；`clear()` 只清历史不清挂载。
+- 记录器值来自节点/单元当前（已提交）状态，所以 `run` 之后再查询 `n.disp()` 与 `rDisp.values().at(-1)` 一致。
+- 暂未提供：`EnvelopeRecorder` / 其它单元字段 / 文件或二进制 sink（浏览器的「导出」即 `values()`/`toCSV()`/`massMatrix()`/`systemMatrix()` 返回值，由调用方自行落盘）。
+
 ## 错误速查
 
 | 调用 | 典型错误 |
@@ -233,7 +288,8 @@ res.iterations;   // 本步实际迭代次数（数组，长度 = steps）
 
 ## 还没做的（后续）
 
-- `HHT` / `TRBDF2` 积分器；`recorder`（M3+）；3D 梁 / 纤维梁的单元质量
+- `HHT` / `TRBDF2` 积分器；3D 梁 / 纤维梁的单元质量
+- `recorder` 更多类型：`EnvelopeRecorder`、位移/速度/加速度以外的单元字段（`basicForce` / `sectionForce`…）、文件/二进制 sink
+- `systemMatrix` / `massMatrix` 的二进制（ArrayBuffer）导出
 - `numberer: "rcm"` 真正重编号 → **暂缓**（现在固定按 tag 升序 = plain）
 - `constraints` 选项（`plain` 之外）→ 以后
-- recorder → M3+

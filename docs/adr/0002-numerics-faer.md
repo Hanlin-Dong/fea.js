@@ -50,3 +50,16 @@
 - `feajs-numerics` 从 ~3k 行缩到 ~1.5k 行。
 - 风险 R10：faer 0.x API 会动；锁版本 + 测试（已锁 `=0.24.4`）。
 - M1 清理（已完成 2026-12-19）：`feajs-wasm::spike_llt` 与 `feajs_numerics::spike` 已删；基准保留为 `crates/feajs-numerics/examples/bench_sparse.rs`（`cargo run --release -p feajs-numerics --example bench_sparse`）。
+
+## 修订（M3-04，2026-12-19）：`bandGeneral` 增加自写带状 LU 快速路径
+
+- 事实：faer 的 `sp_lu()` 每次调用都重建 symbolic（+AMD）分析；1000 dof 三对角真 release 实测 ~1.48 ms/次（native），
+  占单步时程的一半以上；1000 dof × 1000 步 Newmark 门限（wasm < 2 s）靠它过不去。
+- 决定：`bandGeneral` 先走**自写带状 LU（部分主元）**（`crates/feajs-numerics/src/banded.rs`，`kl/ku` 由三元组带宽定，
+  行主序带状存储宽 `2kl+ku+1`，LAPACK `dgbtrf` 布局，前代交替「换 b / 减乘子」）；`n·(2kl+ku+1) > 4·10⁶` 时回退 faer sparse LU。
+  `sparseGeneral` / `bandSPD` / `profileSPD` / `sparseSYM` / `fullGeneral` / `diagonal` 映射不变。
+- 影响：原「不自写 banded LU」仅限 `bandGeneral` 的快速路径（~200 行含测试）；带主元的带状 LU 与 faer sparse LU 只差末位舍入，
+  golden（rtol 1e-9）与对拍断言全过；6×6 以内小系统的行为与之前一致（`l1_*` / `l2_*` 全部通过）。
+- 另：`[profile.release]` `opt-level` `"z"` → `3`（M3-04 性能；wasm raw 705 KB → 725 KB，仍 ≤ 1.5 MB）；
+  `wasm-pack --release` 的 `wasm-opt` 因本机无法下载 binaryen 而禁用（`crates/feajs-wasm/Cargo.toml`
+  `[package.metadata.wasm-pack.profile.release] wasm-opt = false`）。

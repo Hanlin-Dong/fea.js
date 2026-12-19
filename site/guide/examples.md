@@ -20,6 +20,7 @@
 | `sdof_newmark.js` | 单自由度时程：`Newmark` + `n.mass` + `rayleigh({ alphaM })`，恒载 F=1、dt=0.05、200 步 |
 | `beam2d_mass_newmark.js` | 悬臂梁单元质量：`ElasticBeamColumn2D({ rho, consistent })` 集中 / 一致 + Newmark 时程 |
 | `uniform_excitation.js` | 地震动激励：`m.uniformExcitation` + `Path` / `Trig` 时程序列 |
+| `diagnostics_recorder.js` | 诊断与记录：`a.iterations()` / `a.testNorms()` / `a.time` · `m.recorder(...)`（`toCSV()`）· `m.massMatrix()` |
 
 ## 示例 A：`Steel01` 单杆拉伸 + Newton 迭代
 

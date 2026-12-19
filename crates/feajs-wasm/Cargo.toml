@@ -15,3 +15,7 @@ feajs-core.workspace = true
 feajs-materials.workspace = true
 feajs-numerics.workspace = true
 feajs-api.workspace = true
+
+[package.metadata.wasm-pack.profile.release]
+# 本机无法下载 binaryen（GitHub 不可达）→ 跳过 wasm-opt；wasm 体积/速度由 opt-level=z 保证
+wasm-opt = false

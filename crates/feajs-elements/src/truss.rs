@@ -224,7 +224,12 @@ impl Element for Truss {
     }
 
     fn tangent_stiff(&mut self, ctx: &mut ElemCtx, out: &mut Matrix) -> Result<(), FeaError> {
-        let (l, c) = self.geometry(ctx)?;
+        // update 之后直接复用缓存的 (L₀, c)（M3-04：省 2 次节点查找）；未 update 过则现算
+        let (l, c) = if self.length > 0.0 {
+            (self.length, self.dir)
+        } else {
+            self.geometry(ctx)?
+        };
         let ndof = self.num_dof();
         if out.rows() != ndof || out.cols() != ndof {
             return Err(FeaError::bad_args(format!(
@@ -249,7 +254,12 @@ impl Element for Truss {
     }
 
     fn resisting_force(&mut self, ctx: &mut ElemCtx, out: &mut Vector) -> Result<(), FeaError> {
-        let (_l, c) = self.geometry(ctx)?;
+        // 同上：复用 update 缓存的 c（未 update 过则现算）
+        let c = if self.length > 0.0 {
+            self.dir
+        } else {
+            self.geometry(ctx)?.1
+        };
         let ndof = self.num_dof();
         if out.len() != ndof {
             return Err(FeaError::bad_args(format!(
@@ -347,10 +357,10 @@ mod tests {
     use super::*;
     use feajs_core::Node;
     use feajs_materials::Elastic;
-    use std::collections::BTreeMap;
+    use std::collections::HashMap;
 
-    fn nodes2d() -> BTreeMap<Tag, Node> {
-        let mut m = BTreeMap::new();
+    fn nodes2d() -> HashMap<Tag, Node> {
+        let mut m = HashMap::new();
         m.insert(1, Node::new(1, vec![0.0, 0.0], 2));
         m.insert(2, Node::new(2, vec![3.0, 4.0], 2));
         m
@@ -399,7 +409,7 @@ mod tests {
 
     #[test]
     fn zero_length_is_rejected() {
-        let mut nodes = BTreeMap::new();
+        let mut nodes = HashMap::new();
         nodes.insert(1, Node::new(1, vec![1.0, 1.0], 2));
         nodes.insert(2, Node::new(2, vec![1.0, 1.0], 2));
         let mat = Elastic::new(1000.0).unwrap();
@@ -419,7 +429,7 @@ mod tests {
 
     #[test]
     fn missing_node_is_not_found() {
-        let mut nodes = BTreeMap::new();
+        let mut nodes = HashMap::new();
         nodes.insert(1, Node::new(1, vec![0.0, 0.0], 2));
         let mat = Elastic::new(1000.0).unwrap();
         let mut t = Truss::new(7, 1, 2, 1.0, 2, 2, Box::new(mat)).unwrap();
@@ -440,7 +450,7 @@ mod tests {
     #[test]
     fn axial_force_tension_positive_3d() {
         // 3D bar along z, L = 2, A = 1, E = 200 → EA/L = 100
-        let mut nodes = BTreeMap::new();
+        let mut nodes = HashMap::new();
         nodes.insert(1, Node::new(1, vec![0.0, 0.0, 0.0], 3));
         nodes.insert(2, Node::new(2, vec![0.0, 0.0, 2.0], 3));
         nodes.get_mut(&2).unwrap().disp[2] = 0.01; // uz = 0.01 → δ = 0.01

@@ -164,7 +164,7 @@ import * as wasm from "./wasm-node/feajs_wasm.js";
 ${fixShim}
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, Linear, NewtonRaphson, ModifiedNewton, PlainPattern, Analysis, ElementRef, version } = wasm;
+export const { Elastic, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, Linear, NewtonRaphson, ModifiedNewton, Recorder, PlainPattern, Analysis, ElementRef, version } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
 `,
 );
@@ -178,7 +178,7 @@ ${fixShim}
 export { init };
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, Linear, NewtonRaphson, ModifiedNewton, PlainPattern, Analysis, ElementRef, version } = wasm;
+export const { Elastic, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, Linear, NewtonRaphson, ModifiedNewton, Recorder, PlainPattern, Analysis, ElementRef, version } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
 `,
 );
@@ -198,6 +198,8 @@ export declare class Model {
   uniformExcitation(opts: { direction: number | "ux" | "uy" | "uz"; series: LinearSeries | ConstantSeries | Path | Trig }): void;
   loadConst(opts?: { time?: number }): void;
   setTime(t: number): void;
+  massMatrix(): { n: number; values: Float64Array; rowIndices: Uint32Array; colIndices: Uint32Array };
+  recorder(opts: { node: Node; dof: string | number; response?: "disp" | "vel" | "accel" | "reaction" } | { element: ElementRef; field: "axialForce" }): Recorder;
   reactions(): Float64Array;
   systemMatrix(): { n: number; values: Float64Array; rowIndices: Uint32Array; colIndices: Uint32Array };
 }
@@ -396,6 +398,16 @@ export declare class PlainPattern {
 }
 export declare class Analysis {
   run(steps: number): { ok: true; steps: number; iterations: number[]; time: number };
+  iterations(): number[];
+  testNorms(): number[];
+  readonly time: number;
+}
+export declare class Recorder {
+  values(): Float64Array;
+  times(): Float64Array;
+  toCSV(): string;
+  clear(): void;
+  readonly length: number;
 }
 export declare class ElementRef {
   readonly tag: number;

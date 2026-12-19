@@ -27,6 +27,8 @@ const m = new Model({ ndm: 2, ndf: 2 });
 | `setTime(t)` | `void` | 直接设 `time = t`（不动已冻结荷载） |
 | `reactions()` | `Float64Array` | 长度 `n_nodes · ndf`，按节点 tag 升序 × dof 顺序；自由 dof 上 ≈ 0，固定 dof 上是支座反力 |
 | `systemMatrix()` | `{ n, values, rowIndices, colIndices }` | 全局切线刚度（**完整 dof**，不消去约束；dof 编号 = 节点 tag 升序 × ndf）。坐标格式稀疏：`values/rowIndices/colIndices` 为 `Float64Array` / `Uint32Array`（同位多条相加） |
+| `massMatrix()` | `{ n, values, rowIndices, colIndices }` | 全局质量矩阵 `M`（与 `systemMatrix()` 同形）：节点对角质量 + 单元质量；M3-04 |
+| `recorder(opts)` | `Recorder` | 记录器：节点 `{ node, dof, response? }`（`"disp"`/`"vel"`/`"accel"`/`"reaction"`）或单元 `{ element, field: "axialForce" }`；每个成功步自动记 `(time, value)`。`Recorder`：`values()`/`times()`/`length`/`toCSV()`/`clear()` |
 
 > `numberer` / `constraints` 选项传了会得到 `unimplemented`（不会静默忽略）；未知的选项键 → `badArgs`。
 

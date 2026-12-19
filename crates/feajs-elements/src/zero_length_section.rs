@@ -216,7 +216,7 @@ mod tests {
     use super::*;
     use feajs_core::Node;
     use feajs_materials::{Elastic, FiberSection2D};
-    use std::collections::BTreeMap;
+    use std::collections::HashMap;
 
     fn elastic_section() -> FiberSection2D {
         FiberSection2D::new(vec![
@@ -226,8 +226,8 @@ mod tests {
         .unwrap()
     }
 
-    fn nodes() -> BTreeMap<Tag, Node> {
-        let mut m = BTreeMap::new();
+    fn nodes() -> HashMap<Tag, Node> {
+        let mut m = HashMap::new();
         m.insert(1, Node::new(1, vec![0.0, 0.0], 3));
         m.insert(2, Node::new(2, vec![0.0, 0.0], 3));
         m
@@ -322,7 +322,7 @@ mod tests {
 
     #[test]
     fn missing_node_is_not_found() {
-        let mut ns = BTreeMap::new();
+        let mut ns = HashMap::new();
         ns.insert(1, Node::new(1, vec![0.0, 0.0], 3));
         let mut el = ZeroLengthSection::new(1, 1, 2, Box::new(elastic_section())).unwrap();
         let mut ctx = ElemCtx {

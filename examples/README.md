@@ -19,6 +19,7 @@
 | [`sdof_newmark.js`](sdof_newmark.js) | **M3-01** · SDOF 时程：`Newmark(0.5,0.25)` + `Node.mass` + `Model.rayleigh({ alphaM })`（恒载 F=1，dt=0.05，200 步） | `tests/js/l3_newmark.test.ts` | `tests/golden/L3_newmark.json` |
 | [`beam2d_mass_newmark.js`](beam2d_mass_newmark.js) | **M3-02** · 悬臂梁时程：`ElasticBeamColumn2D({ rho })` 集中 / 一致质量 + Newmark（dt=0.05，10 步） | `tests/js/l3_element_mass.test.ts` | `tests/golden/L3_element_mass.json` |
 | [`uniform_excitation.js`](uniform_excitation.js) | **M3-03** · 地震动激励：`uniformExcitation` + `Path` / `Trig`（SDOF，dt=0.05，12 步） | `tests/js/l3_excitation.test.ts` | `tests/golden/L3_excitation.json` |
+| [`diagnostics_recorder.js`](diagnostics_recorder.js) | **M3-04** · 诊断（`a.iterations()` / `a.testNorms()` / `a.time`）· `m.recorder(...)`（disp / vel / axialForce，`toCSV()`）· `m.massMatrix()` | `tests/js/l3_diagnostics.test.ts` | —（解析值） |
 
 ## 运行
 
@@ -42,6 +43,7 @@ node examples/concrete02_cycle.js
 node examples/sdof_newmark.js
 node examples/beam2d_mass_newmark.js
 node examples/uniform_excitation.js
+node examples/diagnostics_recorder.js
 ```
 
 ## 预期输出

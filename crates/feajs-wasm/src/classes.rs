@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use feajs_api::{
     Algorithm, IntegrationRule, Integrator, Linear3D as CoreLinear3D, Newmark as CoreNewmark,
-    Rayleigh as CoreRayleigh, Session,
+    NodeResponse, Rayleigh as CoreRayleigh, RecorderSpec, Session,
 };
 use feajs_core::{
     Constant as CoreConstant, FeaError, Linear as CoreLinear, Path as CorePath, TimeSeries,
@@ -438,6 +438,8 @@ impl Model {
             solver,
             algorithm,
             flow,
+            iterations_hist: Vec::new(),
+            norms_hist: Vec::new(),
         })
     }
 
@@ -614,6 +616,128 @@ impl Model {
             &js_sys::Uint32Array::from(cols.as_slice()).into(),
         );
         Ok(obj.into())
+    }
+
+    /// `m.massMatrix() → { n, values: Float64Array, rowIndices: Uint32Array, colIndices: Uint32Array }`（M3-04）
+    ///
+    /// 全局质量矩阵 COO（完整 dof；`M` = 节点对角质量 + 单元质量；与 `systemMatrix()` 同形）。
+    #[wasm_bindgen(js_name = massMatrix)]
+    pub fn mass_matrix(&self) -> Result<JsValue, JsValue> {
+        let (n, trip) = self.inner.borrow_mut().mass_matrix().map_err(to_js_err)?;
+        let rows: Vec<u32> = trip.iter().map(|t| t.0 as u32).collect();
+        let cols: Vec<u32> = trip.iter().map(|t| t.1 as u32).collect();
+        let vals: Vec<f64> = trip.iter().map(|t| t.2).collect();
+        let obj = js_sys::Object::new();
+        let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("n"), &JsValue::from_f64(n as f64));
+        let _ = js_sys::Reflect::set(
+            &obj,
+            &JsValue::from_str("values"),
+            &js_sys::Float64Array::from(vals.as_slice()).into(),
+        );
+        let _ = js_sys::Reflect::set(
+            &obj,
+            &JsValue::from_str("rowIndices"),
+            &js_sys::Uint32Array::from(rows.as_slice()).into(),
+        );
+        let _ = js_sys::Reflect::set(
+            &obj,
+            &JsValue::from_str("colIndices"),
+            &js_sys::Uint32Array::from(cols.as_slice()).into(),
+        );
+        Ok(obj.into())
+    }
+
+    /// `m.recorder(opts) → Recorder`（M3-04 记录器）
+    ///
+    /// - 节点记录器：`{ node, dof, response? }`，`response` ∈ `"disp"`（默认）/ `"vel"` / `"accel"` / `"reaction"`；
+    /// - 单元记录器：`{ element, field: "axialForce" }`（`ElementRef` 句柄）。
+    /// 每个成功步（commit 与 `time` 更新之后）自动记 `(time, value)`。未知键 / 非法 dof / 未知 response / 非法 field → `badArgs`。
+    #[wasm_bindgen(js_name = recorder)]
+    pub fn recorder(&self, opts: JsValue) -> Result<Recorder, JsValue> {
+        check_opts_keys(
+            &opts,
+            "recorder",
+            &["node", "dof", "response", "element", "field"],
+        )
+        .map_err(to_js_err)?;
+        let node_js = get_prop(&opts, "node");
+        let el_js = get_prop(&opts, "element");
+        let spec = match (node_js, el_js) {
+            (Some(_), Some(_)) | (None, None) => {
+                return Err(to_js_err(FeaError::bad_args(
+                    "recorder: give exactly one of \"node\" or \"element\"",
+                )))
+            }
+            (Some(nj), None) => {
+                if get_prop(&opts, "field").is_some() {
+                    return Err(to_js_err(FeaError::bad_args(
+                        "recorder: option \"field\" is only valid with \"element\"",
+                    )));
+                }
+                let node = node_tag_from(&nj, "recorder: node").map_err(to_js_err)?;
+                let (ndm, ndf) = {
+                    let b = self.inner.borrow();
+                    (b.domain.ndm, b.domain.ndf)
+                };
+                let dof_js = get_prop(&opts, "dof").ok_or_else(|| {
+                    to_js_err(FeaError::bad_args(
+                        "recorder: option \"dof\" is required for a node recorder",
+                    ))
+                })?;
+                let dof = single_dof(&dof_js, ndm, ndf).map_err(to_js_err)?;
+                let response = match get_prop(&opts, "response") {
+                    None => NodeResponse::Disp,
+                    Some(v) => match v.as_string().as_deref() {
+                        Some("disp") => NodeResponse::Disp,
+                        Some("vel") => NodeResponse::Vel,
+                        Some("accel") => NodeResponse::Accel,
+                        Some("reaction") => NodeResponse::Reaction,
+                        _ => {
+                            return Err(to_js_err(FeaError::bad_args(
+                                "recorder: response must be \"disp\" | \"vel\" | \"accel\" | \"reaction\"",
+                            )))
+                        }
+                    },
+                };
+                RecorderSpec::Node {
+                    node,
+                    dof,
+                    response,
+                }
+            }
+            (None, Some(ej)) => {
+                if get_prop(&opts, "dof").is_some() || get_prop(&opts, "response").is_some() {
+                    return Err(to_js_err(FeaError::bad_args(
+                        "recorder: \"dof\"/\"response\" are only valid with \"node\"",
+                    )));
+                }
+                let element = element_tag_from(&ej, "recorder: element").map_err(to_js_err)?;
+                let field = get_prop(&opts, "field")
+                    .and_then(|f| f.as_string())
+                    .ok_or_else(|| {
+                        to_js_err(FeaError::bad_args(
+                            "recorder: option \"field\" is required for an element recorder",
+                        ))
+                    })?;
+                match field.as_str() {
+                    "axialForce" => RecorderSpec::ElementAxial { element },
+                    other => {
+                        return Err(to_js_err(FeaError::bad_args(format!(
+                            "recorder: unknown field {other:?} (supported: \"axialForce\")"
+                        ))))
+                    }
+                }
+            }
+        };
+        let index = self
+            .inner
+            .borrow_mut()
+            .add_recorder(spec)
+            .map_err(to_js_err)?;
+        Ok(Recorder {
+            model: Rc::clone(&self.inner),
+            index,
+        })
     }
 }
 
@@ -1148,7 +1272,12 @@ fn node_tag_from(v: &JsValue, what: &str) -> Result<i32, FeaError> {
         .and_then(|p| p.as_f64())
         .map(|p| p != 0.0)
         .unwrap_or(false);
-    if !is_node_instance {
+    // 且必须带 Node 的 `mass()` 方法（ElementRef 等其它 wasm 实例无此方法 → 拒绝错类型句柄）
+    let has_mass = js_sys::Reflect::get(v, &JsValue::from_str("mass"))
+        .ok()
+        .map(|f| f.is_function())
+        .unwrap_or(false);
+    if !is_node_instance || !has_mass {
         return Err(FeaError::bad_args(format!(
             "{what} must be a Node handle returned by addNode()"
         )));
@@ -1205,6 +1334,31 @@ fn opt_rho(opts: &JsValue, what: &str) -> Result<f64, FeaError> {
         )));
     }
     Ok(rho)
+}
+
+fn element_tag_from(v: &JsValue, what: &str) -> Result<i32, FeaError> {
+    // 必须是 wasm `ElementRef` 实例（带 `__wbg_ptr` 与整数 `tag`）；拒绝裸对象
+    let is_instance = js_sys::Reflect::get(v, &JsValue::from_str("__wbg_ptr"))
+        .ok()
+        .and_then(|p| p.as_f64())
+        .map(|p| p != 0.0)
+        .unwrap_or(false);
+    // 且必须带 ElementRef 的 `basicForce()` 方法（Node 等其它 wasm 实例无此方法 → 拒绝错类型句柄）
+    let has_basic_force = js_sys::Reflect::get(v, &JsValue::from_str("basicForce"))
+        .ok()
+        .map(|f| f.is_function())
+        .unwrap_or(false);
+    if !is_instance || !has_basic_force {
+        return Err(FeaError::bad_args(format!(
+            "{what} must be an ElementRef returned by addElement()"
+        )));
+    }
+    match get_prop(v, "tag").and_then(|t| t.as_f64()) {
+        Some(t) if t.fract() == 0.0 => Ok(t as i32),
+        _ => Err(FeaError::bad_args(format!(
+            "{what} must be an ElementRef returned by addElement()"
+        ))),
+    }
 }
 
 #[wasm_bindgen]
@@ -1703,6 +1857,10 @@ pub struct Analysis {
     solver: SolverKind,
     flow: AnalysisKind,
     algorithm: Algorithm,
+    /// `a.iterations()` 历史（M3-04）：每次成功 `run` 的每步迭代次数。
+    iterations_hist: Vec<f64>,
+    /// `a.testNorms()` 历史（M3-04）：每步收敛测试的最终范数。
+    norms_hist: Vec<f64>,
 }
 
 #[wasm_bindgen]
@@ -1745,7 +1903,104 @@ impl Analysis {
         }
         set("iterations", arr.into());
         set("time", JsValue::from_f64(stats.time));
+        // M3-04：累积诊断历史
+        self.iterations_hist
+            .extend(stats.iterations.iter().map(|&v| v as f64));
+        self.norms_hist.extend(stats.norms.iter().copied());
         Ok(obj.into())
+    }
+
+    /// `a.iterations() → number[]`（M3-04）：自创建以来每次成功步的迭代次数（累积）。
+    #[wasm_bindgen(js_name = iterations)]
+    pub fn iterations(&self) -> js_sys::Array {
+        let arr = js_sys::Array::new();
+        for v in &self.iterations_hist {
+            arr.push(&JsValue::from_f64(*v));
+        }
+        arr
+    }
+
+    /// `a.testNorms() → number[]`（M3-04）：每步收敛测试的最终范数（`‖Δu‖₂`；位移控制为 `‖R‖₂`）。
+    #[wasm_bindgen(js_name = testNorms)]
+    pub fn test_norms(&self) -> js_sys::Array {
+        let arr = js_sys::Array::new();
+        for v in &self.norms_hist {
+            arr.push(&JsValue::from_f64(*v));
+        }
+        arr
+    }
+
+    /// `a.time`（M3-04）：当前模型时间。
+    #[wasm_bindgen(getter)]
+    pub fn time(&self) -> f64 {
+        self.model.borrow().time
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Recorder（M3-04）
+// ---------------------------------------------------------------------------
+
+/// `m.recorder(...)` 的返回值：记录历史读取与文本导出（M3-04）。
+#[wasm_bindgen]
+pub struct Recorder {
+    model: Rc<RefCell<Session>>,
+    index: usize,
+}
+
+#[wasm_bindgen]
+impl Recorder {
+    /// `rec.values() → Float64Array`（按成功步顺序的响应值）
+    pub fn values(&self) -> Vec<f64> {
+        self.model
+            .borrow()
+            .recorders
+            .get(self.index)
+            .map(|r| r.values.clone())
+            .unwrap_or_default()
+    }
+
+    /// `rec.times() → Float64Array`（对应时刻）
+    pub fn times(&self) -> Vec<f64> {
+        self.model
+            .borrow()
+            .recorders
+            .get(self.index)
+            .map(|r| r.times.clone())
+            .unwrap_or_default()
+    }
+
+    /// `rec.length` → number（已记录步数）
+    #[wasm_bindgen(getter)]
+    pub fn length(&self) -> usize {
+        self.model
+            .borrow()
+            .recorders
+            .get(self.index)
+            .map(|r| r.values.len())
+            .unwrap_or(0)
+    }
+
+    /// `rec.toCSV() → string`：`time,value\n` 表头 + 每步一行（Rust `Display` 最短往返精度）。
+    #[wasm_bindgen(js_name = toCSV)]
+    pub fn to_csv(&self) -> String {
+        let b = self.model.borrow();
+        let Some(r) = b.recorders.get(self.index) else {
+            return String::new();
+        };
+        let mut s = String::from("time,value\n");
+        for (t, v) in r.times.iter().zip(r.values.iter()) {
+            s.push_str(&format!("{t},{v}\n"));
+        }
+        s
+    }
+
+    /// `rec.clear() → void`：清空历史（记录器仍挂在模型上，后续步继续记录）。
+    pub fn clear(&self) {
+        if let Some(r) = self.model.borrow_mut().recorders.get_mut(self.index) {
+            r.times.clear();
+            r.values.clear();
+        }
     }
 }
 

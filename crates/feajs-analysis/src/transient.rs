@@ -23,14 +23,14 @@
 //! 收敛后：写节点 `vel` / `accel`，反力 `R = f_int + M a + C v − P`（对固定 dof 即支座反力），再 `commit_state`。
 //! 平均加速度法为 `γ = 0.5, β = 0.25`（`Newmark::default()`）。
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use feajs_core::{Domain, FeaError, Tag};
 use feajs_numerics::SolverKind;
 
 use crate::static_analysis::{
-    assemble_internal_force, assemble_mass_matrix, assemble_tangent, free_dof_map, Algorithm,
-    RunStats,
+    assemble_internal_force, assemble_mass_matrix, assemble_resisting_force, assemble_tangent,
+    assemble_tangent_and_resisting, free_dof_map, Algorithm, RunStats,
 };
 
 /// Newmark 积分参数（`γ, β`）；平均加速度法 `γ = 0.5, β = 0.25`。
@@ -100,9 +100,77 @@ impl Rayleigh {
     }
 }
 
+/// 时程分段上下文（M3-04 性能）：把**每步不变**的结构量算一次并缓存 ——
+/// `order`（节点 tag 升序）、`pos`（tag → 序号）、`free_of` / `nfree`（自由 dof 表）、
+/// `m_trip`（质量矩阵三元组）。
+///
+/// 适用于同一分段内连续多步（模型拓扑 / 约束 / 质量 / 固定 dof 不变；`Session::run_transient`
+/// 即如此复用）。`run_transient_step` 是「每步新建上下文」的便捷包装。
+pub struct TransientContext {
+    order: Vec<Tag>,
+    pos: HashMap<Tag, usize>,
+    free_of: Vec<Option<usize>>,
+    nfree: usize,
+    m_trip: Vec<(usize, usize, f64)>,
+}
+
+impl TransientContext {
+    /// 由当前 `domain` 建立分段上下文（装配一次质量矩阵 `M`、自由 dof 映射）。
+    pub fn new(domain: &mut Domain) -> Result<Self, FeaError> {
+        let order = domain.node_order();
+        let pos: HashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
+        let (free_of, nfree) = free_dof_map(domain, &order)?;
+        let m_trip = assemble_mass_matrix(domain)?;
+        Ok(Self {
+            order,
+            pos,
+            free_of,
+            nfree,
+            m_trip,
+        })
+    }
+
+    /// dof 总数（`len(order) · ndf`；`load_vector` 须为此长度）。
+    pub fn ndof(&self, domain: &Domain) -> usize {
+        self.order.len() * domain.ndf
+    }
+
+    /// 一步动力时程（Newmark）。`load_vector` = `P(t_{n+1})`（全 dof）；语义同 `run_transient_step`。
+    /// 任何失败都会回滚到上一收敛步后返回错误。
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_step(
+        &self,
+        domain: &mut Domain,
+        load_vector: &[f64],
+        solver: SolverKind,
+        dt: f64,
+        newmark: Newmark,
+        damping: Rayleigh,
+        algorithm: Algorithm,
+    ) -> Result<RunStats, FeaError> {
+        match step_inner(
+            self,
+            domain,
+            load_vector,
+            solver,
+            dt,
+            newmark,
+            damping,
+            algorithm,
+        ) {
+            Ok(stats) => Ok(stats),
+            Err(e) => {
+                domain.revert_to_last_commit()?;
+                Err(e)
+            }
+        }
+    }
+}
+
 /// 一步动力时程（Newmark）。`load_vector` = `P(t_{n+1})`（全 dof，按节点 tag 升序 × ndf）。
 ///
 /// 任何失败都会回滚到上一收敛步（节点位移/速度/加速度 + 单元/材料/截面状态 + 查询缓存）后返回错误。
+/// 等价的连续多步调用应改用 [`TransientContext`]（每步免重建 `order`/`pos`/`free_of`/`M`）。
 #[allow(clippy::too_many_arguments)]
 pub fn run_transient_step(
     domain: &mut Domain,
@@ -113,17 +181,13 @@ pub fn run_transient_step(
     damping: Rayleigh,
     algorithm: Algorithm,
 ) -> Result<RunStats, FeaError> {
-    match step_inner(domain, load_vector, solver, dt, newmark, damping, algorithm) {
-        Ok(stats) => Ok(stats),
-        Err(e) => {
-            domain.revert_to_last_commit()?;
-            Err(e)
-        }
-    }
+    let ctx = TransientContext::new(domain)?;
+    ctx.run_step(domain, load_vector, solver, dt, newmark, damping, algorithm)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn step_inner(
+    ctx: &TransientContext,
     domain: &mut Domain,
     load_vector: &[f64],
     solver: SolverKind,
@@ -177,7 +241,10 @@ fn step_inner(
     };
 
     let ndf = domain.ndf;
-    let order: Vec<Tag> = domain.node_order();
+    let order = &ctx.order;
+    let pos = &ctx.pos;
+    let free_of = &ctx.free_of;
+    let nfree = ctx.nfree;
     let ndof = order.len() * ndf;
     if load_vector.len() != ndof {
         return Err(FeaError::bad_args(format!(
@@ -188,9 +255,7 @@ fn step_inner(
     if load_vector.iter().any(|v| !v.is_finite()) {
         return Err(FeaError::NonFinite("load vector".to_string()));
     }
-    let pos: BTreeMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
-    let (free_of, nfree) = free_dof_map(domain, &order)?;
-    let m_trip = assemble_mass_matrix(domain)?;
+    let m_trip = &ctx.m_trip;
 
     let (gamma, beta) = (newmark.gamma, newmark.beta);
     let (am, bk) = (damping.alpha_m, damping.beta_k);
@@ -215,48 +280,45 @@ fn step_inner(
         }
     }
 
-    // ---- 迭代（未知量 = u_{n+1}，节点 trial 位移；初值 = u_n） ----
+    // ---- 迭代（未知量 = u_{n+1}；局部 trial 位移 `u` 初值 = u_n，每迭代 `u += Δu` 并写回节点） ----
     let mut iterations = 0usize;
     let mut last_norm: f64;
     let mut converged = false;
     let mut k_first: Option<Vec<(usize, usize, f64)>> = None;
+    let mut u = u_n.clone();
+    let mut acc = vec![0.0f64; ndof];
+    let mut vel = vec![0.0f64; ndof];
 
     loop {
-        // 当前 trial 位移向量
-        let mut u = vec![0.0f64; ndof];
-        for (i, tag) in order.iter().enumerate() {
-            let n = domain.node(*tag)?;
-            for d in 0..ndf {
-                u[i * ndf + d] = n.disp[d];
-            }
-        }
         // 由 u 得到 a, v
-        let mut acc = vec![0.0f64; ndof];
-        let mut vel = vec![0.0f64; ndof];
         for g in 0..ndof {
             let du = u[g] - u_n[g];
             acc[g] = a0 * du - a2 * v_n[g] - a3 * a_n[g];
             vel[g] = a1 * du + c_v * v_n[g] + c_a * a_n[g];
         }
-        // 切线刚度（triplets，完整 dof）与内力
-        let k_trip: Vec<(usize, usize, f64)> = if modified {
+        // 非 modified（或 modified 首次迭代）：单遍装配 K + f_int（`update`→`tangent_stiff`→
+        // `resisting_force` 每单元一次，M3-04）；ModifiedNewton 复用旧切线时仅装配内力
+        let (k_trip, f_int): (Vec<(usize, usize, f64)>, Vec<f64>) = if modified {
             match &k_first {
-                Some(k) => k.clone(),
+                Some(k) => (k.clone(), assemble_internal_force(domain, pos)?),
                 None => {
-                    let k = assemble_tangent(domain)?;
+                    let (k, f) = assemble_tangent_and_resisting(domain, pos)?;
                     k_first = Some(k.clone());
-                    k
+                    (k, f)
                 }
             }
         } else {
-            assemble_tangent(domain)?
+            assemble_tangent_and_resisting(domain, pos)?
         };
-        let f_int = assemble_internal_force(domain, &pos)?;
 
-        // 矩阵-向量乘（全 dof）：K·v、M·v、M·a
-        let kv = matvec(ndof, &k_trip, &vel);
-        let mv = matvec(ndof, &m_trip, &vel);
-        let ma = matvec(ndof, &m_trip, &acc);
+        // 矩阵-向量乘（全 dof）：K·v、M·v、M·a（βK = 0 时 K·v 不出现 → 跳过）
+        let kv = if bk != 0.0 {
+            matvec(ndof, &k_trip, &vel)
+        } else {
+            vec![0.0f64; ndof]
+        };
+        let mv = matvec(ndof, m_trip, &vel);
+        let ma = matvec(ndof, m_trip, &acc);
 
         // 残差（自由 dof）：R = P − (M a + C v + f_int)，C v = αM·(M v) + βK·(K v)
         let mut rhs = vec![0.0f64; nfree];
@@ -276,7 +338,7 @@ fn step_inner(
                 trip.push((a, b, ck * v));
             }
         }
-        for (i, j, v) in &m_trip {
+        for (i, j, v) in m_trip {
             if let (Some(a), Some(b)) = (free_of[*i], free_of[*j]) {
                 trip.push((a, b, cm * v));
             }
@@ -284,15 +346,20 @@ fn step_inner(
 
         let du = feajs_numerics::solve(solver, nfree, &trip, &rhs)?;
 
-        // u += Δu（自由 dof）
+        // u += Δu（自由 dof），并把 trial 位移写回节点（元素 `update` 读 `node.disp`）
         let mut norm2 = 0.0f64;
+        for g in 0..ndof {
+            if let Some(f) = free_of[g] {
+                u[g] += du[f];
+                norm2 += du[f] * du[f];
+            }
+        }
         for (i, tag) in order.iter().enumerate() {
             let n = domain.node_mut(*tag)?;
             for (d, disp) in n.disp.iter_mut().enumerate() {
                 let g = i * ndf + d;
-                if let Some(f) = free_of[g] {
-                    *disp += du[f];
-                    norm2 += du[f] * du[f];
+                if free_of[g].is_some() {
+                    *disp = u[g];
                 }
             }
         }
@@ -316,16 +383,7 @@ fn step_inner(
         });
     }
 
-    // ---- 收尾：由最终 u 写回 vel / accel；反力；提交 ----
-    let mut u = vec![0.0f64; ndof];
-    for (i, tag) in order.iter().enumerate() {
-        let n = domain.node(*tag)?;
-        for d in 0..ndf {
-            u[i * ndf + d] = n.disp[d];
-        }
-    }
-    let mut acc = vec![0.0f64; ndof];
-    let mut vel = vec![0.0f64; ndof];
+    // ---- 收尾：由最终 u 写 vel / accel 到节点；反力；提交 ----
     for g in 0..ndof {
         let du = u[g] - u_n[g];
         acc[g] = a0 * du - a2 * v_n[g] - a3 * a_n[g];
@@ -340,11 +398,23 @@ fn step_inner(
         }
     }
     // 反力 R = f_int + M a + C v − P（固定 dof 上即支座反力；自由 dof ≈ 0）
-    let k_trip = assemble_tangent(domain)?;
-    let f_int = assemble_internal_force(domain, &pos)?;
-    let kv = matvec(ndof, &k_trip, &vel);
-    let mv = matvec(ndof, &m_trip, &vel);
-    let ma = matvec(ndof, &m_trip, &acc);
+    // 最终状态：βK ≠ 0 时先装配切线（内部 update 刷新最终 u 下的单元状态）再取内力；
+    // βK = 0 时 C v = αM·M v 不需要切线刚度 → 省一次全模型切线装配（M3-04）
+    let k_final = if bk != 0.0 {
+        Some(assemble_tangent(domain)?)
+    } else {
+        None
+    };
+    let f_int = match &k_final {
+        Some(_) => assemble_resisting_force(domain, pos)?,
+        None => assemble_internal_force(domain, pos)?,
+    };
+    let kv = match &k_final {
+        Some(k) => matvec(ndof, k, &vel),
+        None => vec![0.0f64; ndof],
+    };
+    let mv = matvec(ndof, m_trip, &vel);
+    let ma = matvec(ndof, m_trip, &acc);
     for (i, tag) in order.iter().enumerate() {
         let n = domain.node_mut(*tag)?;
         for (d, r) in n.reaction.iter_mut().enumerate() {
@@ -358,6 +428,7 @@ fn step_inner(
     Ok(RunStats {
         steps: 1,
         iterations: vec![iterations],
+        norms: vec![last_norm],
         time: 0.0,
     })
 }

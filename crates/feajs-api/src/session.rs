@@ -6,7 +6,7 @@
 
 use feajs_analysis::{
     assemble_mass_matrix, assemble_tangent, run_disp_ctrl_step, run_newton_step, run_static_step,
-    run_transient_step, Algorithm, Integrator, Newmark, Rayleigh, RunStats,
+    Algorithm, Integrator, Newmark, Rayleigh, RunStats,
 };
 use feajs_core::{
     Domain, ElemCtx, FeaError, Linear, Section2D, Tag, TimeSeries, UniaxialMaterial, Vector,
@@ -38,6 +38,17 @@ pub struct PlainPattern {
     pub frozen: Option<f64>,
 }
 
+impl Clone for PlainPattern {
+    fn clone(&self) -> Self {
+        Self {
+            load_factor: self.load_factor,
+            series: self.series.clone_box(),
+            loads: self.loads.clone(),
+            frozen: self.frozen,
+        }
+    }
+}
+
 /// `UniformExcitation` 地震动激励（M3-03）：`P_eff(t) = −a_g(t)·(M·r_dir)`，`a_g(t) = series.factor_at(t)`；
 /// `dir` = 0-based 平动 dof 序号（`< ndm`）；`r_dir` = 该方向所有节点平动 dof 上的单位向量。
 pub struct UniformExcitation {
@@ -59,7 +70,7 @@ fn load_vectors(
     uniform: &[UniformTerm],
     ndf: usize,
     order: &[Tag],
-    pos: &std::collections::BTreeMap<Tag, usize>,
+    pos: &std::collections::HashMap<Tag, usize>,
     t: f64,
 ) -> (Vec<f64>, Vec<f64>) {
     let ndof = order.len() * ndf;
@@ -97,12 +108,43 @@ fn load_vectors(
     (p, dp)
 }
 
+/// 节点标量响应类型（M3-04 记录器）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeResponse {
+    Disp,
+    Vel,
+    Accel,
+    Reaction,
+}
+
+/// 记录器规格（M3-04）：节点标量响应，或单元轴力。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecorderSpec {
+    Node {
+        node: Tag,
+        dof: usize,
+        response: NodeResponse,
+    },
+    ElementAxial {
+        element: Tag,
+    },
+}
+
+/// 记录器（M3-04）：每个成功步（commit 与 time 更新之后）追加一条 `(time, value)`。
+pub struct Recorder {
+    pub spec: RecorderSpec,
+    pub times: Vec<f64>,
+    pub values: Vec<f64>,
+}
+
 /// 引擎会话：模型 + 荷载模式 + 分析参数。
 pub struct Session {
     pub domain: Domain,
     pub patterns: Vec<PlainPattern>,
     /// UniformExcitation 模式（M3-03；可多个）。
     pub uniform_excitations: Vec<UniformExcitation>,
+    /// 记录器（M3-04）。
+    pub recorders: Vec<Recorder>,
     /// 伪时间 t（LoadControl 每步 +stepSize；时程为物理时间）。
     pub time: f64,
     /// Rayleigh 阻尼 `C = alphaM·M + betaK·K`（M3-01；默认 0）。
@@ -117,6 +159,7 @@ impl Session {
             domain: Domain::new(ndm, ndf)?,
             patterns: Vec::new(),
             uniform_excitations: Vec::new(),
+            recorders: Vec::new(),
             time: 0.0,
             rayleigh: Rayleigh::default(),
             next_elem_tag: 1,
@@ -567,6 +610,8 @@ impl Session {
                     s.time = self.time;
                     total.steps += 1;
                     total.iterations.extend(s.iterations);
+                    total.norms.extend(s.norms);
+                    self.record_step();
                 }
                 Err(e) => {
                     // 求解失败：domain 已回滚；伪时间也退回上一步
@@ -589,10 +634,78 @@ impl Session {
     pub fn load_and_rate(&mut self, t: f64) -> Result<(Vec<f64>, Vec<f64>), FeaError> {
         let ndf = self.domain.ndf;
         let order = self.domain.node_order();
-        let pos: std::collections::BTreeMap<Tag, usize> =
+        let pos: std::collections::HashMap<Tag, usize> =
             order.iter().enumerate().map(|(i, &tg)| (tg, i)).collect();
         let terms = self.uniform_terms()?;
         Ok(load_vectors(&self.patterns, &terms, ndf, &order, &pos, t))
+    }
+
+    /// 添加记录器（M3-04）：节点标量响应（`disp`/`vel`/`accel`/`reaction`）或单元轴力；返回其下标。
+    /// 每个成功步（静态 / 位移控制 / 时程，commit 与 `time` 更新之后）自动记 `(time, value)`。
+    pub fn add_recorder(&mut self, spec: RecorderSpec) -> Result<usize, FeaError> {
+        match &spec {
+            RecorderSpec::Node { node, dof, .. } => {
+                let n = self.domain.node(*node)?;
+                if *dof >= n.ndf {
+                    return Err(FeaError::bad_args(format!(
+                        "recorder: node {node} dof {dof} out of range (ndf = {})",
+                        n.ndf
+                    )));
+                }
+            }
+            RecorderSpec::ElementAxial { element } => {
+                // 校验单元存在且支持轴力查询（不支持 → 与 axialForce 相同的错误）
+                let _ = self.axial_force(*element)?;
+            }
+        }
+        self.recorders.push(Recorder {
+            spec,
+            times: Vec::new(),
+            values: Vec::new(),
+        });
+        Ok(self.recorders.len() - 1)
+    }
+
+    /// 把当前（已提交）状态记到所有记录器：`t = self.time`，值为节点 disp/vel/accel/reaction 或单元轴力。
+    fn record_step(&mut self) {
+        if self.recorders.is_empty() {
+            return;
+        }
+        let t = self.time;
+        for i in 0..self.recorders.len() {
+            let spec = self.recorders[i].spec;
+            let v = match spec {
+                RecorderSpec::Node {
+                    node,
+                    dof,
+                    response,
+                } => match self.domain.node(node) {
+                    Ok(n) => match response {
+                        NodeResponse::Disp => n.disp[dof],
+                        NodeResponse::Vel => n.vel[dof],
+                        NodeResponse::Accel => n.accel[dof],
+                        NodeResponse::Reaction => n.reaction[dof],
+                    },
+                    Err(_) => f64::NAN,
+                },
+                RecorderSpec::ElementAxial { element } => {
+                    match self.domain.elements.get(&element) {
+                        Some(el) => el.axial_force().unwrap_or(f64::NAN),
+                        None => f64::NAN,
+                    }
+                }
+            };
+            let rec = &mut self.recorders[i];
+            rec.times.push(t);
+            rec.values.push(v);
+        }
+    }
+
+    /// 全局质量矩阵 COO（完整 dof；`M` = 节点对角质量 + 单元质量；M3-04 导出）。
+    pub fn mass_matrix(&mut self) -> Result<SystemMatrix, FeaError> {
+        let n = self.domain.num_dof();
+        let triplets = assemble_mass_matrix(&mut self.domain)?;
+        Ok((n, triplets))
     }
 
     /// 节点对角质量 `masses`（长度 = ndf；每项有限且 `≥ 0`）。
@@ -657,11 +770,13 @@ impl Session {
             )));
         }
         let _ = Newmark::new(newmark.gamma, newmark.beta)?;
+        // 分段上下文（M3-04 性能）：order/pos/free_of/M 只在段首算一次（拓扑/约束/质量不变）
+        let ctx = feajs_analysis::TransientContext::new(&mut self.domain)?;
         let mut total = RunStats::default();
         for _ in 0..steps {
             let t_new = self.time + dt;
             let p = self.load_and_rate(t_new)?.0;
-            let s = run_transient_step(
+            let s = ctx.run_step(
                 &mut self.domain,
                 &p,
                 solver,
@@ -672,7 +787,9 @@ impl Session {
             )?;
             total.steps += 1;
             total.iterations.extend(s.iterations);
+            total.norms.extend(s.norms);
             self.time = t_new;
+            self.record_step();
         }
         total.time = self.time;
         Ok(total)
@@ -711,12 +828,13 @@ impl Session {
     ) -> Result<RunStats, FeaError> {
         let ndf = self.domain.ndf;
         let order = self.domain.node_order();
-        let pos: std::collections::BTreeMap<Tag, usize> =
+        let pos: std::collections::HashMap<Tag, usize> =
             order.iter().enumerate().map(|(i, &tg)| (tg, i)).collect();
         let terms = self.uniform_terms()?;
-        let patterns = &self.patterns;
+        // 克隆一份 Plain 模式（负载轻），使闭包不借用 self → 循环内可 `self.record_step()`
+        let patterns = self.patterns.clone();
         let load_fn = |t: f64| -> Result<(Vec<f64>, Vec<f64>), FeaError> {
-            Ok(load_vectors(patterns, &terms, ndf, &order, &pos, t))
+            Ok(load_vectors(&patterns, &terms, ndf, &order, &pos, t))
         };
         let mut total = RunStats::default();
         for _ in 0..steps {
@@ -732,7 +850,9 @@ impl Session {
             )?;
             total.steps += 1;
             total.iterations.extend(stats.iterations.iter().copied());
+            total.norms.extend(stats.norms.iter().copied());
             self.time = t_new;
+            self.record_step();
         }
         total.time = self.time;
         Ok(total)
@@ -745,9 +865,12 @@ impl Session {
 
     /// 反力向量：节点 tag 升序 × ndf。
     pub fn reactions(&self) -> Vec<f64> {
-        let mut r = Vec::with_capacity(self.domain.num_dof());
-        for n in self.domain.nodes.values() {
-            r.extend_from_slice(&n.reaction);
+        let order = self.domain.node_order();
+        let mut r = Vec::with_capacity(order.len() * self.domain.ndf);
+        for tag in &order {
+            if let Some(n) = self.domain.nodes.get(tag) {
+                r.extend_from_slice(&n.reaction);
+            }
         }
         r
     }

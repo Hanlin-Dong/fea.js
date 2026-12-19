@@ -4,7 +4,7 @@
 //! 对应 `docs/specs/M1-01-truss-elastic-static.md` §2.3–2.4：
 //! 装配 `K` → 划去固定 dof → 解 `K_ff u_f = P_f` → 反力 `R = K u − P` → 提交。
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use feajs_core::{Domain, ElemCtx, FeaError, Matrix, Tag, Vector};
 use feajs_numerics::SolverKind;
@@ -14,6 +14,9 @@ use feajs_numerics::SolverKind;
 pub struct RunStats {
     pub steps: usize,
     pub iterations: Vec<usize>,
+    /// 每步收敛测试的最终范数（M3-04）：静力 `Linear` = `‖Δu‖₂`；`NewtonRaphson`/`ModifiedNewton` =
+    /// 最终 `‖Δu‖₂`（`NormDispIncr`）；位移控制 = 最终残差 `‖R‖₂`（`NormUnbalance`）；时程 = 最终 `‖Δu‖₂`。
+    pub norms: Vec<f64>,
     pub time: f64,
 }
 
@@ -25,7 +28,7 @@ pub fn assemble_tangent(domain: &mut Domain) -> Result<Vec<(usize, usize, f64)>,
     let ndm = domain.ndm;
     let ndf = domain.ndf;
     let order = domain.node_order();
-    let pos: BTreeMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
+    let pos: HashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
     let mut triplets: Vec<(usize, usize, f64)> = Vec::new();
     {
         let Domain {
@@ -54,13 +57,64 @@ pub fn assemble_tangent(domain: &mut Domain) -> Result<Vec<(usize, usize, f64)>,
     Ok(triplets)
 }
 
+/// 单遍装配的返回：`(切线刚度三元组, 内力向量)`。
+type TangentAndResisting = (Vec<(usize, usize, f64)>, Vec<f64>);
+
+/// 单遍装配：切线刚度三元组 + 内力向量（M3-04 性能：`update` → `tangent_stiff` → `resisting_force`
+/// 每单元一次，复用一个 `Matrix`/`Vector` 缓冲，只查一遍 `node_tags`）。
+///
+/// 返回 `(k_triplets, f_int)`：`K` 与 `assemble_tangent` 同约定（完整 dof、只含非零项），
+/// `f_int` 长度 = `pos.len() · ndf`（节点 tag 升序 × ndf）。
+pub(crate) fn assemble_tangent_and_resisting(
+    domain: &mut Domain,
+    pos: &HashMap<Tag, usize>,
+) -> Result<TangentAndResisting, FeaError> {
+    let ndm = domain.ndm;
+    let ndf = domain.ndf;
+    let mut f = vec![0.0f64; pos.len() * ndf];
+    let mut triplets: Vec<(usize, usize, f64)> = Vec::new();
+    {
+        let Domain {
+            nodes, elements, ..
+        } = domain;
+        let mut ctx = ElemCtx { nodes, ndm, ndf };
+        let mut ke = Matrix::zeros(0, 0);
+        let mut fe = Vector::zeros(0);
+        for el in elements.values_mut() {
+            el.update(&mut ctx)?;
+            let nd = el.num_dof();
+            ke.reset_zeros(nd, nd);
+            el.tangent_stiff(&mut ctx, &mut ke)?;
+            fe.reset_zeros(nd);
+            el.resisting_force(&mut ctx, &mut fe)?;
+            let tags = el.node_tags();
+            debug_assert_eq!(tags.len() * ndf, nd);
+            for a in 0..nd {
+                let ga = pos[&tags[a / ndf]] * ndf + (a % ndf);
+                f[ga] += fe[a];
+            }
+            for a in 0..nd {
+                let ga = pos[&tags[a / ndf]] * ndf + (a % ndf);
+                for b in 0..nd {
+                    let v = ke[a][b];
+                    if v != 0.0 {
+                        let gb = pos[&tags[b / ndf]] * ndf + (b % ndf);
+                        triplets.push((ga, gb, v));
+                    }
+                }
+            }
+        }
+    }
+    Ok((triplets, f))
+}
+
 /// 装配全局质量矩阵三元组（完整 dof，按节点 tag 升序 × ndf 编号；对称）：节点对角质量（`Node::mass`）
 /// + 各单元质量矩阵（M3-02：`rho > 0` 的 `Truss` / `ElasticBeamColumn2D`）。重复项由求解器累加。
 pub fn assemble_mass_matrix(domain: &mut Domain) -> Result<Vec<(usize, usize, f64)>, FeaError> {
     let ndm = domain.ndm;
     let ndf = domain.ndf;
     let order = domain.node_order();
-    let pos: BTreeMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
+    let pos: HashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
     let mut triplets: Vec<(usize, usize, f64)> = Vec::new();
     for (i, tag) in order.iter().enumerate() {
         let n = domain.node(*tag)?;
@@ -123,7 +177,24 @@ pub enum Algorithm {
 /// 装配全局内力向量 `f_int = Σ_e f_e(u)`（会按当前 trial 位移调用 `el.update()`）。
 pub(crate) fn assemble_internal_force(
     domain: &mut Domain,
-    pos: &BTreeMap<Tag, usize>,
+    pos: &HashMap<Tag, usize>,
+) -> Result<Vec<f64>, FeaError> {
+    assemble_internal_force_inner(domain, pos, true)
+}
+
+/// 同 `assemble_internal_force`，但**不**再调用单元 `update`——调用方须保证单元状态已在当前
+/// 位移下刷新过（如紧接 `assemble_tangent` 之后；M3-04 性能：每迭代省一次逐单元 update）。
+pub(crate) fn assemble_resisting_force(
+    domain: &mut Domain,
+    pos: &HashMap<Tag, usize>,
+) -> Result<Vec<f64>, FeaError> {
+    assemble_internal_force_inner(domain, pos, false)
+}
+
+fn assemble_internal_force_inner(
+    domain: &mut Domain,
+    pos: &HashMap<Tag, usize>,
+    update: bool,
 ) -> Result<Vec<f64>, FeaError> {
     let ndm = domain.ndm;
     let ndf = domain.ndf;
@@ -134,7 +205,9 @@ pub(crate) fn assemble_internal_force(
         } = domain;
         let mut ctx = ElemCtx { nodes, ndm, ndf };
         for el in elements.values_mut() {
-            el.update(&mut ctx)?;
+            if update {
+                el.update(&mut ctx)?;
+            }
             let nd = el.num_dof();
             let mut fe = Vector::zeros(nd);
             el.resisting_force(&mut ctx, &mut fe)?;
@@ -223,7 +296,7 @@ fn run_static_step_inner(
     }
 
     // tag → 节点在 order 里的位置
-    let pos: BTreeMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
+    let pos: HashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
     let (free_of, nfree) = free_dof_map(domain, &order)?;
 
     // ---- 装配 K（完整 dof），再筛出自由 dof 的项 ----
@@ -245,6 +318,7 @@ fn run_static_step_inner(
 
     // ---- 求解 ----
     let u_free = feajs_numerics::solve(solver, nfree, &triplets, &rhs)?;
+    let norm = u_free.iter().map(|x| x * x).sum::<f64>().sqrt();
 
     // ---- 写回 trial 位移（固定 dof 保持 0） ----
     for (i, tag) in order.iter().enumerate() {
@@ -268,6 +342,7 @@ fn run_static_step_inner(
     Ok(RunStats {
         steps: 1,
         iterations: vec![1],
+        norms: vec![norm],
         time: 0.0,
     })
 }
@@ -330,7 +405,7 @@ fn run_newton_step_inner(
     if load_vector.iter().any(|v| !v.is_finite()) {
         return Err(FeaError::NonFinite("load vector".to_string()));
     }
-    let pos: BTreeMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
+    let pos: HashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
     let (free_of, nfree) = free_dof_map(domain, &order)?;
 
     let mut iterations = 0usize;
@@ -340,21 +415,20 @@ fn run_newton_step_inner(
 
     while iterations < max_iter {
         // ---- 切线刚度（完整 dof） ----
-        let k_full: Vec<(usize, usize, f64)> = if modified {
+        // 非 modified（或 modified 首次迭代）：单遍装配 K + f_int（M3-04：每迭代一次 update）；
+        // ModifiedNewton 复用旧切线时仅装配内力（update + resisting_force）
+        let (k_full, f_int): (Vec<(usize, usize, f64)>, Vec<f64>) = if modified {
             match &k_first {
-                Some(k) => k.clone(),
+                Some(k) => (k.clone(), assemble_internal_force(domain, &pos)?),
                 None => {
-                    let k = assemble_tangent(domain)?;
+                    let (k, f) = assemble_tangent_and_resisting(domain, &pos)?;
                     k_first = Some(k.clone());
-                    k
+                    (k, f)
                 }
             }
         } else {
-            assemble_tangent(domain)?
+            assemble_tangent_and_resisting(domain, &pos)?
         };
-
-        // ---- 内力 f_int(u)（按当前 trial 位移刷新单元状态） ----
-        let f_int = assemble_internal_force(domain, &pos)?;
 
         // ---- 缩减残差 R_f = (P − f_int)_free ----
         let mut rhs = vec![0.0f64; nfree];
@@ -410,6 +484,7 @@ fn run_newton_step_inner(
     Ok(RunStats {
         steps: 1,
         iterations: vec![iterations],
+        norms: vec![last_norm],
         time: 0.0,
     })
 }
@@ -513,7 +588,7 @@ where
     let ndf = domain.ndf;
     let order: Vec<Tag> = domain.node_order();
     let ndof = order.len() * ndf;
-    let pos: BTreeMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
+    let pos: HashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
     let node_pos = *pos.get(&node).ok_or(FeaError::NotFound {
         kind: "node",
         tag: node,
@@ -550,20 +625,20 @@ where
 
     loop {
         // ---- 切线 ----
-        let k_full: Vec<(usize, usize, f64)> = if modified {
+        // 非 modified（或 modified 首次迭代）：单遍装配 K + f_int（M3-04：每迭代一次 update）；
+        // ModifiedNewton 复用旧切线时仅装配内力（update + resisting_force）
+        let (k_full, f_int): (Vec<(usize, usize, f64)>, Vec<f64>) = if modified {
             match &k_first {
-                Some(k) => k.clone(),
+                Some(k) => (k.clone(), assemble_internal_force(domain, &pos)?),
                 None => {
-                    let k = assemble_tangent(domain)?;
+                    let (k, f) = assemble_tangent_and_resisting(domain, &pos)?;
                     k_first = Some(k.clone());
-                    k
+                    (k, f)
                 }
             }
         } else {
-            assemble_tangent(domain)?
+            assemble_tangent_and_resisting(domain, &pos)?
         };
-        // ---- 内力 / 荷载 ----
-        let f_int = assemble_internal_force(domain, &pos)?;
         let (p, dp) = load_fn(t)?;
         if p.len() != ndof || dp.len() != ndof {
             return Err(FeaError::bad_args(
@@ -641,6 +716,7 @@ where
         RunStats {
             steps: 1,
             iterations: vec![iterations],
+            norms: vec![last_norm],
             time: t,
         },
         t,
