@@ -26,7 +26,7 @@ new Truss({ i: n1, j: n2, A: 10, material: new Elastic({ E: 3000 }) });
 | `i`, `j` | `Node` 句柄 |
 | `A` | 截面面积（`> 0`） |
 | `material` | 任一单轴材料（`Elastic` / `Steel01` / `Steel02` / `ElasticPP` / `Concrete01` / `Concrete02`） |
-| `rho` | 可选：质量密度（`≥ 0`，缺省 0）；总质量 `m = rho·A·L` |
+| `rho` | 可选：质量密度（质量/体积，`≥ 0`，缺省 0）；总质量 `m = rho·A·L` |
 | `consistent` | 可选：`true` = 一致质量；缺省 `false` = 集中（每节点每平动 dof `m/2`，各向同性） |
 
 只使用前 `ndm` 个平动 dof。轴向应变 = 节点相对位移在杆轴方向的投影 / 原长；`axialForce()` = `σ·A`（受拉为正）。

@@ -16,6 +16,8 @@ node examples/force_beam_pushover.js
 node examples/pdelta_column.js
 node examples/beam3d_frame.js
 node examples/concrete02_cycle.js
+node examples/sdof_newmark.js
+node examples/beam2d_mass_newmark.js
 ```
 
 | 示例 | 内容 | 测试（读同一个 golden） | golden |

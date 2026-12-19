@@ -28,6 +28,8 @@ pnpm build:js
 
 node examples/example1_1.js
 node examples/truss_3d.js
+node examples/multistep_loadcontrol.js
+node examples/queries.js
 node examples/cantilever_beam2d.js
 node examples/steel01_bar.js
 node examples/moment_curvature.js
@@ -36,6 +38,8 @@ node examples/force_beam_pushover.js
 node examples/pdelta_column.js
 node examples/beam3d_frame.js
 node examples/concrete02_cycle.js
+node examples/sdof_newmark.js
+node examples/beam2d_mass_newmark.js
 ```
 
 ## 预期输出

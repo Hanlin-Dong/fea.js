@@ -1,6 +1,6 @@
 # fea.js
 
-> **状态：M2 完成（2026-12-19）** —— M1（`9160d8e`）· M2-01（`d8847a8`）· M2-02（`fcae672`）· M2-03（`159488c`）· M2-04（`eb45e32`）· M2-05a（`dcf1d57`）· M2-05b（`61e1b24`）· M2-06（`195e2f6`）· M2-05c（`Concrete02`，`40c5321`）；M2 里程碑报告 [`docs/MILESTONE-M2.md`](docs/MILESTONE-M2.md)（未做的 `Hysteretic`/penalty constraints/`ZeroLength`/`TwoNodeLink` → backlog，见报告 §6）。
+> **状态：M3 进行中（2026-12-19）** —— M1 ✅ · M2 ✅（`9160d8e` … `40c5321`；里程碑报告 [`docs/MILESTONE-M2.md`](docs/MILESTONE-M2.md)）· M3 动力时程进行中：M3-01 ✅ Newmark 核心 · M3-02 ✅ 单元质量（进度见 [`docs/00-开发路径.md`](docs/00-开发路径.md) §3e）。
 > **产品名：`fea.js`**（npm 包 `fea.js`，Rust crate 前缀 `feajs-`；内部代号 `OpenSeesRust` 已弃用）。
 > **商业路线**：目标商用 → 内核 **clean-room 独立实现**（不复制、不逐行翻译 OpenSees 源码）。
 > **只做 JS 直调类 API**：不做 OpenSeesPy 兼容层、不做命令解析器、不做 Python 绑定。
@@ -70,5 +70,5 @@ n3.disp();                                // Float64Array(2)
 - ✅ faer 0.24 wasm spike（+255 KB / 10k DOF 0.11 s / 100k DOF 1.5 s）→ `docs/adr/0002-numerics-faer.md`
 - ✅ **M1 完成**：2D/3D `Truss` + `Elastic` + 线性静力（6 直接法过 golden）· 多步 LoadControl + `LinearSeries`/`ConstantSeries` · 查询 API（`isFixed` / `force` / `systemMatrix`）· `LoadControl`/`Linear` 对象 · **vitest 26** / Rust **37** tests · `examples/` 4 个 · `docs/guide/` 8 页 + `docs/MILESTONE-M1.md`；rcm 暂缓 → 下一步 M2
 - ✅ **M2 完成（2026-12-19）**：M2-01 `ElasticBeamColumn2D` + `Linear2D` · M2-02 `Steel01` + `NewtonRaphson`/`ModifiedNewton` · M2-03 `Concrete01` + `FiberSection`/`RectPatch`/`StraightLayer` + `ZeroLengthSection` + `DisplacementControl` → MomentCurvature golden · M2-04 `DispBeamColumn2D` + `Legendre`/`Lobatto` + `CircPatch` → pushover golden · M2-05a `ElasticPP` + `Steel02` · M2-05b `ForceBeamColumn2D` + `PDelta2D` · M2-05c `Concrete02` · M2-06 `ElasticBeamColumn3D` + `Linear3D` → 3D golden · M2 收尾时 Rust **147** / vitest **14 files·74 tests** · `examples/` 12 个
-- 🚧 **M3 进行中（动力时程）**：M3-01 ✅ Newmark 核心（`Node.mass` · `n.vel()/n.accel()` · `Model.rayleigh({ alphaM, betaK })` · `new Newmark({gamma,beta})` · `m.analysis("transient", { dt, … })`；golden `L3_newmark.json`）· M3-02 ✅ 单元质量（`Truss` / `ElasticBeamColumn2D` 的 `rho` + `consistent`，集中/一致；golden `L3_element_mass.json`）→ 现 **Rust 160 / vitest 16 files·84 tests** · `examples/` 14 个（含 `beam2d_mass_newmark.js`）
+- 🚧 **M3 进行中（动力时程）**：M3-01 ✅ Newmark 核心（`Node.mass` · `n.vel()/n.accel()` · `Model.rayleigh({ alphaM, betaK })` · `new Newmark({gamma,beta})` · `m.analysis("transient", { dt, … })`；golden `L3_newmark.json`）· M3-02 ✅ 单元质量（`Truss` / `ElasticBeamColumn2D` 的 `rho` + `consistent`，集中/一致；golden `L3_element_mass.json`）→ 现 **Rust 161 / vitest 16 files·85 tests** · `examples/` 14 个（含 `beam2d_mass_newmark.js`）
 - 详细 checklist 与踩坑：`docs/00-开发路径.md`

@@ -158,7 +158,7 @@ K_eff = K_t + a0 M + a1 C ，  R = P − (M a + C v + f_int(u))
 - 收敛后写回 `vel`/`accel`；`reaction = f_int + M a + C v − P`（固定 dof 上是支座反力）。
 - 任何失败 → `FeaError`（`convergence` / `singular` / `nonFinite` …），节点 disp/vel/accel、材料/截面状态、单元查询缓存、`time` 全部回滚到上一收敛步；可继续 `run`。
 - `ConstantSeries`：荷载恒定；`LinearSeries`：按 `t_new` 线性增长。
-- 质量矩阵 `M` = 节点对角质量（`Node.mass`）+ 单元质量（M3-02：`Truss` / `ElasticBeamColumn2D` 的 `rho` + `consistent`，`m = rho·A·L`）；`C = αM·M + βK·K`。
+- 质量矩阵 `M` = 节点对角质量（`Node.mass`）+ 单元质量（M3-02：`Truss` / `ElasticBeamColumn2D` 的 `rho` + `consistent`，`m = rho·A·L`）；`C = αM·M + βK·K` 统一作用于总 `M`（含 Truss 单元质量；OpenSees 的 Truss 单元质量不吃 αM/βK，属其特有行为，未跟随）。
 - 未实现：`HHT`/`TRBDF2`、`betaKinit`/`betaKcomm`。
 
 ## 错误速查

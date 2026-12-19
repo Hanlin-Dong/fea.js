@@ -84,8 +84,10 @@ impl Truss {
         self.material.as_ref()
     }
 
-    /// 设质量参数（M3-02）：`rho` = 质量密度（有限、`≥ 0`；`0` = 无质量），`consistent` = 一致质量
-    /// （`false` = 集中，默认，与 OpenSees 3.8 `-rho`（不带 `-cMass`）一致）。
+    /// 设质量参数（M3-02）：`rho` = **质量密度**（每单位体积，有限、`≥ 0`；`0` = 无质量；`m = rho·A·L`），
+    /// `consistent` = 一致质量（`false` = 集中，默认）。质量分布形状（集中：每节点每平动 dof `m/2`、各向同性；
+    /// 一致：`m/6·[[2I,I],[I,2I]]`）与 OpenSees 3.8 实测一致；但注意 **OpenSees 的 `-rho` 是单位长度质量**
+    /// （`m_os = rho_os·L`，与 A 无关）→ 等价换算 `rho_os = rho·A`。
     pub fn with_mass(mut self, rho: f64, consistent: bool) -> Result<Self, FeaError> {
         if !rho.is_finite() {
             return Err(FeaError::NonFinite(format!(

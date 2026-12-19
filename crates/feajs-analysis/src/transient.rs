@@ -362,7 +362,7 @@ fn step_inner(
     })
 }
 
-/// 稀疏三元组（可含重复项、半对称）乘向量：`y[i] = Σ_{(i,j,v)} v·x[j]`。
+/// 稀疏三元组乘向量：`y[i] = Σ_{(i,j,v)} v·x[j]`（重复项累加；调用方须传入完整条目——不会自动补对称项）。
 fn matvec(n: usize, trip: &[(usize, usize, f64)], x: &[f64]) -> Vec<f64> {
     let mut y = vec![0.0f64; n];
     for &(i, j, v) in trip {

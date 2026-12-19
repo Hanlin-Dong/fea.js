@@ -57,17 +57,41 @@ class StraightLayer {
 class FiberSection {
   constructor(opts) { Object.assign(this, opts); this.kind = "FiberSection"; }
 }
-class ZeroLengthSection {
-  constructor(opts) { this.opts = opts; this.kind = "ZeroLengthSection"; }
-}
 class CircPatch {
   constructor(opts) { Object.assign(this, opts); this.kind = "CircPatch"; }
 }
+// 单元规格类（facade 数据容器）：未知键 / 非对象 → FeaError("badArgs")（M3-02 起）
+function __checkSpecKeys(what, opts, allowed) {
+  if (opts === null || typeof opts !== "object") {
+    const e = new Error(what + ": options must be an object");
+    e.name = "FeaError"; e.code = "badArgs";
+    throw e;
+  }
+  for (const k of Object.keys(opts)) {
+    if (allowed.indexOf(k) < 0) {
+      const e = new Error(what + ': unknown option "' + k + '" (supported: ' + allowed.join(", ") + ")");
+      e.name = "FeaError"; e.code = "badArgs";
+      throw e;
+    }
+  }
+}
+class ZeroLengthSection {
+  constructor(opts) {
+    __checkSpecKeys("ZeroLengthSection", opts, ["i", "j", "section"]);
+    this.opts = opts; this.kind = "ZeroLengthSection";
+  }
+}
 class DispBeamColumn2D {
-  constructor(opts) { this.opts = opts; this.kind = "DispBeamColumn2D"; }
+  constructor(opts) {
+    __checkSpecKeys("DispBeamColumn2D", opts, ["i", "j", "section", "integration", "transform"]);
+    this.opts = opts; this.kind = "DispBeamColumn2D";
+  }
 }
 class ForceBeamColumn2D {
-  constructor(opts) { this.opts = opts; this.kind = "ForceBeamColumn2D"; }
+  constructor(opts) {
+    __checkSpecKeys("ForceBeamColumn2D", opts, ["i", "j", "section", "integration", "transform"]);
+    this.opts = opts; this.kind = "ForceBeamColumn2D";
+  }
 }
 // facade: m.addElement(spec) → 按 spec.kind 分派到 wasm addTruss / addBeam2D / addZeroLengthSection
 const __addTruss = Model_.prototype.addTruss;

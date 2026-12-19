@@ -1310,6 +1310,12 @@ pub struct ElasticBeamColumn3D {
 impl ElasticBeamColumn3D {
     #[wasm_bindgen(constructor)]
     pub fn new(opts: JsValue) -> Result<ElasticBeamColumn3D, JsValue> {
+        check_opts_keys(
+            &opts,
+            "ElasticBeamColumn3D",
+            &["i", "j", "A", "E", "G", "J", "Iy", "Iz", "transform"],
+        )
+        .map_err(to_js_err)?;
         let i_js = get_prop(&opts, "i").ok_or_else(|| {
             to_js_err(FeaError::bad_args(
                 "ElasticBeamColumn3D: option \"i\" is required",

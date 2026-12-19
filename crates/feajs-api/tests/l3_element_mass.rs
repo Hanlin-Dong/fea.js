@@ -2,9 +2,11 @@
 //! L3 · 单元质量（M3-02）—— `Truss` / `ElasticBeamColumn2D` 的集中 / 一致质量矩阵，
 //! 端到端对拍 `tests/golden/L3_element_mass.json`（oracle: openseespy 3.8.0）。
 //!
-//! 5 个 golden case：`truss_lumped` / `truss_consistent`（2D 桁架 A=1, E=100, rho=0.02 → m=rho·A·L=0.02；
-//! 节点 2 固定 uy、Fx=1）；`beam2d_lumped` / `beam2d_consistent`（悬臂梁 A=1, E=100, I=0.01, rho=0.02、
-//! Fy=1）；`beam2d_consistent_inclined`（(0,0)-(3,4) 斜梁，检验 `Tᵀ m T`）。都是 Constant 序列、dt=0.05、10 步。
+//! 7 个 golden case：`truss_lumped` / `truss_consistent`（2D 桁架 A=1, E=100, rho=0.02 → m=rho·A·L=0.02；
+//! 节点 2 固定 uy、Fx=1）· `truss_consistent_a2`（A=2、rho=0.02 → m=0.04，锁定「rho = 质量密度」语义：
+//! OpenSees 的 `-rho` 是单位长度质量 `rho_os = rho·A`）；`beam2d_lumped` / `beam2d_lumped_a2` / `beam2d_consistent` /
+//! `beam2d_consistent_inclined`（悬臂梁 A=1 或 2, E=100, I=0.01, rho=0.02、Fy=1；(0,0)-(3,4) 斜梁检验 `Tᵀ m T`）。
+//! 都是 Constant 序列、dt=0.05、10 步。
 //! 每步记录节点 2 全部 dof 的 `[disp, vel, accel]`。
 //! 首步闭式：Truss 集中 `u₁ = 1/(100 + 1600·(m/2)) = 1/116`；一致 `u₁ = 1/(100 + 1600·(m/3))`。
 
@@ -86,7 +88,7 @@ fn check_case(
     }
 }
 
-fn build_truss(consistent: bool) -> Session {
+fn build_truss(consistent: bool, a: f64) -> Session {
     let mut m = Session::new(2, 2).unwrap();
     m.add_node(1, &[0.0, 0.0]).unwrap();
     m.add_node(2, &[1.0, 0.0]).unwrap();
@@ -95,7 +97,7 @@ fn build_truss(consistent: bool) -> Session {
     m.add_truss_with_mass(
         1,
         2,
-        1.0,
+        a,
         Box::new(Elastic::new(100.0).unwrap()),
         0.02,
         consistent,
@@ -106,12 +108,12 @@ fn build_truss(consistent: bool) -> Session {
     m
 }
 
-fn build_beam(consistent: bool, xj: f64, yj: f64) -> Session {
+fn build_beam(consistent: bool, xj: f64, yj: f64, a: f64) -> Session {
     let mut m = Session::new(2, 3).unwrap();
     m.add_node(1, &[0.0, 0.0]).unwrap();
     m.add_node(2, &[xj, yj]).unwrap();
     m.fix_node(1, &[0, 1, 2]).unwrap();
-    m.add_beam2d_with_mass(1, 2, 1.0, 100.0, 0.01, false, 0.02, consistent)
+    m.add_beam2d_with_mass(1, 2, a, 100.0, 0.01, false, 0.02, consistent)
         .unwrap();
     let p = m.plain_pattern_with(Box::new(Constant::new(1.0)));
     m.nodal_load(p, 2, vec![0.0, 1.0, 0.0]).unwrap();
@@ -123,7 +125,7 @@ fn truss_lumped_matches_golden_and_closed_form() {
     let g = golden();
     let dt = g["values"]["truss_lumped"]["dt"].as_f64().unwrap();
     let steps = g["values"]["truss_lumped"]["r"].as_array().unwrap().len();
-    let mut m = build_truss(false);
+    let mut m = build_truss(false, 1.0);
     check_case(&mut m, 2, 2, dt, steps, &g, "truss_lumped");
     // 首步闭式：K = 100，集中质量 M22 = m/2 = 0.01，a0 = 1/(0.25·0.05²) = 1600
     // → u₁ = 1 / (100 + 1600·0.01) = 1/116
@@ -139,7 +141,7 @@ fn truss_consistent_matches_golden_and_closed_form() {
         .as_array()
         .unwrap()
         .len();
-    let mut m = build_truss(true);
+    let mut m = build_truss(true, 1.0);
     check_case(&mut m, 2, 2, dt, steps, &g, "truss_consistent");
     // 首步闭式：一致质量 M22 = m/3 = 0.02/3 → u₁ = 1 / (100 + 1600·0.02/3)
     let u1 = g["values"]["truss_consistent"]["r"][0][0].as_f64().unwrap();
@@ -150,15 +152,38 @@ fn truss_consistent_matches_golden_and_closed_form() {
 }
 
 #[test]
+fn truss_mass_density_scales_with_area_a2_matches_golden() {
+    // rho = 质量密度：A=2 → m = rho·A·L = 0.04（m/3 一致）；EA/L = 200
+    // u₁ = 1 / (200 + 1600·0.04/3) = 1/221.3333… = 0.004518072289156626
+    let g = golden();
+    let dt = g["values"]["truss_consistent_a2"]["dt"].as_f64().unwrap();
+    let steps = g["values"]["truss_consistent_a2"]["r"]
+        .as_array()
+        .unwrap()
+        .len();
+    let mut m = build_truss(true, 2.0);
+    check_case(&mut m, 2, 2, dt, steps, &g, "truss_consistent_a2");
+    let u1 = g["values"]["truss_consistent_a2"]["r"][0][0]
+        .as_f64()
+        .unwrap();
+    assert!(
+        close(u1, 1.0 / (200.0 + 1600.0 * 0.04 / 3.0), 1e-14, 1e-15),
+        "u1 = {u1}"
+    );
+}
+
+#[test]
 fn beam2d_lumped_and_consistent_match_golden() {
     let g = golden();
     let dt = g["values"]["beam2d_lumped"]["dt"].as_f64().unwrap();
     let steps = g["values"]["beam2d_lumped"]["r"].as_array().unwrap().len();
-    let mut m = build_beam(false, 1.0, 0.0);
+    let mut m = build_beam(false, 1.0, 0.0, 1.0);
     check_case(&mut m, 2, 3, dt, steps, &g, "beam2d_lumped");
-    let mut m = build_beam(true, 1.0, 0.0);
+    let mut m = build_beam(false, 1.0, 0.0, 2.0);
+    check_case(&mut m, 2, 3, dt, steps, &g, "beam2d_lumped_a2");
+    let mut m = build_beam(true, 1.0, 0.0, 1.0);
     check_case(&mut m, 2, 3, dt, steps, &g, "beam2d_consistent");
-    let mut m = build_beam(true, 3.0, 4.0);
+    let mut m = build_beam(true, 3.0, 4.0, 1.0);
     check_case(&mut m, 2, 3, dt, steps, &g, "beam2d_consistent_inclined");
 }
 
@@ -171,6 +196,11 @@ fn beam2d_first_step_closed_forms() {
     let (uy, rz) = (row[3].as_f64().unwrap(), row[6].as_f64().unwrap());
     assert!(close(uy, 1.0 / 19.0, 1e-13, 1e-15), "lumped uy = {uy}");
     assert!(close(rz, 3.0 / 38.0, 1e-13, 1e-15), "lumped rz = {rz}");
+    // A=2 集中：m = rho·A·L = 0.04 → a0·m/2 = 32 → [[44,−6],[−6,4]] → uy = 4/140 = 1/35，rz = 6/140 = 3/70
+    let row = &g["values"]["beam2d_lumped_a2"]["r"][0];
+    let (uy2, rz2) = (row[3].as_f64().unwrap(), row[6].as_f64().unwrap());
+    assert!(close(uy2, 1.0 / 35.0, 1e-13, 1e-15), "lumped a2 uy = {uy2}");
+    assert!(close(rz2, 3.0 / 70.0, 1e-13, 1e-15), "lumped a2 rz = {rz2}");
     // 一致：M_ff = m/420·[[156,−22],[−22,4]]（m=0.02）→ 解 2×2：(K + a0·M)·d = [1,0]
     let mm = 0.02 / 420.0;
     let (k11, k12, k22) = (

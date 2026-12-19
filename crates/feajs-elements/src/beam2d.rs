@@ -176,8 +176,10 @@ impl ElasticBeamColumn2D {
         self
     }
 
-    /// 质量参数（M3-02）：`rho` = 质量密度（有限、`≥ 0`；`0` = 无质量），`consistent` = 一致质量
-    /// （`false` = 集中，默认，与 OpenSees 3.8 `elasticBeamColumn -mass $rho`（不带 `-cMass`）一致）。
+    /// 质量参数（M3-02）：`rho` = **质量密度**（每单位体积，有限、`≥ 0`；`0` = 无质量；`m = rho·A·L`），
+    /// `consistent` = 一致质量（`false` = 集中，默认）。分布形状（集中：平动 `m/2`、转动 0；一致：Euler–Bernoulli
+    /// `m/420·[…]`、`m/6·[[2,1],[1,2]]` 轴向）与 OpenSees 3.8 实测一致；但 **OpenSees `-mass` 是单位长度质量**
+    /// （`m_os = rho_os·L`）→ 等价换算 `rho_os = rho·A`。
     pub fn with_mass(mut self, rho: f64, consistent: bool) -> Result<Self, FeaError> {
         if !rho.is_finite() {
             return Err(FeaError::NonFinite(format!(

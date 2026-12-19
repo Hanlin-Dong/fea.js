@@ -35,23 +35,23 @@ function expectFeaError(fn: () => unknown, code: string) {
 
 type N2 = { disp(): Float64Array; vel(): Float64Array; accel(): Float64Array };
 
-function buildTruss(consistent: boolean) {
+function buildTruss(consistent: boolean, A = 1) {
   const m = new Model({ ndm: 2, ndf: 2 });
   const n1 = m.addNode(1, 0, 0);
   const n2 = m.addNode(2, 1, 0);
   n1.fix("all");
   n2.fix("uy");
-  m.addElement(new Truss({ i: n1, j: n2, A: 1, material: new Elastic({ E: 100 }), rho: 0.02, consistent }));
+  m.addElement(new Truss({ i: n1, j: n2, A, material: new Elastic({ E: 100 }), rho: 0.02, consistent }));
   m.plainPattern(new ConstantSeries()).nodalLoad(n2, { fx: 1 });
   return { m, n2 };
 }
 
-function buildBeam(consistent: boolean, xj: number, yj: number) {
+function buildBeam(consistent: boolean, xj: number, yj: number, A = 1) {
   const m = new Model({ ndm: 2, ndf: 3 });
   const n1 = m.addNode(1, 0, 0);
   const n2 = m.addNode(2, xj, yj);
   n1.fix("all");
-  m.addElement(new ElasticBeamColumn2D({ i: n1, j: n2, A: 1, E: 100, I: 0.01, rho: 0.02, consistent }));
+  m.addElement(new ElasticBeamColumn2D({ i: n1, j: n2, A, E: 100, I: 0.01, rho: 0.02, consistent }));
   m.plainPattern(new ConstantSeries()).nodalLoad(n2, { fy: 1 });
   return { m, n2 };
 }
@@ -86,6 +86,13 @@ describe("L3 · element mass (Truss / ElasticBeamColumn2D rho + consistent)", ()
     expect(Math.abs(golden.values.truss_consistent.r[0][0] - 1 / (100 + (1600 * 0.02) / 3))).toBeLessThan(1e-15);
   });
 
+  it("rho is mass density: A=2 doubles m = rho·A·L (golden truss_consistent_a2)", () => {
+    const { m, n2 } = buildTruss(true, 2);
+    checkCase(m, n2, 2, "truss_consistent_a2");
+    // K = EA/L = 200，M22 = m/3 = 0.04/3 → u1 = 1/(200 + 1600·0.04/3)
+    expect(Math.abs(golden.values.truss_consistent_a2.r[0][0] - 1 / (200 + (1600 * 0.04) / 3))).toBeLessThan(1e-15);
+  });
+
   it("beam2d lumped / consistent / consistent inclined: match golden", () => {
     {
       const { m, n2 } = buildBeam(false, 1, 0);
@@ -93,6 +100,13 @@ describe("L3 · element mass (Truss / ElasticBeamColumn2D rho + consistent)", ()
       // 集中质量首步闭式：uy = 1/19, rz = 3/38
       expect(close(golden.values.beam2d_lumped.r[0][3], 1 / 19)).toBe(true);
       expect(close(golden.values.beam2d_lumped.r[0][6], 3 / 38)).toBe(true);
+    }
+    {
+      const { m, n2 } = buildBeam(false, 1, 0, 2);
+      checkCase(m, n2, 3, "beam2d_lumped_a2");
+      // A=2 集中：m = 0.04 → uy = 1/35，rz = 3/70
+      expect(close(golden.values.beam2d_lumped_a2.r[0][3], 1 / 35)).toBe(true);
+      expect(close(golden.values.beam2d_lumped_a2.r[0][6], 3 / 70)).toBe(true);
     }
     {
       const { m, n2 } = buildBeam(true, 1, 0);

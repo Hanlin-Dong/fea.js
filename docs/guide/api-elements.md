@@ -12,7 +12,7 @@ new Truss({ i, j, A, material, rho?, consistent? })
 | `j` | `Node` | 终点节点 |
 | `A` | `number` | 截面面积，有限且 `> 0` |
 | `material` | `Elastic` \| `Steel01` \| … | 单轴材料（`new Elastic({E})` / `new Steel01({Fy,E,b})` / …；按 `material.kind` 判别） |
-| `rho` | `number` | 可选（**M3-02**）：质量密度，有限、`≥ 0`，缺省 `0`（无质量）；总质量 `m = rho·A·L` |
+| `rho` | `number` | 可选（**M3-02**）：**质量密度**（质量/体积），有限、`≥ 0`，缺省 `0`（无质量）；总质量 `m = rho·A·L`（与 A 成正比）。OpenSees 的 `-rho` 是单位长度质量，换算 `rho_OpenSees = rho·A` |
 | `consistent` | `boolean` | 可选（**M3-02**），缺省 `false` = 集中质量（每节点每平动 dof `m/2`，各向同性）；`true` = 一致质量（`m/6·[[2I, I],[I, 2I]]`） |
 
 **错误**：`A ≤ 0` → `badArgs`；`A` 为 `NaN`/`Inf` → `nonFinite`；`i`/`j` 不是 `Node` 句柄 → `badArgs`；
@@ -45,7 +45,7 @@ const el = m.addElement(new ElasticBeamColumn2D({
 | `E` | `number` | 弹性模量，`> 0` |
 | `I` | `number` | 截面惯性矩（`Iz`），`> 0` |
 | `transform` | `Linear2D` \| `PDelta2D` | 几何变换；省略 = `Linear2D`。`PDelta2D` → P-Δ 几何刚度（M2-05b，见下） |
-| `rho` | `number` | 可选（**M3-02**）：质量密度，缺省 `0`；总质量 `m = rho·A·L` |
+| `rho` | `number` | 可选（**M3-02**）：**质量密度**，缺省 `0`；总质量 `m = rho·A·L`（与 A 成正比；OpenSees `-mass` 是单位长度质量 → `rho_OpenSees = rho·A`） |
 | `consistent` | `boolean` | 可选（**M3-02**），缺省 `false` = 集中（平动 `m/2`、转动 0）；`true` = Euler–Bernoulli 一致质量 `m/420·[…]`（无转动惯量项） |
 
 **要求模型 `ndm = 2, ndf = 3`**（dof 顺序 `[ux, uy, rz]`）；否则 `addElement` → `badArgs`。
