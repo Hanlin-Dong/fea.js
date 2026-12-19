@@ -397,7 +397,7 @@ export declare class PlainPattern {
   nodalLoad(node: Node, opts: { fx?: number; fy?: number; fz?: number; mx?: number; my?: number; mz?: number }): void;
 }
 export declare class Analysis {
-  run(steps: number): { ok: true; steps: number; iterations: number[]; time: number };
+  run(steps: number): { ok: true; steps: number; iterations: number[]; norms: number[]; time: number };
   iterations(): number[];
   testNorms(): number[];
   readonly time: number;

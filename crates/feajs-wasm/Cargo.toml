@@ -17,5 +17,6 @@ feajs-numerics.workspace = true
 feajs-api.workspace = true
 
 [package.metadata.wasm-pack.profile.release]
-# 本机无法下载 binaryen（GitHub 不可达）→ 跳过 wasm-opt；wasm 体积/速度由 opt-level=z 保证
+# wasm-opt 依赖从 GitHub 下载 binaryen（本机不可达）→ 全局（含 CI/发布）跳过 wasm-opt；
+# 体积/速度由 [profile.release] opt-level=3 + lto + strip 保证（M3-04：raw ≈ 708 KB ≤ 1.5 MB）
 wasm-opt = false

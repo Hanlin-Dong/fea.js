@@ -589,6 +589,21 @@ impl Session {
         step_size: f64,
         algorithm: Algorithm,
     ) -> Result<RunStats, FeaError> {
+        let mut total = RunStats::default();
+        self.run_static_with_into(solver, steps, step_size, algorithm, &mut total)?;
+        Ok(total)
+    }
+
+    /// 同 `run_static_with`，但把每个已完成步累积进 `total`（`a.run` 中途失败时调用方仍能读到
+    /// 已成功步的 `iterations` / `norms`）。失败步不计；出错时返回 `Err`、`total.time = self.time`。
+    pub fn run_static_with_into(
+        &mut self,
+        solver: SolverKind,
+        steps: usize,
+        step_size: f64,
+        algorithm: Algorithm,
+        total: &mut RunStats,
+    ) -> Result<(), FeaError> {
         if !step_size.is_finite() {
             return Err(FeaError::NonFinite(format!(
                 "LoadControl: stepSize = {step_size}"
@@ -597,36 +612,35 @@ impl Session {
         if step_size == 0.0 {
             return Err(FeaError::bad_args("LoadControl: stepSize must be non-zero"));
         }
-        let mut total = RunStats::default();
-        for _ in 0..steps {
-            self.time += step_size;
-            let p = self.assemble_load_vector()?;
-            let step = match algorithm {
-                Algorithm::Linear => run_static_step(&mut self.domain, &p, solver),
-                alg => run_newton_step(&mut self.domain, &p, solver, alg),
-            };
-            match step {
-                Ok(mut s) => {
-                    s.time = self.time;
-                    total.steps += 1;
-                    total.iterations.extend(s.iterations);
-                    total.norms.extend(s.norms);
-                    self.record_step();
-                }
-                Err(e) => {
-                    // 求解失败：domain 已回滚；伪时间也退回上一步
-                    self.time -= step_size;
-                    return Err(e);
+        let res = (|| -> Result<(), FeaError> {
+            for _ in 0..steps {
+                let t_new = self.time + step_size;
+                // 先算荷载（如 UniformExcitation 的质量装配可能失败）→ 失败时 time 不前移
+                let p = self.load_and_rate(t_new)?.0;
+                self.time = t_new;
+                let step = match algorithm {
+                    Algorithm::Linear => run_static_step(&mut self.domain, &p, solver),
+                    alg => run_newton_step(&mut self.domain, &p, solver, alg),
+                };
+                match step {
+                    Ok(mut s) => {
+                        s.time = self.time;
+                        total.steps += 1;
+                        total.iterations.extend(s.iterations);
+                        total.norms.extend(s.norms);
+                        self.record_step();
+                    }
+                    Err(e) => {
+                        // 求解失败：domain 已回滚；伪时间也退回上一步
+                        self.time -= step_size;
+                        return Err(e);
+                    }
                 }
             }
-        }
+            Ok(())
+        })();
         total.time = self.time;
-        Ok(total)
-    }
-
-    /// 装配当前时刻的全局荷载向量（Plain 模式 + UniformExcitation；节点 tag 升序 × ndf）。
-    fn assemble_load_vector(&mut self) -> Result<Vec<f64>, FeaError> {
-        Ok(self.load_and_rate(self.time)?.0)
+        res
     }
 
     /// `(P(t), dP/dt)`：Plain `Σ lf·factor_at(t)·p` + UniformExcitation `−Σ factor_at(t)·(M·r_dir)`；
@@ -705,6 +719,12 @@ impl Session {
     pub fn mass_matrix(&mut self) -> Result<SystemMatrix, FeaError> {
         let n = self.domain.num_dof();
         let triplets = assemble_mass_matrix(&mut self.domain)?;
+        // 参数本身有限也可能在装配时溢出（如 A·rho·L → inf）→ 与「非有限质量 → nonFinite」一致
+        if triplets.iter().any(|(_, _, v)| !v.is_finite()) {
+            return Err(FeaError::NonFinite(
+                "massMatrix: non-finite entry (mass overflow?)".to_string(),
+            ));
+        }
         Ok((n, triplets))
     }
 
@@ -761,6 +781,21 @@ impl Session {
         newmark: Newmark,
         algorithm: Algorithm,
     ) -> Result<RunStats, FeaError> {
+        let mut total = RunStats::default();
+        self.run_transient_into(solver, steps, dt, newmark, algorithm, &mut total)?;
+        Ok(total)
+    }
+
+    /// 同 `run_transient`，但把每个已完成步累积进 `total`（中途失败时保留已成功步的诊断）。
+    pub fn run_transient_into(
+        &mut self,
+        solver: SolverKind,
+        steps: usize,
+        dt: f64,
+        newmark: Newmark,
+        algorithm: Algorithm,
+        total: &mut RunStats,
+    ) -> Result<(), FeaError> {
         if !dt.is_finite() {
             return Err(FeaError::NonFinite(format!("transient: dt = {dt}")));
         }
@@ -772,27 +807,29 @@ impl Session {
         let _ = Newmark::new(newmark.gamma, newmark.beta)?;
         // 分段上下文（M3-04 性能）：order/pos/free_of/M 只在段首算一次（拓扑/约束/质量不变）
         let ctx = feajs_analysis::TransientContext::new(&mut self.domain)?;
-        let mut total = RunStats::default();
-        for _ in 0..steps {
-            let t_new = self.time + dt;
-            let p = self.load_and_rate(t_new)?.0;
-            let s = ctx.run_step(
-                &mut self.domain,
-                &p,
-                solver,
-                dt,
-                newmark,
-                self.rayleigh,
-                algorithm,
-            )?;
-            total.steps += 1;
-            total.iterations.extend(s.iterations);
-            total.norms.extend(s.norms);
-            self.time = t_new;
-            self.record_step();
-        }
+        let res = (|| -> Result<(), FeaError> {
+            for _ in 0..steps {
+                let t_new = self.time + dt;
+                let p = self.load_and_rate(t_new)?.0;
+                let s = ctx.run_step(
+                    &mut self.domain,
+                    &p,
+                    solver,
+                    dt,
+                    newmark,
+                    self.rayleigh,
+                    algorithm,
+                )?;
+                total.steps += 1;
+                total.iterations.extend(s.iterations);
+                total.norms.extend(s.norms);
+                self.time = t_new;
+                self.record_step();
+            }
+            Ok(())
+        })();
         total.time = self.time;
-        Ok(total)
+        res
     }
 
     /// 连续 `steps` 步（`a.run(n)`）：`integrator`（LoadControl / DisplacementControl）× `algorithm`。
@@ -803,12 +840,27 @@ impl Session {
         integrator: Integrator,
         algorithm: Algorithm,
     ) -> Result<RunStats, FeaError> {
+        let mut total = RunStats::default();
+        self.run_with_into(solver, steps, integrator, algorithm, &mut total)?;
+        Ok(total)
+    }
+
+    /// 同 `run_with`，但把每个已完成步累积进 `total`（中途失败时保留已成功步的诊断；见
+    /// `run_static_with_into`）。
+    pub fn run_with_into(
+        &mut self,
+        solver: SolverKind,
+        steps: usize,
+        integrator: Integrator,
+        algorithm: Algorithm,
+        total: &mut RunStats,
+    ) -> Result<(), FeaError> {
         match integrator {
             Integrator::LoadControl { step } => {
-                self.run_static_with(solver, steps, step, algorithm)
+                self.run_static_with_into(solver, steps, step, algorithm, total)
             }
             Integrator::DisplacementControl { node, dof, step } => {
-                self.run_displacement_control(solver, steps, node, dof, step, algorithm)
+                self.run_displacement_control_into(solver, steps, node, dof, step, algorithm, total)
             }
         }
     }
@@ -826,6 +878,23 @@ impl Session {
         step: f64,
         algorithm: Algorithm,
     ) -> Result<RunStats, FeaError> {
+        let mut total = RunStats::default();
+        self.run_displacement_control_into(solver, steps, node, dof, step, algorithm, &mut total)?;
+        Ok(total)
+    }
+
+    /// 同 `run_displacement_control`，但把每个已完成步累积进 `total`（中途失败时保留已成功步的诊断）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_displacement_control_into(
+        &mut self,
+        solver: SolverKind,
+        steps: usize,
+        node: Tag,
+        dof: usize,
+        step: f64,
+        algorithm: Algorithm,
+        total: &mut RunStats,
+    ) -> Result<(), FeaError> {
         let ndf = self.domain.ndf;
         let order = self.domain.node_order();
         let pos: std::collections::HashMap<Tag, usize> =
@@ -836,26 +905,28 @@ impl Session {
         let load_fn = |t: f64| -> Result<(Vec<f64>, Vec<f64>), FeaError> {
             Ok(load_vectors(&patterns, &terms, ndf, &order, &pos, t))
         };
-        let mut total = RunStats::default();
-        for _ in 0..steps {
-            let (stats, t_new) = run_disp_ctrl_step(
-                &mut self.domain,
-                &load_fn,
-                self.time,
-                node,
-                dof,
-                step,
-                solver,
-                algorithm,
-            )?;
-            total.steps += 1;
-            total.iterations.extend(stats.iterations.iter().copied());
-            total.norms.extend(stats.norms.iter().copied());
-            self.time = t_new;
-            self.record_step();
-        }
+        let res = (|| -> Result<(), FeaError> {
+            for _ in 0..steps {
+                let (stats, t_new) = run_disp_ctrl_step(
+                    &mut self.domain,
+                    &load_fn,
+                    self.time,
+                    node,
+                    dof,
+                    step,
+                    solver,
+                    algorithm,
+                )?;
+                total.steps += 1;
+                total.iterations.extend(stats.iterations.iter().copied());
+                total.norms.extend(stats.norms.iter().copied());
+                self.time = t_new;
+                self.record_step();
+            }
+            Ok(())
+        })();
         total.time = self.time;
-        Ok(total)
+        res
     }
 
     /// 当前位移（trial = 已提交值；长度 ndf）。

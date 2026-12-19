@@ -6,7 +6,7 @@
 //! - `Session::mass_matrix()`（COO：节点对角 + 单元质量）
 
 use feajs_api::{Algorithm, Constant, Linear, Newmark, NodeResponse, RecorderSpec, Session};
-use feajs_materials::Elastic;
+use feajs_materials::{Elastic, Steel01};
 use feajs_numerics::SolverKind;
 
 fn sdof_static(series: Box<dyn feajs_api::TimeSeries>) -> Session {
@@ -252,4 +252,133 @@ fn recorder_validation() {
             response: NodeResponse::Reaction,
         })
         .is_ok());
+}
+
+#[test]
+fn partial_run_keeps_history_and_matches_recorder() {
+    // Steel01 杆（同 L2_steel01：iterations = [2,2,3,…]）：maxIter=2 时第 3 步不收敛。
+    // `run_static_with_into` 应保留前 2 个成功步的 iterations/norms（与 recorder 的 2 条记录一致）。
+    let mut m = Session::new(2, 2).unwrap();
+    m.add_node(1, &[0.0, 0.0]).unwrap();
+    m.add_node(2, &[10.0, 0.0]).unwrap();
+    m.fix_node(1, &[0, 1]).unwrap();
+    m.fix_node(2, &[1]).unwrap();
+    m.add_truss(
+        1,
+        2,
+        1.0,
+        Box::new(Steel01::new(10.0, 1000.0, 0.05).unwrap()),
+    )
+    .unwrap();
+    let pat = m.plain_pattern();
+    m.nodal_load(pat, 2, vec![5.0, 0.0]).unwrap();
+    let r = m
+        .add_recorder(RecorderSpec::Node {
+            node: 2,
+            dof: 0,
+            response: NodeResponse::Disp,
+        })
+        .unwrap();
+    let mut total = feajs_api::RunStats::default();
+    let err = m
+        .run_static_with_into(
+            SolverKind::BandGeneral,
+            3,
+            1.0,
+            Algorithm::NewtonRaphson {
+                tol: 1e-10,
+                max_iter: 2,
+            },
+            &mut total,
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), "convergence");
+    assert_eq!(total.steps, 2);
+    assert_eq!(total.iterations, vec![2, 2]);
+    assert_eq!(total.norms.len(), 2);
+    assert!(total.norms.iter().all(|n| *n < 1e-10));
+    assert_eq!(total.time, 2.0);
+    assert_eq!(m.time, 2.0);
+    assert_eq!(m.recorders[r].values.len(), 2);
+    // 公开的 run_static_with 语义不变：出错即 Err（不返回 total）
+    let mut m2 = Session::new(2, 2).unwrap();
+    m2.add_node(1, &[0.0, 0.0]).unwrap();
+    m2.add_node(2, &[10.0, 0.0]).unwrap();
+    m2.fix_node(1, &[0, 1]).unwrap();
+    m2.fix_node(2, &[1]).unwrap();
+    m2.add_truss(
+        1,
+        2,
+        1.0,
+        Box::new(Steel01::new(10.0, 1000.0, 0.05).unwrap()),
+    )
+    .unwrap();
+    let p2 = m2.plain_pattern();
+    m2.nodal_load(p2, 2, vec![5.0, 0.0]).unwrap();
+    let e2 = m2
+        .run_static_with(
+            SolverKind::BandGeneral,
+            3,
+            1.0,
+            Algorithm::NewtonRaphson {
+                tol: 1e-10,
+                max_iter: 2,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(e2.code(), "convergence");
+    assert_eq!(m2.time, 2.0);
+}
+
+#[test]
+fn static_load_failure_leaves_time_unchanged() {
+    // 零长度带质量 Truss + UniformExcitation：装配 M·r 时失败（badArgs）→ time 不应前进
+    let mut m = Session::new(2, 2).unwrap();
+    m.add_node(1, &[0.0, 0.0]).unwrap();
+    m.add_node(2, &[0.0, 0.0]).unwrap();
+    m.fix_node(1, &[0, 1]).unwrap();
+    m.fix_node(2, &[1]).unwrap();
+    m.add_truss_with_mass(
+        1,
+        2,
+        1.0,
+        Box::new(Elastic::new(100.0).unwrap()),
+        1.0,
+        false,
+    )
+    .unwrap();
+    m.add_uniform_excitation(0, Box::new(Constant::new(1.0)))
+        .unwrap();
+    let e = m
+        .run_static_with(SolverKind::BandGeneral, 1, 1.0, Algorithm::Linear)
+        .unwrap_err();
+    assert_eq!(e.code(), "badArgs");
+    // 关键：荷载装配失败（发生在进入求解之前）也不得让 time 前移
+    assert_eq!(m.time, 0.0);
+    // 再试一次仍然失败、time 仍为 0
+    let e2 = m
+        .run_static_with(SolverKind::BandGeneral, 2, 1.0, Algorithm::Linear)
+        .unwrap_err();
+    assert_eq!(e2.code(), "badArgs");
+    assert_eq!(m.time, 0.0);
+}
+
+#[test]
+fn mass_matrix_rejects_non_finite_overflow() {
+    // A=rho=1e308 → rho·A·L 溢出 inf → massMatrix 必须报 nonFinite（而不是返回 Infinity）
+    let mut m = Session::new(2, 2).unwrap();
+    m.add_node(1, &[0.0, 0.0]).unwrap();
+    m.add_node(2, &[1.0, 0.0]).unwrap();
+    m.fix_node(1, &[0, 1]).unwrap();
+    m.add_truss_with_mass(
+        1,
+        2,
+        1e308,
+        Box::new(Elastic::new(1.0).unwrap()),
+        1e308,
+        false,
+    )
+    .unwrap();
+    let e = m.mass_matrix().unwrap_err();
+    assert_eq!(e.code(), "nonFinite");
 }

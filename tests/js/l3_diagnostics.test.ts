@@ -9,6 +9,7 @@ import {
   ConstantSeries,
   LinearSeries,
   Newmark,
+  Steel01,
   NewtonRaphson,
   Linear,
   LoadControl,
@@ -42,7 +43,10 @@ describe("L3 · diagnostics (iterations / testNorms), recorder, massMatrix (M3-0
       expect(a.iterations()).toEqual([]);
       expect(a.testNorms()).toEqual([]);
       expect(a.time).toBe(0);
-      a.run(3);
+      const r3 = a.run(3);
+      // res 也带本次 run 的 norms 切片（M3-04 修订）
+      expect(r3.norms.length).toBe(3);
+      expect(Math.abs(r3.norms[0] - 1 / 1700)).toBeLessThan(1e-14);
       expect(a.iterations()).toEqual([1, 1, 1]);
       const norms = a.testNorms();
       expect(norms.length).toBe(3);
@@ -180,5 +184,57 @@ describe("L3 · diagnostics (iterations / testNorms), recorder, massMatrix (M3-0
     expectFeaError(() => (m as any).recorder({ element: el, field: "axialForce", dof: "ux" }), "badArgs");
     expectFeaError(() => (m as any).recorder({ node: n2, dof: "uz" }), "badArgs");
     expectFeaError(() => (m as any).recorder(3), "badArgs");
+  });
+
+  it("batch run failure keeps diagnostics of already-committed steps (matches recorder)", () => {
+    // Steel01 单杆（同 L2_steel01：iterations = [2,2,3,…]）；maxIter=2 → 第 3 步不收敛
+    const m = new Model({ ndm: 2, ndf: 2 });
+    const n1 = m.addNode(1, 0, 0);
+    const n2 = m.addNode(2, 10, 0);
+    n1.fix("ux", "uy");
+    n2.fix("uy");
+    m.addElement(new Truss({ i: n1, j: n2, A: 1, material: new Steel01({ Fy: 10, E: 1000, b: 0.05 }) }));
+    m.plainPattern().nodalLoad(n2, { fx: 5 });
+    const rec = m.recorder({ node: n2, dof: "ux" });
+    const a = m.analysis("static", { algorithm: new NewtonRaphson({ tol: 1e-10, maxIter: 2 }) });
+    let err: any = null;
+    try {
+      a.run(3);
+    } catch (e) {
+      err = e;
+    }
+    expect(err?.name).toBe("FeaError");
+    expect(err?.code).toBe("convergence");
+    // 前 2 步已提交：诊断历史与 recorder 一致地包含它们；第 3 步（失败）不计
+    expect(a.iterations()).toEqual([2, 2]);
+    expect(a.testNorms().length).toBe(2);
+    expect(a.testNorms().every((v: number) => v < 1e-10)).toBe(true);
+    expect(a.time).toBe(2);
+    expect(rec.length).toBe(2);
+    expect(Math.abs(rec.values()[1] - n2.disp()[0])).toBeLessThan(1e-15);
+  });
+
+  it("load-assembly failure leaves time unchanged; massMatrix rejects non-finite overflow", () => {
+    // 零长度带质量 Truss + UniformExcitation：run 时装配 M·r 失败（badArgs）→ time 不得前移
+    const m = new Model({ ndm: 2, ndf: 2 });
+    const n1 = m.addNode(1, 0, 0);
+    const n2 = m.addNode(2, 0, 0);
+    n1.fix("all");
+    n2.fix("uy");
+    m.addElement(new Truss({ i: n1, j: n2, A: 1, rho: 1, material: new Elastic({ E: 100 }) }));
+    m.uniformExcitation({ direction: "ux", series: new ConstantSeries({ factor: 1 }) });
+    const a = m.analysis("static");
+    expectFeaError(() => a.run(1), "badArgs");
+    expect(a.time).toBe(0);
+    expectFeaError(() => a.run(2), "badArgs");
+    expect(a.time).toBe(0);
+
+    // A = rho = 1e308 → rho·A·L 溢出 inf → massMatrix() 必须报 nonFinite
+    const m2 = new Model({ ndm: 2, ndf: 2 });
+    const p1 = m2.addNode(1, 0, 0);
+    const p2 = m2.addNode(2, 1, 0);
+    p1.fix("all");
+    m2.addElement(new Truss({ i: p1, j: p2, A: 1e308, rho: 1e308, material: new Elastic({ E: 1 }) }));
+    expectFeaError(() => m2.massMatrix(), "nonFinite");
   });
 });

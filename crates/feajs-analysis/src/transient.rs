@@ -106,12 +106,17 @@ impl Rayleigh {
 ///
 /// 适用于同一分段内连续多步（模型拓扑 / 约束 / 质量 / 固定 dof 不变；`Session::run_transient`
 /// 即如此复用）。`run_transient_step` 是「每步新建上下文」的便捷包装。
+///
+/// ⚠ 本对象不会自动感知建模变更：`run_step` 只做 O(1) 的节点/单元**数量**校验（增删节点或单元 →
+/// `badArgs`）；**改固定 dof、改质量、改单元参数/材料**不会被发现——这类变更之后必须重新
+/// `TransientContext::new(domain)`（或直接用 `run_transient_step`）。
 pub struct TransientContext {
     order: Vec<Tag>,
     pos: HashMap<Tag, usize>,
     free_of: Vec<Option<usize>>,
     nfree: usize,
     m_trip: Vec<(usize, usize, f64)>,
+    n_elements: usize,
 }
 
 impl TransientContext {
@@ -121,18 +126,15 @@ impl TransientContext {
         let pos: HashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
         let (free_of, nfree) = free_dof_map(domain, &order)?;
         let m_trip = assemble_mass_matrix(domain)?;
+        let n_elements = domain.elements.len();
         Ok(Self {
             order,
             pos,
             free_of,
             nfree,
             m_trip,
+            n_elements,
         })
-    }
-
-    /// dof 总数（`len(order) · ndf`；`load_vector` 须为此长度）。
-    pub fn ndof(&self, domain: &Domain) -> usize {
-        self.order.len() * domain.ndf
     }
 
     /// 一步动力时程（Newmark）。`load_vector` = `P(t_{n+1})`（全 dof）；语义同 `run_transient_step`。
@@ -196,6 +198,12 @@ fn step_inner(
     damping: Rayleigh,
     algorithm: Algorithm,
 ) -> Result<RunStats, FeaError> {
+    // ---- 上下文一致性（O(1)）：拓扑变了必须重建上下文 ----
+    if domain.nodes.len() != ctx.order.len() || domain.elements.len() != ctx.n_elements {
+        return Err(FeaError::bad_args(
+            "TransientContext: model topology changed since new() — rebuild the context",
+        ));
+    }
     // ---- 校验 ----
     if !dt.is_finite() {
         return Err(FeaError::NonFinite(format!("transient: dt = {dt}")));
@@ -445,6 +453,54 @@ fn matvec(n: usize, trip: &[(usize, usize, f64)], x: &[f64]) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_rejects_topology_change() {
+        let mut d = Domain::new(1, 1).unwrap();
+        d.add_node(1, vec![0.0]).unwrap();
+        d.add_node(2, vec![1.0]).unwrap();
+        d.add_node(3, vec![2.0]).unwrap();
+        d.node_mut(1).unwrap().fix_dof(0);
+        d.node_mut(3).unwrap().fix_dof(0);
+        d.node_mut(2).unwrap().mass[0] = 1.0;
+        let truss = feajs_elements::Truss::new(
+            1,
+            1,
+            2,
+            1.0,
+            d.ndm,
+            d.ndf,
+            Box::new(feajs_materials::Elastic::new(100.0).unwrap()),
+        )
+        .unwrap();
+        d.add_element(Box::new(truss)).unwrap();
+        let ctx = TransientContext::new(&mut d).unwrap();
+        // 未变拓扑 → OK（0 步负载 / 静默通过）
+        ctx.run_step(
+            &mut d,
+            &[0.0, 0.0, 0.0],
+            SolverKind::BandGeneral,
+            0.1,
+            Newmark::default(),
+            Rayleigh::default(),
+            Algorithm::Linear,
+        )
+        .unwrap();
+        // 新增节点 → 下一步报 badArgs（须重建上下文）
+        d.add_node(4, vec![3.0]).unwrap();
+        let e = ctx
+            .run_step(
+                &mut d,
+                &[0.0, 0.0, 0.0, 0.0],
+                SolverKind::BandGeneral,
+                0.1,
+                Newmark::default(),
+                Rayleigh::default(),
+                Algorithm::Linear,
+            )
+            .unwrap_err();
+        assert_eq!(e.code(), "badArgs");
+    }
 
     #[test]
     fn newmark_and_rayleigh_validation() {

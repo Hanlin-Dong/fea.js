@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use feajs_api::{
     Algorithm, IntegrationRule, Integrator, Linear3D as CoreLinear3D, Newmark as CoreNewmark,
-    NodeResponse, Rayleigh as CoreRayleigh, RecorderSpec, Session,
+    NodeResponse, Rayleigh as CoreRayleigh, RecorderSpec, RunStats, Session,
 };
 use feajs_core::{
     Constant as CoreConstant, FeaError, Linear as CoreLinear, Path as CorePath, TimeSeries,
@@ -1865,7 +1865,10 @@ pub struct Analysis {
 
 #[wasm_bindgen]
 impl Analysis {
-    /// `a.run(1) → { ok: true, steps: 1, iterations: [1], time: 0 }`
+    /// `a.run(1) → { ok: true, steps: 1, iterations: [1], norms: [‖Δu‖], time: 0 }`
+    ///
+    /// 批量 `run(n)` 中途失败：已成功步仍计入诊断历史（`a.iterations()` / `a.testNorms()`，与
+    /// recorder 一致）、错误照常抛出；失败步不计。见 spec M3-04 §2.2。
     #[wasm_bindgen(js_name = run)]
     pub fn run(&mut self, steps: f64) -> Result<JsValue, JsValue> {
         if !steps.is_finite() {
@@ -1878,18 +1881,32 @@ impl Analysis {
                 "run: steps must be a non-negative integer, got {steps}"
             ))));
         }
-        let stats = {
+        let mut stats = RunStats::default();
+        let res = {
             let mut m = self.model.borrow_mut();
             match self.flow {
-                AnalysisKind::Static { integrator } => {
-                    m.run_with(self.solver, steps as usize, integrator, self.algorithm)
-                }
-                AnalysisKind::Transient { dt, newmark } => {
-                    m.run_transient(self.solver, steps as usize, dt, newmark, self.algorithm)
-                }
+                AnalysisKind::Static { integrator } => m.run_with_into(
+                    self.solver,
+                    steps as usize,
+                    integrator,
+                    self.algorithm,
+                    &mut stats,
+                ),
+                AnalysisKind::Transient { dt, newmark } => m.run_transient_into(
+                    self.solver,
+                    steps as usize,
+                    dt,
+                    newmark,
+                    self.algorithm,
+                    &mut stats,
+                ),
             }
-            .map_err(to_js_err)?
         };
+        // M3-04：累积诊断历史（先累计：成功后返回结果；中途失败时已成功步也入历史）
+        self.iterations_hist
+            .extend(stats.iterations.iter().map(|&v| v as f64));
+        self.norms_hist.extend(stats.norms.iter().copied());
+        res.map_err(to_js_err)?;
 
         let obj = js_sys::Object::new();
         let set = |k: &str, v: JsValue| {
@@ -1902,11 +1919,12 @@ impl Analysis {
             arr.push(&JsValue::from_f64(*it as f64));
         }
         set("iterations", arr.into());
+        let narr = js_sys::Array::new();
+        for n in &stats.norms {
+            narr.push(&JsValue::from_f64(*n));
+        }
+        set("norms", narr.into());
         set("time", JsValue::from_f64(stats.time));
-        // M3-04：累积诊断历史
-        self.iterations_hist
-            .extend(stats.iterations.iter().map(|&v| v as f64));
-        self.norms_hist.extend(stats.norms.iter().copied());
         Ok(obj.into())
     }
 

@@ -6,7 +6,7 @@ const a = m.analysis("static", {
   integrator: new LoadControl({ stepSize: 1 }),   // 可选，默认 LoadControl(1)
   algorithm: new NewtonRaphson({ tol: 1e-9, maxIter: 30 }),  // 可选，默认 Linear
 });
-const res = a.run(1);   // { ok: true, steps: 1, iterations: [...], time }
+const res = a.run(1);   // { ok: true, steps: 1, iterations: [...], norms: [...], time }
 ```
 
 ## `m.analysis(kind, opts?)`
@@ -87,7 +87,8 @@ const res = a.run(1);   // 跑 1 步
 ```
 
 - 按当前 integrator / algorithm 连续跑 `steps` 步；任何一步失败 → 抛出 `FeaError`（`convergence` / `singular` / `nonFinite` …），后续步不再执行。
-- `iterations`：本步各步的迭代次数（`Linear` 为 `[1]`）。
+- `iterations`：本次 `run` 各步的迭代次数（`Linear` 为 `[1]`）；`norms`：各步收敛测试的最终范数。
+- `a.run(n)` 中途失败时，已经成功的步仍计入 `a.iterations()` / `a.testNorms()`（与 recorder 一致），失败步不计。
 - `time`：结束时的伪时间 / 荷载因子。
 
 ## 失败与回滚
@@ -154,6 +155,7 @@ m.setTime(2.0);                  // 只改时间（不动已冻结荷载）
 | `m.systemMatrix()` | 当前状态的全局切线刚度（COO 三元组，未消去约束） |
 | `m.massMatrix()` | 全局质量矩阵 `M`（COO 三元组，与 `systemMatrix()` 同形；节点质量 + 单元质量） |
 | `a.iterations()` | 自创建以来每个成功步的迭代次数（`number[]`，多次 `run` 累积） |
+| `res.norms` / `a.testNorms()` | 本次 `run` / 累计的各步收敛范数（时程与 Newton 静力 = `‖Δu‖₂`；DC = 残差 `‖R‖₂`） |
 | `a.testNorms()` | 每步收敛测试的最终范数（时程 / Newton 静力 = `‖Δu‖₂`；DC = 残差 `‖R‖₂`） |
 | `a.time` | 当前模型时间 |
 | `res.time` | 当前伪时间 / 荷载因子 |

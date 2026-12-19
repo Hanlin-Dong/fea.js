@@ -1,7 +1,7 @@
 # Spec M3-04 · 诊断（`iterations` / `testNorms`）· `recorder` · 质量矩阵导出 · 性能
 
 > 状态：**已实现（2026-12-19）** —— M3 第四片；clean-room（自写，无 OpenSees 源码参照）
-> 验证：Rust `crates/feajs-api/tests/l3_diagnostics.rs`（4）· `crates/feajs-numerics` 内嵌单测（`banded` 7）· JS `tests/js/l3_diagnostics.test.ts`（4）；
+> 验证：Rust `crates/feajs-api/tests/l3_diagnostics.rs`（7）· `crates/feajs-numerics` 内嵌单测（`banded` 7）· `feajs-analysis` 单测（`TransientContext` 拓扑校验 +1）· JS `tests/js/l3_diagnostics.test.ts`（6）；
 > 性能基准 `benches/perf_m3.mjs`（wasm release）。
 
 ---
@@ -12,6 +12,7 @@
 |---|---|
 | `a.iterations()` → `number[]` | 自 Analysis 创建以来**每个成功步**的迭代次数（多次 `run` 累积；失败步不计、不入历史）。`Linear` 恒 1；`NewtonRaphson` 线性弹性步 = 2；`DisplacementControl` 同 Newton 语义 |
 | `a.testNorms()` → `number[]` | 每步收敛测试的最终范数（与 `iterations()` 一一对应）：时程 / Newton 静力 = 最终 `‖Δu‖₂`（`NormDispIncr`）；静力 `Linear` = 该步解出的 `‖u‖₂`；`DisplacementControl` = 最终残差 `‖R‖₂`（`NormUnbalance`） |
+| `a.run(steps)` → `{ ok, steps, iterations, norms, time }` | `iterations` / `norms` 是**本次 run** 的逐 step 切片（成功 run）；`ok` 恒 `true`（失败抛 `FeaError`） |
 | `a.time`（getter） | 当前模型时间（`Model.setTime` / `loadConst({ time })` 同步反映） |
 | `m.recorder({ node, dof, response? })` → `Recorder` | **节点记录器**：`node` = `Node` 句柄；`dof` = dof 名（`"ux"`/`"uy"`/`"uz"`/`"rx"`/`"ry"`/`"rz"`）或 1-based 序号；`response` ∈ `"disp"`（默认）/ `"vel"` / `"accel"` / `"reaction"`。记录值为该 dof 的**已提交** `disp` / `vel` / `accel` / `reaction` |
 | `m.recorder({ element, field: "axialForce" })` → `Recorder` | **单元记录器**：`element` = `addElement()` 返回的 `ElementRef`；当前仅 `"axialForce"`（= `el.axialForce()`） |
@@ -32,7 +33,8 @@
   - 节点/单元不存在 → `notFound`；单元不支持轴力（`axial_force()` → `unimplemented`）→ 同错误码。
   - 可选属性显式 `null` 视同缺省（`response: null` → `"disp"`）—— 沿用 M3-03 约定。
 - `Recorder` 上的 `values()/times()/length/toCSV()/clear()` 对已删除索引防御性返回空（实现上记录器只增不删，正常不触发）。
-- `Model.massMatrix()` 错误同 `systemMatrix()`（非有限质量 → `nonFinite` 等）。
+- `Model.massMatrix()` 错误同 `systemMatrix()`；装配结果含非有限值（如 `A·rho·L` 溢出 → `inf`）→ `nonFinite`（`Session::mass_matrix()` 装配后统一校验三元组有限性）。
+- `run(steps)` 非有限 / 非整数 / 负数 → `nonFinite` / `badArgs`。（`steps = 0` 合法：不跑步、不推进 `time`、返回空统计。）
 
 ## 2. 语义
 
@@ -45,8 +47,11 @@
 
 ### 2.2 诊断历史
 
-- `iterations` / `testNorms` 历史只在 `Analysis.run` **成功**后追加（每成功步各一项）；`res.iterations` / `res.norms` 是**本次 run** 的切片。
+- `a.iterations()` / `a.testNorms()` 按**成功步**累积：每个成功提交的步各追加一项（`Session::{run_static_with_into, run_displacement_control_into, run_transient_into}` 在每步成功后写入 `total`；`run_*` 是它们的 `Ok(total)` 包装）；`res.iterations` / `res.norms` 是**本次 run 已完成步**的切片。
+- 批量 `run(n)` 中途失败（`convergence` / `singular` 等）：**已经成功的步仍计入历史**（与 recorder 的记录条数一致），失败步不计；错误照常抛出、不返回 `res`。
+- `steps = 0`：返回 `{ok:true, steps:0, iterations:[], norms:[], time:<不变>}`，历史不追加。
 - `RunStats`（Rust 面）新增 `pub norms: Vec<f64>`；`steps / iterations / norms / time` 四个字段由 `run_static_with` / `run_displacement_control` / `run_transient` 累积。
+- 同步修复（审查 M3-04 minor）：静态 `run` 先算荷载再前进 `self.time`（`load_and_rate(t_new)` 失败如零长度带质量 Truss 的 `UniformExcitation` 质量装配 → `time` 不前移）；求解失败仍恢复旧 `time`。
 - `testNorms` 的范数定义按积分器 / 算法：
   - `transient`：每步最后（= 收敛的）一次迭代的 `‖Δu‖₂`；`Linear` 算法即唯一一次 Newton 步的 `‖Δu‖₂`；
   - `static` Newton / ModifiedNewton：最终 `‖Δu‖₂`（`< tol`）；
@@ -75,9 +80,9 @@
    - 动机：faer `sp_lu()` 每次调用重建 symbolic（1000 dof 三对角：1.48 ms/次 native，占每步一半）；带状 LU 同问题 ~0.14 ms/次，`O(n·kl·(kl+ku))`。
    - 顺带的数值差异：带状 LU 与 faer sparse LU 只在末位舍入不同；全部 golden（rtol 1e-9）与 L2 对拍 `1e-12` 断言通过。
 2. **`TransientContext`**（`feajs_analysis::TransientContext`，`feajs-analysis/src/transient.rs`）
-   - 把**每步不变**的量在分段开头算一次：`order`（节点 tag 升序）、`pos`（tag → 序号）、`free_of` / `nfree`、`m_trip`（质量矩阵三元组）。
-   - `TransientContext::new(domain)` + `ctx.run_step(domain, load_vector, solver, dt, newmark, damping, algorithm)`；`Session::run_transient` 每段建一次上下文；`run_transient_step(...)` 保留为「每步新建上下文」的兼容包装（语义不变）。
-   - 前提：同一分段内模型拓扑 / 固定 dof / 质量不变（`run_transient` 的连续 `steps` 满足）。
+   - 把**每步不变**的量在分段开头算一次：`order`（节点 tag 升序）、`pos`（tag → 序号）、`free_of` / `nfree`、`m_trip`（质量矩阵三元组）、`n_elements`。
+   - `TransientContext::new(domain)` + `ctx.run_step(domain, load_vector, solver, dt, newmark, damping, algorithm)`；`Session::run_transient_into` 每段建一次上下文；`run_transient_step(...)` 保留为「每步新建上下文」的兼容包装（语义不变）。
+   - 前提：同一分段内模型拓扑 / 固定 dof / 质量不变（`run_transient` 的连续 `steps` 满足）。**防护**：`run_step` 开头做 O(1) 校验（节点数 / 单元数变化 → `badArgs("TransientContext: model topology changed …")`）；改固定 dof / 质量 / 单元参数不会被自动发现——调用方须重新 `new()`（文档已写明）。
 3. **单遍装配 `assemble_tangent_and_resisting`**（`feajs-analysis/src/static_analysis.rs`，`pub(crate)`）
    - 每单元 `update` → `tangent_stiff` → `resisting_force` 一次循环完成，`K` 三元组与 `f_int` 同时装配；缓冲 `Matrix`/`Vector` 复用（`Matrix::reset_zeros` / `Vector::reset_zeros`，新增于 `feajs-core`）。
    - `NewtonRaphson` 与瞬态非 modified 迭代走单遍装配（每迭代一次 `update`）；`ModifiedNewton` 复用旧切线时仍走 `assemble_internal_force`。
@@ -91,21 +96,25 @@
    - 内部 `pos: HashMap<Tag, usize>`（原 `BTreeMap`）。
 6. **发布配置**
    - `[profile.release] opt-level = "z"` → **`3`**（lto / codegen-units=1 / panic=abort / strip 不变）—— 体积 705 KB(z) → 725 KB(3)，可忽略。
-   - `crates/feajs-wasm/Cargo.toml` 增加 `[package.metadata.wasm-pack.profile.release] wasm-opt = false`：本机无法从 GitHub 下载 binaryen，release 构建跳过 wasm-opt（出错前 wasm-pack 会中止整个构建）。
+   - `crates/feajs-wasm/Cargo.toml` 增加 `[package.metadata.wasm-pack.profile.release] wasm-opt = false`：本机无法从 GitHub 下载 binaryen，release 构建跳过 wasm-opt（出错前 wasm-pack 会中止整个构建）。⚠ 该配置对**所有** release 构建（含 CI / 发布）生效，是长期取舍：当前 raw 725 KB ≤ 1.5 MB 余量充足；日后要上 wasm-opt 可在 CI 安装 binaryen 后移除该字段。
 
 > 过程记录（未入库探针）：`feajs setMass`/`transient` 原生 release 剖析曾显示 1000 桁架链：首版（dev wasm 之外的真 release 前）7.3 ms/步 → banded LU + 上下文 + 合并装配 + HashMap 等之后 ~2.3 ms/步 native；wasm release 实测 1.56–1.63 ms/步。
 
 ## 4. 测试
 
-- Rust `crates/feajs-api/tests/l3_diagnostics.rs`（4）：
+- Rust `crates/feajs-api/tests/l3_diagnostics.rs`（7）：
   - `runstats_iterations_and_norms`（静态 Linear / Newton、时程 Linear、DC 的 `iterations` 与 `norms`，含 `norms[0] = 1/1700` 闭式）；
   - `recorder_records_node_responses_and_element_axial`（时程 disp/vel/axial 记录值 = 查询值、`times` 对应、续跑 +1；静力 `[0.005, 0.01]`）；
   - `mass_matrix_coo_matches_node_and_element_mass`（2D 梁 `rho=0.02` 集中 + 节点 uy 0.1 → 对角 `[0.01,0.01,0,0.01,0.11,0]`、总和 0.14）；
-  - `recorder_validation`（不存在 → `notFound`；dof 越界 → `badArgs`）。
+  - `recorder_validation`（不存在 → `notFound`；dof 越界 → `badArgs`）；
+  - `partial_run_keeps_history_and_matches_recorder`（Steel01 `maxIter=2`：`run_static_with_into(3)` 第 3 步 `convergence` → `steps=2`、`iterations=[2,2]`、`norms.len()=2`、`time=2`，recorder 2 条；公开 `run_static_with` 仍返回 `Err`）；
+  - `static_load_failure_leaves_time_unchanged`（零长度带质量 Truss + `UniformExcitation` → `run` 报 `badArgs` 后 `time` 仍 0，再试仍 0）；
+  - `mass_matrix_rejects_non_finite_overflow`（`A=rho=1e308` → `massMatrix()` → `nonFinite`）。
+- Rust `feajs-analysis` `transient::tests::context_rejects_topology_change`：拓扑未变可跑；新增节点后 `run_step` → `badArgs`。
 - Rust `crates/feajs-numerics/src/banded.rs` 内嵌 7 测：带宽检测、三对角残差、零对角主元换行、非对称 kl=2/ku=1 fill-in、零主元 → `singular`、超限回退 `None`、随机带状矩阵（含 `(0,0),(1,0),(0,2),(2,1),(3,2),(1,1)` 六组带宽）。
-- JS `tests/js/l3_diagnostics.test.ts`（4）：诊断历史累积 + `a.time`；recorder（disp/vel/reaction/axial + CSV + clear + 续跑 + 静力记录 + 1-based `dof`）；`massMatrix()` COO；选项契约（13 个非法用例）。
+- JS `tests/js/l3_diagnostics.test.ts`（6）：诊断历史累积 + `a.time` + `res.norms`；recorder（disp/vel/reaction/axial + CSV + clear + 续跑 + 静力记录 + 1-based `dof`）；`massMatrix()` COO；选项契约（13 个非法用例）；批量失败保留已成功步（`convergence` 后 `iterations=[2,2]`、`time=2`、recorder 2 条）；荷载装配失败 `time` 不变 + `massMatrix()` 溢出 `nonFinite`。
 - 既有测试适配：`assemble_tangent` 等签名不变（内部 `HashMap` 化后元素测试模块 `BTreeMap` → `HashMap`）；`Session::run_transient` 改走 `TransientContext`，`l3_newmark` / `l3_element_mass` / `l3_excitation` golden 全过。
-- 计数：Rust **180** · vitest **18 files / 97 tests** · examples **16**（新增 `examples/diagnostics_recorder.js`）· goldens 15（本片无新 golden）。
+- 计数：Rust **184** · vitest **18 files / 99 tests** · examples **16**（新增 `examples/diagnostics_recorder.js`）· goldens 15（本片无新 golden）。
 
 ## 5. 与 OpenSees 的关系
 
@@ -117,5 +126,6 @@
 
 - `EnvelopeRecorder`、单元记录器更多字段（`basicForce` / `basicDeformation` / `force` / `sectionForce` / `sectionDeformation`）、多 dof 记录、每步自定义时间采样、文本/二进制 sink 抽象；
 - `systemMatrix` / `massMatrix` 二进制（ArrayBuffer）导出与 `writeSystemMatrix` 文件写（Node 端）；
+- 时程分段上下文（`TransientContext`）的局限：改固定 dof / 质量 / 单元参数后旧上下文不会自动报错（仅拓扑增删会 `badArgs`）→ 须重新 `new()`；
 - 性能：目标 native < 1 s / wasm < 1 s 尚未达到（实测 wasm 1.2–1.6 s）；下一步方向：`Domain` 改「按位置存节点（`Vec<Node>` + tag→idx 表）」消掉元素热路径的全部 HashMap 查表、缓存单元全局 dof 索引与单元矩阵缓冲、稀疏 LU 复用 symbolic（或 banded LU 分块）等 —— 预计可再降 2–3×；
 - `HHT` / `TRBDF2`、`betaKinit` / `betaKcomm`、`numberer: "rcm"`、`constraints` 选项（仍按原计划暂缓）。

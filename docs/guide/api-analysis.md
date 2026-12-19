@@ -67,14 +67,15 @@ const a = m.analysis("static", {
 
 ```js
 const res = a.run(1);
-// { ok: true, steps: 1, iterations: [1], time: 1 }
+// { ok: true, steps: 1, iterations: [1], norms: [‖u‖], time: 1 }
 ```
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `ok` | `true` | 失败会直接抛 `FeaError`（不会返回 `ok:false`） |
 | `steps` | `number` | 本次实际完成的步数 |
-| `iterations` | `number[]` | 每步迭代次数（Linear 算法 = 每步 1） |
+| `iterations` | `number[]` | 本次 `run` 每步的迭代次数（Linear 算法 = 每步 1） |
+| `norms` | `number[]` | 本次 `run` 每步收敛测试的最终范数（定义见下方「诊断」；M3-04） |
 | `time` | `number` | 当前伪时间 t（每步 `+= stepSize`） |
 
 `a.run(n)` = 连续 `n` 步（t 每步 `+stepSize`，默认 1）。默认 `LinearSeries` 下线性体系里 `run(1)` 两次 ⇒ 位移/反力翻倍；
@@ -85,7 +86,7 @@ const res = a.run(1);
 ```js
 const a = m.analysis("transient", { dt: 0.05 });
 a.iterations();   // [] —— 还没跑
-a.run(3);
+const res = a.run(3);   // res.iterations / res.norms = 本次 run 的切片
 a.iterations();   // [1, 1, 1]   自创建以来每个成功步的迭代次数（多次 run 累积）
 a.testNorms();    // [‖Δu₁‖, ‖Δu₂‖, ‖Δu₃‖]  每步收敛测试的最终范数（多次 run 累积）
 a.time;           // 0.15 = 当前模型时间（与最近一步的 res.time 相同）
@@ -97,8 +98,8 @@ a.time;           // 0.15 = 当前模型时间（与最近一步的 res.time 相
 | `a.testNorms()` | `number[]` | 每步收敛测试的最终范数：时程 / Newton 静力 = 最终 `‖Δu‖₂`（`NormDispIncr`）；静力 `Linear` = 该步解出的 `‖u‖₂`；`DisplacementControl` = 最终残差 `‖R‖₂`（`NormUnbalance`） |
 | `a.time` | `number` | 当前模型时间（`m.setTime()` / `loadConst({ time })` 也会反映） |
 
-> `res.iterations` 是**本次 `run`** 的迭代次数；`a.iterations()` / `a.testNorms()` 是**自 Analysis 创建以来**的累积历史。
-> 诊断值只读、不影响求解；`a.run` 失败时该步不入历史。
+> `res.iterations` / `res.norms` 是**本次 `run`** 的切片；`a.iterations()` / `a.testNorms()` 是**自 Analysis 创建以来**的累积历史。
+> 诊断值只读、不影响求解；**按成功步**累积：`a.run(n)` 中途失败时，已经成功的步仍计入历史（与 `recorder` 的记录条数一致），失败的那一步不计。
 
 ## 位移控制（`DisplacementControl`，M2-03）
 
