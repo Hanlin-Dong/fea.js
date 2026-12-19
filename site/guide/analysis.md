@@ -155,8 +155,8 @@ m.setTime(2.0);                  // 只改时间（不动已冻结荷载）
 | `m.systemMatrix()` | 当前状态的全局切线刚度（COO 三元组，未消去约束） |
 | `m.massMatrix()` | 全局质量矩阵 `M`（COO 三元组，与 `systemMatrix()` 同形；节点质量 + 单元质量） |
 | `a.iterations()` | 自创建以来每个成功步的迭代次数（`number[]`，多次 `run` 累积） |
-| `res.norms` / `a.testNorms()` | 本次 `run` / 累计的各步收敛范数（时程与 Newton 静力 = `‖Δu‖₂`；DC = 残差 `‖R‖₂`） |
-| `a.testNorms()` | 每步收敛测试的最终范数（时程 / Newton 静力 = `‖Δu‖₂`；DC = 残差 `‖R‖₂`） |
+| `res.norms` | 本次 `run` 每步收敛测试的最终范数（时程与 Newton 静力 = `‖Δu‖₂`；静力 `Linear` = 该步 `‖u‖₂`；位移控制 = 残差 `‖R‖₂`） |
+| `a.testNorms()` | 自创建以来各成功步的收敛范数（累积；定义同 `res.norms`） |
 | `a.time` | 当前模型时间 |
 | `res.time` | 当前伪时间 / 荷载因子 |
 

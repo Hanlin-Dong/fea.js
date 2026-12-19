@@ -98,9 +98,10 @@ pnpm test                         # vitest：tests/js/*.test.ts（读同一批 g
 
 | 能做 | 不能（后续里程碑） |
 |---|---|
-| 2D/3D `Truss` + `Elastic` 线性静力 | 梁/柱单元、纤维截面、非线性材料（M2） |
-| 7 种 `solver`（全部走 faer） | 动力时程、Newmark（M3） |
-| 反力 / 位移 / 轴力查询 | 连续体（M4）、recorder / JSON / 插件（M6） |
-| `FeaError` 错误码、NaN 守卫 | 多线程、GPU（M8） |
+| 2D/3D `Truss` + `Elastic` 线性静力；`ElasticBeamColumn2D` / `DispBeamColumn2D` / `ForceBeamColumn2D` / `ElasticBeamColumn3D` / `ZeroLengthSection` | 连续体（M4）、`HHT` / `TRBDF2` 积分器 |
+| 非线性材料：`Steel01`/`Steel02`/`ElasticPP`/`Concrete01`/`Concrete02` + 纤维截面 + `NewtonRaphson`/`ModifiedNewton` + `DisplacementControl` | 插件 / JSON（M6）、save/restore |
+| 动力时程：`Newmark` + 质量（节点 / 单元 `rho`）+ `rayleigh` 阻尼 + `uniformExcitation` + `Path` / `Trig` + `loadConst` / `setTime` | 多线程、GPU（M8） |
+| 诊断与记录：`a.iterations()` / `a.testNorms()` / `a.time` · `recorder`（节点 disp/vel/accel/reaction、单元 axialForce）· `massMatrix()` | `EnvelopeRecorder`、更多 recorder 字段、二进制矩阵导出 |
+| 7 种 `solver`、反力 / 位移 / 轴力查询、`FeaError` 错误码、NaN 守卫 | — |
 
 下一站：[概念](concepts.md) · [API](api-model.md) · [示例](examples.md)

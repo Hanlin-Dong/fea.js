@@ -15,7 +15,8 @@
 | [api-analysis.md](api-analysis.md) | `analysis("static")` · `Analysis.run()` · solvers · 结果读取 |
 | [examples.md](examples.md) | 可运行示例与预期输出 |
 
-**当前覆盖范围**：**M1 完成** · **M2 完成**（`v0.1.0-dev`）—— M1：2D/3D 线弹性桁架 + 线性静力（`LoadControl` / `Linear` / `LinearSeries` / `ConstantSeries`）+ 查询 API；M2-01：`ElasticBeamColumn2D` + `Linear2D`；M2-02：`Steel01` + `NewtonRaphson` / `ModifiedNewton`；M2-03：`Concrete01` + `FiberSection` / `RectPatch` / `StraightLayer` + `ZeroLengthSection` + `DisplacementControl`；M2-04：`DispBeamColumn2D`（位移法纤维梁）+ `Legendre`/`Lobatto` + `CircPatch`（pushover）；M2-05a：`ElasticPP` + `Steel02`（GMP）；M2-05b：`ForceBeamColumn2D`（力法纤维梁）+ `PDelta2D`；M2-06：`ElasticBeamColumn3D` + `Linear3D`（3D 刚架）。里程碑报告：[`../MILESTONE-M1.md`](../MILESTONE-M1.md) · [`../MILESTONE-M2.md`](../MILESTONE-M2.md)（M2 缺口 → backlog 见报告 §6）；M3-01：`Newmark` 时程核心（`Node.mass` · `n.vel()/n.accel()` · `Model.rayleigh` · `m.analysis("transient", { dt, … })`）；M3-02：`Truss` / `ElasticBeamColumn2D` 的 `rho` 质量（集中 / 一致）；M3-03：`uniformExcitation` 地震动激励 · `Path` / `Trig` 时程序列 · `loadConst` / `setTime`
+**当前覆盖范围**：**M1 · M2 · M3 完成**（`v0.1.0-dev`）—— 线弹性静力（2D/3D `Truss`、`ElasticBeamColumn2D`、`ElasticBeamColumn3D`）· 非线性静力（`Steel01`/`Steel02`/`ElasticPP`/`Concrete01`/`Concrete02` + 纤维截面 + `NewtonRaphson`/`ModifiedNewton` + `DisplacementControl` + `DispBeamColumn2D`/`ForceBeamColumn2D`/`ZeroLengthSection` + `PDelta2D`）· 动力时程（`Newmark`、节点/单元质量、`rayleigh`、`uniformExcitation`、`Path`/`Trig`、`loadConst`/`setTime`）· 诊断与记录（`a.iterations()`/`a.testNorms()`/`a.time`、`recorder`、`massMatrix()`）。里程碑报告：[`../MILESTONE-M1.md`](../MILESTONE-M1.md) · [`../MILESTONE-M2.md`](../MILESTONE-M2.md) · [`../MILESTONE-M3.md`](../MILESTONE-M3.md)。
+连续体（M4）、插件 / JSON（M6）、`HHT`/`TRBDF2`、`EnvelopeRecorder` 等在后续里程碑加入。
 别的类（纤维梁单元、`Concrete02`/`Steel02`、连续体、recorder、JSON、插件）在后续里程碑加入；文档里会标 `M2+` / `M3+`。
 
 **版本**：

@@ -62,4 +62,6 @@
   golden（rtol 1e-9）与对拍断言全过；6×6 以内小系统的行为与之前一致（`l1_*` / `l2_*` 全部通过）。
 - 另：`[profile.release]` `opt-level` `"z"` → `3`（M3-04 性能；wasm raw 705 KB → 725 KB，仍 ≤ 1.5 MB）；
   `wasm-pack --release` 的 `wasm-opt` 因本机无法下载 binaryen 而禁用（`crates/feajs-wasm/Cargo.toml`
-  `[package.metadata.wasm-pack.profile.release] wasm-opt = false`）。
+  `[package.metadata.wasm-pack.profile.release] wasm-opt = false`）。⚠ 该字段是**包级配置，对所有 release 构建
+  （含 CI / 发布）生效**，属长期取舍：当前 raw ≈ 708 KB（预算 ≤ 1.5 MB）余量充足；日后要启用 wasm-opt，
+  可在 CI 安装 binaryen 后删掉该字段（本机仍可保留跳过）。

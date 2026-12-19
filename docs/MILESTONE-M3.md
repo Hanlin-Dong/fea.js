@@ -8,7 +8,7 @@
 | 切片 | 提交 | 内容 | 规格 | 审查报告 |
 |---|---|---|---|---|
 | M3-01 | `968240d`（修订 `2ac7586`） | Newmark 动力时程核心：`Node.mass` · `n.vel()/n.accel()` · `Model.rayleigh({alphaM,betaK})` · `Newmark{gamma,beta}` · `m.analysis("transient", {dt, integrator, algorithm, solver})`；golden `L3_newmark.json`（4 case）；`examples/sdof_newmark.js` | `docs/specs/M3-01-newmark-transient-core.md` | `docs/reviews/codex-independent-review-M3-01-2026-12-19.md` |
-| M3-02 | `401ed01`（修订 `d8f1380`） | 单元质量：`Truss({rho, consistent})` · `ElasticBeamColumn2D({rho, consistent})`（缺省无质量 / 集中）；`m = rho·A·L`、`rho`=质量密度（OpenSees `-rho` 是线密度 → `rho_os = rho·A`，golden `*_a2` 锁定）；golden `L3_element_mass.json`（5 case）；`examples/beam2d_mass_newmark.js` | `docs/specs/M3-02-element-mass.md` | `docs/reviews/codex-independent-review-M3-02-2026-12-19.md` |
+| M3-02 | `401ed01`（修订 `d8f1380`） | 单元质量：`Truss({rho, consistent})` · `ElasticBeamColumn2D({rho, consistent})`（缺省无质量 / 集中）；`m = rho·A·L`、`rho`=质量密度（OpenSees `-rho` 是线密度 → `rho_os = rho·A`，golden `*_a2` 锁定）；golden `L3_element_mass.json`（7 case，含 `truss_consistent_a2` / `beam2d_lumped_a2`）；`examples/beam2d_mass_newmark.js` | `docs/specs/M3-02-element-mass.md` | `docs/reviews/codex-independent-review-M3-02-2026-12-19.md` |
 | M3-03 | `6eadca4`（修订 `b169f02`/`26f8681`） | 地震动激励 `m.uniformExcitation({direction, series})`（`P_eff=−a_g·M·r`，可叠加）· `Path`/`Trig` 时程序列 · `m.loadConst(opts?)`（按模式冻结已存在模式）· `m.setTime(t)`；golden `L3_excitation.json`（6 case）；`examples/uniform_excitation.js` | `docs/specs/M3-03-excitation-and-time.md` | `docs/reviews/codex-independent-review-M3-03-2026-12-19.md` |
 | M3-04 | `f5c091a`（修订 `eef1e87`） | 诊断 `a.iterations()`/`a.testNorms()`/`a.time` · `m.recorder(...)`（node disp/vel/accel/reaction + element axialForce；`values()/times()/length/toCSV()/clear()`）· `m.massMatrix()`（COO）· 性能：`bandGeneral` 带状 LU 快速路径 · `TransientContext` · 单遍装配 · `Domain.nodes` HashMap · `opt-level=3`；`benches/perf_m3.mjs`；`examples/diagnostics_recorder.js` | `docs/specs/M3-04-diagnostics-recorder-export.md` | `docs/reviews/codex-independent-review-M3-04-2026-12-19.md` |
 
@@ -43,7 +43,7 @@ m.massMatrix();                                 // { n, values, rowIndices, colI
 | golden | case | 关键值 / 偏差 |
 |---|---|---|
 | `L3_newmark.json` | `point_mass` · `point_mass_linear` · `sdof_undamped` · `sdof_rayleigh`（αM=0.2） | u₁：`0.0125` · `0.00125` · `1/1700` · `0.00058548…`；rtol 1e-9 / atol 1e-12 |
-| `L3_element_mass.json` | `truss_lumped` · `truss_consistent` · `beam2d_lumped` · `beam2d_consistent` · `beam2d_consistent_inclined` | 见 spec（`uy₁=1/19`,`rz₁=3/38` 等）；审查独立复算误差 ≤ 1.02e-11 |
+| `L3_element_mass.json` | 7 case：`truss_lumped` · `truss_consistent` · `truss_consistent_a2` · `beam2d_lumped` · `beam2d_lumped_a2` · `beam2d_consistent` · `beam2d_consistent_inclined` | 见 spec（`uy₁=1/19`,`rz₁=3/38` 等）；M3-02 审查独立复算（修订前 5 case）误差 ≤ 1.02e-11；`_a2` 两 case 由 `d8f1380` 按 `rho_os = rho·A` 换算闭式加锁 |
 | `L3_excitation.json` | `sdof_path` · `sdof_trig` · `beam_nodal_dir2` · `truss_elem_dir1` · `static_loadconst` · `static_settime` | 见 spec（`sdof_path` u₁=−1/850 等） |
 | 闭式 / 一致 | Newmark Rayleigh βK 单步 `u₁=1/1788`；`Truss` 单元质量 uniformExcitation；`βK` 不跟随项 | 测试锁定 fea.js 语义 |
 
@@ -102,6 +102,7 @@ m.massMatrix();                                 // { n, values, rowIndices, colI
   3. 静态 `run` 先算荷载再前进 `time`（荷载装配失败不推进 `time`）；
   4. `massMatrix()` 装配后校验有限（溢出 → `nonFinite`）；
   5. `TransientContext` 删 `ndof()` + 拓扑数量校验（`n_elements`）；`feajs-wasm/Cargo.toml` 注释修正、`wasm-opt=false` 全局取舍写入 spec/ADR。
+- **M3 收尾审查**（`codex-independent-review-M3-close-2026-12-20.md`，基线 `eef1e87` → `4b63658`）：**基本一致，有小问题（高置信）** · 0 blocker / 0 major / 2 minor + 3 nit → 已修：M3-02 golden 更正为 7 case（本节 §1/§3 与 `docs/00` §3e）、用户指南旧状态清理（`docs/guide/{concepts,getting-started,README}`、`site/guide/concepts`）、`site/guide/model.md` 去内部编号 / `site/guide/analysis.md` `testNorms` 去重并补静力 Linear 范数、ADR wasm-opt 措辞、`docs/00` 收尾审查引用。
 
 ## 9. 下一步（M4 入口建议）
 
