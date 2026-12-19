@@ -1,0 +1,86 @@
+# MILESTONE M2 — 材料 / 截面非线性纵向切片（梁柱 · 纤维截面 · 推覆与滞回）
+
+> 状态：**完成（2026-12-19）**（含 3 项明确移入 backlog 的缺口，见 §6） · 版本 `0.1.0-dev`
+> 实现依据：`docs/specs/M2-01…M2-06*.md` · oracle golden：`tests/golden/L2_*.json`（openseespy 3.8.0，dev-only；**不分发**）
+> 切片提交：`d8847a8`（M2-01）· `fcae672`（M2-02）· `159488c`（M2-03）· `eb45e32`（M2-04）· `dcf1d57`（M2-05a）· `61e1b24`（M2-05b）· `195e2f6`（M2-06）
+
+---
+
+## 1. 切片总览
+
+| 片 | 内容（提交） | spec | golden | 关键对拍结果 |
+|---|---|---|---|---|
+| **M2-01** `d8847a8` | `ElasticBeamColumn2D` + `Linear2D`（`ndm=2, ndf=3`） | `specs/M2-01-elastic-beam-2d.md` | `L2_beam2d.json` | 悬臂 `PL³/3EI`、端弯矩 `ML/EI` 闭式；含斜杆；`basicForce/basicDeformation` 查询 |
+| **M2-02** `fcae672` | `Steel01`（双线性随动硬化 `H=bE/(1−b)`）+ `NewtonRaphson` / `ModifiedNewton`（`‖Δu‖₂<tol`，不收敛回滚） | `specs/M2-02-steel01-newton.md` | `L2_steel01.json` | 单杆 5 步拉伸（弹性→屈服→硬化）；迭代次数 `[2,2,3,2,2]` 对 OpenSees |
+| **M2-03** `159488c` | `Concrete01`（Kent–Scott–Park + Karsan–Jirsa 卸载）· `FiberSection2D`（`RectPatch` / `StraightLayer`）· `ZeroLengthSection` · `DisplacementControl`（增广 Newton 反解 `t`） | `specs/M2-03-fiber-section-moment-curvature.md` | `L2_moment_curvature.json` | 24×24 截面 + 上下 3 根 A=0.6 @ y=±9；轴压 −100 → 30 步 DC 到 κ=6e−4：**最大相对差 5.2e−13** |
+| **M2-04** `eb45e32` | `DispBeamColumn2D`（位移法纤维梁）· `IntegrationRule::{Legendre, Lobatto}`（1..5 / 2..5）· `CircPatch`（环形扇区精确面积/形心）· `PDelta2D` 占位 `unimplemented` | `specs/M2-04-disp-beam-column-2d.md` | `L2_pushover.json` | 纤维柱 pushover 80 步（ux→4.0）双规则：**Lobatto 5.7e−10 / Legendre 7.6e−10** |
+| **M2-05a** `dcf1d57` | `ElasticPP`（弹性-理想塑性，`epsyN>0` 取反、`eps0`）· `Steel02`（Giuffré–Menegotto–Pinto：`R=R0(1−cR1ξ/(cR2+ξ))`、`ξ=|ε_m−ε_0|/ε_y`） | `specs/M2-05a-materials-elasticpp-steel02.md` | `L2_materials.json` | OpenSees 单位材料路径：ElasticPP 19 点、Steel02 30 点（σ/Et **1e−8**）；单杆循环 DC golden：ElasticPP 28 步 / Steel02 64 步 |
+| **M2-05b** `61e1b24` | `ForceBeamColumn2D`（柔度法力法纤维梁：`b(ξ)` 平衡插值 + 截面反解 Newton + 单元状态确定内迭代（预测 + Armijo 线搜索））· `PDelta2D`（`f += (N/L)Δh`、`K += (N/L) h hᵀ`）接到 3 种 2D 梁 | `specs/M2-05b-force-beam-and-pdelta.md` | `L2_force_beam.json` · `L2_pdelta.json` | force beam 全钢柱 pushover 80 步双规则（~1e−13）；PDelta：elastic/disp/force × linear/pdelta 6 组合 + 解析比 `9/8.2=1.097561` |
+| **M2-06** `195e2f6` | `ElasticBeamColumn3D` + `Linear3D { vecxz }`（3D Euler–Bernoulli，`ndm=3, ndf=6`） | `specs/M2-06-elastic-beam-3d.md` | `L2_beam3d.json` | cantilever · inclined（vecxz=[1,2,3]）· 3 杆刚架 frame3d：全字段 ~1e−12，全局平衡（ΣF=0、ΣM=0）通过 |
+
+## 2. 当前能力（M2 结束时的对外 API 面）
+
+- **材料（`feajs-materials`）**：`Elastic` · `Steel01` · `Steel02` · `ElasticPP` · `Concrete01`（+ `FiberSection2D`：`RectPatch` / `CircPatch` / `StraightLayer` 纤维，参考轴 = 面积形心 `εᵢ=ε₀−κŷᵢ`、`N=ΣσA`、`M=−ΣσAŷ`）
+- **单元（`feajs-elements`）**：`Truss`（2D/3D）· `ElasticBeamColumn2D`（`Linear2D`/`PDelta2D`）· `DispBeamColumn2D`（纤维，Legendre/Lobatto，`Linear2D`/`PDelta2D`）· `ForceBeamColumn2D`（纤维力法，Lobatto 默认 3 点，`Linear2D`/`PDelta2D`）· `ElasticBeamColumn3D`（`Linear3D{vecxz}`）· `ZeroLengthSection`（`ndm=2,ndf=3`）
+- **分析（`feajs-analysis`）**：`Algorithm::{Linear, NewtonRaphson{tol,max_iter}, ModifiedNewton{…}}` · `Integrator::{LoadControl{step}, DisplacementControl{node,dof,step}}` · 静力步：`run_static_step` / `run_newton_step` / `run_disp_ctrl_step`（不收敛 / 奇异 → 位移、材料状态、`time` 全回滚 + `FeaError.convergence/singular`）
+- **JS 类 API（`fea.js`）**：`Model` · `Node` · `Elastic/Steel01/Steel02/ElasticPP/Concrete01` · `Truss` · `Linear2D/PDelta2D/Linear3D` · `ElasticBeamColumn2D/ElasticBeamColumn3D` · `FiberSection/{RectPatch,CircPatch,StraightLayer}` · `Legendre/Lobatto` · `DispBeamColumn2D/ForceBeamColumn2D/ZeroLengthSection`（`addElement(spec)` 按 `kind` 分派）· `LinearSeries/ConstantSeries` · `LoadControl/DisplacementControl` · `Linear/NewtonRaphson/ModifiedNewton` · `Analysis` · `ElementRef`（`force/basicForce/basicDeformation/sectionForce/sectionDeformation/axialForce`）
+- **错误码**：`badArgs` · `notFound` · `nonFinite` · `singular` · `convergence` · `unimplemented` · `disposed` · `abiMismatch` · `io` · `other`（见 `docs/guide/api-analysis.md` 错误速查）
+
+## 3. 对拍数字汇总（oracle：OpenSeesPy 3.8.0）
+
+| golden | 容差 (rtol/atol) | 规模 | 关键值 | 本实现 vs oracle |
+|---|---|---|---|---|
+| `L2_beam2d.json` | 1e−10 / 1e−12 | 悬臂（x 向 / 斜杆） | `uy=−1.92, rz=−0.024`（EI=2000, P=−10, L=120） | ≤1e−12 |
+| `L2_steel01.json` | 1e−10 / 1e−12 | 单杆 5 步（含迭代次数） | `iterations [2,2,3,2,2]` | 精确 |
+| `L2_moment_curvature.json` | 1e−6 / 1e−9 | 轴压 + 30 步 DC | step1 `M=1035.37`；step30 `κ=6e−4, M=3286.6437, ux=5.1891e−3` | **5.2e−13** |
+| `L2_pushover.json` | 1e−6 / 1e−9 | 纤维柱 80 步 × 双规则 | step80 Lobatto `Mi=6058.568493214616`；Legendre `6058.1145292683395` | Lobatto 5.7e−10 / Legendre 7.6e−10 |
+| `L2_materials.json` | 1e−6 / 1e−9 | ElasticPP 28 步 + Steel02 64 步 | Steel02 末步 `N=−56.7235278682` | 全字段一致（单位材料路径 1e−8） |
+| `L2_force_beam.json` | 1e−6 / 1e−9 | 力法全钢柱 80 步 × 双规则 | step80 Lobatto `Mi=137673.942516`；Legendre `135613.734439` | ~1e−13 |
+| `L2_pdelta.json` | 1e−6 / 1e−9 | 3 单元 × {Linear,PDelta}，各 8 步 | `elastic_pdelta` 末步 `ux=0.3658537, R1z=329.2682927` | 一致；解析放大比 9/8.2 |
+| `L2_beam3d.json` | 1e−9 / 1e−9 | cantilever / inclined / frame3d | `frame3d disp3=[1.3907407, 19.9105556, −3.534, …]`，`R1=[−4,−5,2,497,−634,−920]` | ~1e−12 |
+
+## 4. OpenSees 语义对齐（M2 新增，oracle 实测 / 文档）
+
+- **Steel01**：`H = bE/(1−b)`（`σ_tr = E(ε−ε_p)`、`η=σ_tr−α`，`|η|≤fy` 弹性、否则 `dλ=(|η|−fy)/(E+H)`）；零应变增量保持 committed 切线。
+- **Concrete01**：Kent–Scott–Park 抛物线上升段 + 线性下降至 `(epsU, fpcu)` + 平台；Karsan–Jirsa 卸载/再加载（含 `ε<epsc0` 段）；无受拉。
+- **ElasticPP**：`epsyN > 0` 取相反数；`ε_eff = ε − eps0`；`≥/≤` 边界为塑性侧。
+- **Steel02**：`R` 在每条分支起点用 `ε_max/ε_min`（初值 `±ε_y`）计算并保持；方向翻转 → 以 committed 点为新反向点；零增量保持。
+- **DispBeamColumn2D**：`κ(ξ)=((6ξ−4)θ_i'+(6ξ−2)θ_j')/L`、`Q=LΣwBᵀs`、`K_b=LΣwBᵀDB`；每积分点克隆截面；默认 `Legendre{3}`。
+- **ForceBeamColumn2D**：默认 `Lobatto{3}`；`s(ξ)=b(ξ)Q`、`b=[[1,0,0],[0,−(1−ξ),ξ]]`；相容方程 `g(Q)=LΣw bᵀe_k(Q)−q=0`；**必须**带初值预测 `Q₀=Q_c+K_b,c(q−q_c)` 与 Armijo 回溯线搜索（纯 Newton 在全钢截面强化段折点处二周期振荡，实测卡在 `‖g‖≈1.2e−3`）；截面反解容差 `1e−10·(1+|s*|)`、单元内迭代 `‖g‖₂ ≤ 1e−13·(1+‖q‖₂)`、≤60 次。
+- **PDelta2D**：基本系统同 Linear；`f += (N/L)Δh`、`K += (N/L) h hᵀ`，`h=[s,−c,0,−s,c,0]`，`Δ=h·d=v_j'−v_i'`；`N` = 当前基本轴力（拉正；force beam 取收敛 `Q[0]`）；切线不含 `∂N/∂d`（同 OpenSees）。
+- **Linear3D / ElasticBeamColumn3D**：`x=(pj−pi)/L`、`z=normalize(vecxz−(vecxz·x)x)`、`y=z×x`；`T=diag(R,R,R,R)`；局部 12 元杆端力 = OpenSees `localForce`（`[0]=−N`）。
+- **DisplacementControl**：`t` 为未知量，增广方程 `KΔu − (dP/dt)Δt = R`，`‖R‖₂<tol`；`Algorithm::Linear` 与 DC 组合 → `badArgs`。
+- **不收敛回滚**：`Analysis.run` 失败时节点位移、各积分点截面/纤维状态、`time` 全部回到上一收敛步。
+
+## 5. 测试与验证（M2 收尾实测，2026-12-19）
+
+| 项 | 结果 |
+|---|---|
+| `cargo test --workspace` | **132 passed, 0 failed**（各 crate 单元测试 + api 集成 14 个测试文件 + wasm；api 集成见下） |
+| `cargo clippy --workspace --all-targets -- -D warnings` | clean |
+| `cargo fmt --all --check` | clean |
+| `pnpm test`（vitest 5.1.2） | **12 files / 66 tests passed** |
+| `pnpm build:js` | wasm node + web 双 target 构建通过 |
+| `node examples/*.js` | **11 个示例** 全部可跑（输出见 `examples/README.md`） |
+| oracle 用例 | `oracle/cases/L2_*.py` 8 个（beam2d · steel01 · moment_curvature · pushover · materials · force_beam · pdelta · beam3d） |
+
+API 集成测试文件（14）：`l1_example1_1` 3 · `l1_multistep` 4 · `l1_queries` 5 · `l1_truss_3d` 1 · `l2_beam2d` 5 · `l2_steel01` 5 · `l2_moment_curvature` 3 · `l2_pushover` 3 · `l2_materials` 2 · `l2_force_beam` 3 · `l2_pdelta` 7 · `l2_beam3d` 4。
+JS 测试（12 文件）：`l1_*` 4 文件 + `l2_{beam2d,steel01,moment_curvature,pushover,materials,force_beam,pdelta,beam3d}` 8 文件。
+
+## 6. 已知缺口 / 推迟（诚实清单）
+
+- **`Concrete02`（Yassin 1994：线性受拉软化 + 卸载/再加载退化）**：**未实现 → backlog**。已做 OpenSeesPy 黑盒探针（压缩包络/受拉峰值 `ft`、`ε_cr=ft/E0`、软化 `−Ets`、受拉卸载线指向残余应变 `ε_p`、压缩卸载两段：`E0` → 斜率 `σ_c/(2(ε_c−ε_p))` 到 `(ε_p,0)`、再加载线 `(ε_p,0)→(ε_c,σ_c)`、`λ` 在 `ε_c=epsU` 时卸载割线 `λE0`）；`ε_p(ε_c,λ)` 的闭式未破（已拟合出分段有理式：`x≤1: a=(16x−1)/(8x²), b=(20−2x)/x²`；`x≥1: c=7(10−x)/(151x−79), b=(144/7)c`，但仅在当前无量纲参数组下成立，一般参数形式待验证）→ 需独立切片完成。
+- **`Hysteretic`（三线性骨架 + 捏缩/损伤）**：未实现 → backlog（同上）。
+- **`constraints: "penalty"`**：`fix` 走 dof 消元（等价 transformation 处理器）；penalty 需约束处理器抽象层 → 放 M3（与 `equalDOF` 等 MPC 一起）。
+- **`ZeroLength`（弹簧）/ `TwoNodeLink`**：M3 单元扩展。
+- **3D 扩展**：3D `PDelta` 变换、3D 纤维梁（`DispBeamColumn3D` / `ForceBeamColumn3D`）→ M3/M4。
+- `numberer: "rcm"` 仍为 `unimplemented`（用户决定暂缓）。
+- `Steel02` 各向同性硬化参数（`a1..a4`）与 `sigInit` 未暴露；`Concrete01/Steel01` 的 `eps0` 等未扩展。
+- 文档站（Docusaurus/docs 页面）未搭；现在是 `docs/guide/*.md` 仓库内文档。
+- 前端交互界面（`apps/web` 仍 M0 hello 页）→ M5。
+
+## 7. 下一步（M3 入口建议）
+
+1. 动力分析骨架（Newmark/HHT + 质量矩阵 + Rayleigh 阻尼）——M3 主线（见 `docs/00-开发路径.md` §3e）。
+2. 趁 M3 重构装配层时一并做：约束处理器抽象（transformation / penalty）+ `equalDOF`、`ZeroLength` 弹簧类。
+3. backlog 材料：`Concrete02`、`Hysteretic`（需要各自 spec + golden；M2 已留下探针数据与经验公式起点）。
