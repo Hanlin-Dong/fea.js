@@ -9,3 +9,7 @@ oracle/.venv/
 Thumbs.db
 __pycache__/
 .cargo/
+site/.vitepress/cache/
+site/.vitepress/dist/
+site/.vitepress/.temp/
+site/.vitepress/*.timestamp-*.mjs

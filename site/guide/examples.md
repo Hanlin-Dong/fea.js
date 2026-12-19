@@ -1,0 +1,90 @@
+# 示例集合
+
+仓库 `examples/` 下有一组可以直接 `node examples/<name>.js` 跑通的脚本（在仓库根目录、已 `pnpm build:js` 之后）。
+每个脚本都打印关键结果（位移 / 反力 / 杆端力 / 荷载因子），适合当模板改。
+
+| 脚本 | 演示 |
+|---|---|
+| `example1_1.js` | 2D 三杆桁架（线性静力、`Truss` + `Elastic`）——第一个模型 |
+| `truss_3d.js` | 3D 桁架（`ndm=3, ndf=3`） |
+| `queries.js` | 结果查询：`disp()` / `reactions()` / `axialForce()` / `isFixed()` / `systemMatrix()` |
+| `multistep_loadcontrol.js` | 多步 `LoadControl`：默认 `Linear` 序列 → 荷载/位移线性增长 |
+| `cantilever_beam2d.js` | `ElasticBeamColumn2D` + `Linear2D`（悬臂梁） |
+| `steel01_bar.js` | `Steel01` + `NewtonRaphson`（单杆拉伸进入屈服） |
+| `moment_curvature.js` | `FiberSection`（`Concrete01` + `Steel01`）+ `ZeroLengthSection` + `DisplacementControl` → 弯矩–曲率 |
+| `pushover_column.js` | `DispBeamColumn2D`（`Lobatto` 5 点）纤维柱 pushover：先轴压 `ConstantSeries`，再侧向位移控制 80 步 |
+| `force_beam_pushover.js` | `ForceBeamColumn2D`（力法纤维梁）同题 pushover |
+| `pdelta_column.js` | `Linear2D` vs `PDelta2D` 几何变换对柱侧移的放大 |
+| `beam3d_frame.js` | `ElasticBeamColumn3D` + `Linear3D`（3 杆 3D 刚架） |
+| `concrete02_cycle.js` | `Concrete02` 单杆桁架位移控制循环（受拉软化 / 卸载 / 再加载） |
+
+## 示例 A：`Steel01` 单杆拉伸 + Newton 迭代
+
+```js
+import { Model, Steel01, Truss, NewtonRaphson } from "fea.js";
+
+const m = new Model({ ndm: 2, ndf: 2 });
+const n1 = m.addNode(1, 0, 0);
+const n2 = m.addNode(2, 100, 0);
+n1.fix("all");
+n2.fix("uy");                                   // 单杆：只留 ux 自由
+
+const bar = m.addElement(
+  new Truss({ i: n1, j: n2, A: 1, material: new Steel01({ Fy: 60, E: 29000, b: 0.01 }) }),
+);
+m.plainPattern().nodalLoad(n2, { fx: 30 });      // Linear 序列：t = 1 → P=30, t = 2 → P=60 …
+
+const a = m.analysis("static", { algorithm: new NewtonRaphson({ tol: 1e-9, maxIter: 30 }) });
+for (let k = 1; k <= 4; k++) {
+  const r = a.run(1);
+  console.log(k, n2.disp()[0].toFixed(6), bar.axialForce().toFixed(4), r.iterations);
+}
+```
+
+荷载小于 `Fy·A` 时位移随 `P` 线性增长；越过屈服后每步位移增量变为原来的 `1/b` 倍（`b = 0.01` → 切线刚度只有弹性的 1%）。
+
+## 示例 B：纤维柱 pushover（位移控制）
+
+```js
+import {
+  Model, Concrete01, Steel01, FiberSection, RectPatch, StraightLayer,
+  DispBeamColumn2D, Lobatto, ConstantSeries, DisplacementControl, NewtonRaphson,
+} from "fea.js";
+
+const m = new Model({ ndm: 2, ndf: 3 });
+const n1 = m.addNode(1, 0, 0);
+const n2 = m.addNode(2, 0, 100);                 // 悬臂柱高 100
+n1.fix("all");
+
+const conc = new Concrete01({ fpc: -4, epsc0: -0.002, fpcu: -0.5, epsU: -0.02 });
+const steel = new Steel01({ Fy: 60, E: 29000, b: 0.01 });
+const sec = new FiberSection({
+  patches: [new RectPatch({ yI: -10, zI: -10, yJ: 10, zJ: 10, ny: 10, nz: 1, material: conc })],
+  layers: [
+    new StraightLayer({ n: 3, area: 0.8, y: 8, z: [-8, 0, 8], material: steel }),
+    new StraightLayer({ n: 3, area: 0.8, y: -8, z: [-8, 0, 8], material: steel }),
+  ],
+});
+const col = m.addElement(new DispBeamColumn2D({ i: n1, j: n2, section: sec, integration: new Lobatto({ points: 5 }) }));
+
+// ① 轴压 −80（恒载）
+const pAxial = m.plainPattern(new ConstantSeries());
+pAxial.nodalLoad(n2, { fy: -80 });
+m.analysis("static", { algorithm: new NewtonRaphson({ tol: 1e-9, maxIter: 30 }) }).run(1);
+
+// ② 侧向参考荷载 Fx = 1 + 位移控制（每步 ux += 0.05，共 80 步 → 4.0）
+m.plainPattern().nodalLoad(n2, { fx: 1 });
+const a = m.analysis("static", {
+  integrator: new DisplacementControl({ node: n2, dof: "ux", step: 0.05 }),
+  algorithm: new NewtonRaphson({ tol: 1e-9, maxIter: 30 }),
+});
+for (let k = 0; k < 80; k++) {
+  const r = a.run(1);              // r.time = 参考荷载因子（= 底部剪力）
+  if ((k + 1) % 10 === 0) {
+    const [N, Mi] = col.basicForce();     // [轴力, 杆端弯矩…]；Mi = 底部弯矩
+    console.log(n2.disp()[0].toFixed(2), r.time.toFixed(2), Mi.toFixed(1));
+  }
+}
+```
+
+`ForceBeamColumn2D` 的用法完全一样，只是把 `new DispBeamColumn2D(...)` 换成 `new ForceBeamColumn2D(...)`（默认积分 `Lobatto({ points: 3 })`）。

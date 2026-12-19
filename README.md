@@ -45,6 +45,7 @@ n3.disp();                                // Float64Array(2)
 | [`docs/MILESTONE-M1.md`](docs/MILESTONE-M1.md) | **M1 里程碑报告**：实现清单、对拍数字、OpenSees 语义对齐、已知缺口、复现命令 |
 | [`docs/MILESTONE-M2.md`](docs/MILESTONE-M2.md) | **M2 里程碑报告**：8 片总览（材料 Concrete01/02·Steel01/02·ElasticPP / 纤维截面 / 位移法·力法纤维梁 / PDelta / 3D 弹性梁）、对拍数字汇总、语义对齐、缺口 backlog |
 | [`docs/guide/`](docs/guide/README.md) | **用户文档**（将来做成文档站）：快速上手 · 概念 · `Model`/`Node` · `Elastic` · `Truss` · 分析 · 示例 |
+| [`site/`](site) | **用户文档网站（VitePress）**：快速上手 · 概念 · API 参考（Model/材料/单元/分析）· 示例 · 关于 —— `pnpm docs:dev` 本地预览、`pnpm docs:build` 静态构建 |
 | [`docs/adr/`](docs/adr) | ADR 0001 所有权（arena+Tag）· 0002 数值层（faer）· 0003 JS 类 API · 0004 wasm 绑定 |
 
 ## 一分钟版本

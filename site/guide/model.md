@@ -1,0 +1,85 @@
+# API · `Model` 与 `Node`
+
+## `Model`
+
+```js
+const m = new Model({ ndm: 2, ndf: 2 });
+```
+
+| 选项 | 类型 | 说明 |
+|---|---|---|
+| `ndm` | `number` | 空间维数（1–3，整数） |
+| `ndf` | `number` | 每节点自由度数（1–6，整数） |
+
+每个 `Model` 独立（无全局单例）：多个模型互不影响。
+
+### 方法
+
+| 方法 | 返回 | 说明 / 错误 |
+|---|---|---|
+| `addNode(tag, ...coords)` | `Node` | `coords` 个数必须 = `ndm`。重复 tag → `badArgs`；坐标 `NaN`/`Inf` → `nonFinite` |
+| `addElement(spec)` | `ElementRef` | `spec` 可为 `new Truss({...})` / `new ElasticBeamColumn2D({...})` / `new ElasticBeamColumn3D({...})` / `new ZeroLengthSection({...})` / `new DispBeamColumn2D({...})` / `new ForceBeamColumn2D({...})`（按 `spec.kind` 分派；未知 kind → `badArgs`）；单元 tag 自动分配（1,2,3…）；引用的节点必须已存在（`notFound`） |
+| `plainPattern(series?)` | `PlainPattern` | 新建一个 Plain 荷载模式；`series` 可选 `new LinearSeries({factor?})`（默认）/ `new ConstantSeries({factor?})` |
+| `analysis(kind, opts?)` | `Analysis` | 目前 `kind` 只能是 `"static"`；`opts = { solver?, integrator?, algorithm? }`，见 [分析](analysis.md) |
+| `reactions()` | `Float64Array` | 长度 `n_nodes · ndf`，按节点 tag 升序 × dof 顺序；自由 dof 上 ≈ 0，固定 dof 上是支座反力 |
+| `systemMatrix()` | `{ n, values, rowIndices, colIndices }` | 全局切线刚度（**完整 dof**，不消去约束；dof 编号 = 节点 tag 升序 × ndf）。坐标格式稀疏：`values/rowIndices/colIndices` 为 `Float64Array` / `Uint32Array`（同位多条相加） |
+
+> `numberer` / `constraints` 选项传了会得到 `unimplemented`（不会静默忽略）；未知的选项键 → `badArgs`。
+
+### 示例
+
+```js
+const m = new Model({ ndm: 2, ndf: 2 });
+const n1 = m.addNode(1, 0, 0);     // tag 1，坐标 (0, 0)
+const n2 = m.addNode(2, 144, 0);
+const n4 = m.addNode(4, 72, 96);   // tag 不必连续
+```
+
+## `Node`
+
+`m.addNode(tag, ...coords)` 返回的句柄。
+
+| 成员 | 类型 | 说明 |
+|---|---|---|
+| `node.tag` | `number`（getter） | 节点 tag |
+| `node.fix(...dofs)` | `void` | 固定 dof：`"ux" \| "uy" \| "uz" \| "rx" \| "ry" \| "rz" \| "all"` 或 1-based 数字（`1` = ux）。未知名字 / 越界 → `badArgs` |
+| `node.isFixed(dof)` | `boolean` | 该 dof 是否固定（`dof`：dof 名或 1-based 数字；未知/越界 → `badArgs`） |
+| `node.disp()` | `Float64Array` | 当前位移（长度 `ndf`） |
+| `node.coords()` | `Float64Array` | 节点坐标（长度 `ndm`） |
+
+```js
+n1.fix("ux", "uy");   // 固定两个平动
+n1.fix("all");        // 固定全部 ndf 个 dof
+n1.fix(1, 2);         // 1-based dof 编号，等价于 "ux","uy"
+```
+
+> 提示：固定全部 = `fix("all")`，不要写 `fix("ux","uy","uz","rx","ry","rz")`（`ndf` 小于 6 时会报越界 `badArgs`）。
+
+### 读取结果
+
+```js
+n4.disp();            // Float64Array(2) [0.5300927771322838, -0.1778936384693177]
+n4.disp()[0];         // ux
+n4.disp()[1];         // uy
+```
+
+- 返回的是**拷贝**：改它不影响模型内部状态。
+- 位移在 `a.run(...)` 成功后更新（= 最近一次提交的值）；失败时保持在上一个收敛步。
+
+### 多 Model 共用
+
+`Node` 句柄绑定它自己的 `Model`。把 A 模型的 `Node` 传给 B 模型的 `addElement` 不会「串模型」：
+`Truss` 构造时只存 tag；`B.addElement(...)` 若在 B 里找不到该 tag → `notFound`。
+
+## `m.systemMatrix()` 的返回
+
+```js
+const sm = m.systemMatrix();
+// { n: 8, values: Float64Array, rowIndices: Uint32Array, colIndices: Uint32Array }
+```
+
+- 坐标三元组（COO）格式：第 `t` 个非零元 = `(rowIndices[t], colIndices[t], values[t])`。
+- `n` = 总 dof 数 = `节点数 × ndf`；dof 编号 = **节点 tag 升序 × ndf**（与 `reactions()` 同一顺序）。
+- 矩阵是**未消去约束**的全局切线刚度 `K`：固定 dof 的行/列也在（求解时实际划去）。
+- 线性弹性下它是常数；非线性分析中它是「当前状态」的切线刚度。
+- 性质：对称；刚体平动是零能模态（每行和 = 0）；`K·u = R + P`（u=位移、R=反力、P=外载）。

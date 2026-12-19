@@ -1,0 +1,180 @@
+# 单元与截面（Elements & Sections）
+
+所有单元都以**规格对象**传给 `m.addElement(new Xxx({...}))`，返回 `ElementRef`（单元 tag 自动分配）。
+`i` / `j` 必须是 `m.addNode(...)` 返回的 `Node` 句柄（不是 tag 数字），且 `i !== j`；两节点重合（长度 0）→ `badArgs`。
+模型的 `ndm` / `ndf` 必须满足单元要求，否则 `addElement` → `badArgs`。
+
+| 单元 | 模型维度 | 说明 |
+|---|---|---|
+| `Truss` | `ndm` 2/3 · `ndf ≥ ndm` | 2 力杆 |
+| `ElasticBeamColumn2D` | `ndm=2, ndf=3` | 2D 线弹性 Euler–Bernoulli 梁柱 |
+| `ElasticBeamColumn3D` | `ndm=3, ndf=6` | 3D 线弹性梁柱（`Linear3D` 变换） |
+| `ZeroLengthSection` | `ndm=2, ndf=3` | 零长度截面单元（纤维截面本构） |
+| `DispBeamColumn2D` | `ndm=2, ndf=3` | 位移法纤维梁柱（沿杆长数值积分） |
+| `ForceBeamColumn2D` | `ndm=2, ndf=3` | 力法纤维梁柱（基于柔度的状态确定） |
+
+---
+
+## `Truss`
+
+```js
+new Truss({ i: n1, j: n2, A: 10, material: new Elastic({ E: 3000 }) });
+```
+
+| 选项 | 说明 |
+|---|---|
+| `i`, `j` | `Node` 句柄 |
+| `A` | 截面面积（`> 0`） |
+| `material` | 任一单轴材料（`Elastic` / `Steel01` / `Steel02` / `ElasticPP` / `Concrete01` / `Concrete02`） |
+
+只使用前 `ndm` 个平动 dof。轴向应变 = 节点相对位移在杆轴方向的投影 / 原长；`axialForce()` = `σ·A`（受拉为正）。
+
+## 几何变换对象（2D 梁柱）
+
+```js
+new Linear2D();   // 线性几何（默认）
+new PDelta2D();   // 线性几何 + P-Δ 几何刚度（轴力对横向刚度/抗力的贡献）
+```
+
+`PDelta2D` 的效应 `∝ N·Δ/L`（用当前基本轴力 `N`）：几何刚度不含 `∂N/∂d` 项（与 OpenSees 的 `PDelta` 变换一致）。
+
+## `ElasticBeamColumn2D`
+
+```js
+new ElasticBeamColumn2D({ i: n1, j: n2, A: 1, E: 100, I: 1, transform: new Linear2D() });
+```
+
+| 选项 | 说明 |
+|---|---|
+| `A`, `E`, `I` | 面积、弹性模量、截面惯性矩（均 `> 0`） |
+| `transform` | `Linear2D`（省略时默认）或 `PDelta2D` |
+
+局部刚度：轴向 `EA/L`、弯曲 `EI` 的标准 6×6 Euler–Bernoulli 刚度（`[ux, uy, rz]` × 2 端）；全局 `K = Tᵀ k T`。
+
+## `ElasticBeamColumn3D`
+
+```js
+new ElasticBeamColumn3D({
+  i: n1, j: n2, A: 1, E: 29000, G: 11000, J: 1, Iy: 1, Iz: 1,
+  transform: new Linear3D({ vecxz: [0, 0, 1] }),   // transform 可省略（默认 vecxz = [0, 0, 1]）
+});
+```
+
+| 选项 | 说明 |
+|---|---|
+| `A`, `E`, `G`, `J`, `Iy`, `Iz` | 面积、弹性模量、剪切模量、扭转常数、绕局部 y / z 轴惯性矩（均 `> 0`） |
+| `transform` | `new Linear3D({ vecxz? })`：`vecxz` 定义截面局部 x–z 平面的参考向量（默认 `[0, 0, 1]`）；必须非零、且不与杆轴平行，否则 `badArgs` |
+
+12×12 局部刚度：轴向 `EA/L`、扭转 `GJ/L`、绕 z 轴弯曲（`EIz`）与绕 y 轴弯曲（`EIy`）；dof 顺序 `[ux, uy, uz, rx, ry, rz]` × 2 端。
+
+---
+
+## 纤维截面：`FiberSection`
+
+```js
+const sec = new FiberSection({
+  patches: [
+    new RectPatch({ yI: -10, zI: -10, yJ: 10, zJ: 10, ny: 10, nz: 1, material: conc }),
+    new CircPatch({ nCirc: 8, nRad: 2, yCenter: 0, zCenter: 0, intRad: 0, extRad: 5, material: conc }),
+  ],
+  layers: [
+    new StraightLayer({ n: 3, area: 0.6, y: 9, z: [-9, 0, 9], material: steel }),
+    new StraightLayer({ n: 3, area: 0.6, y: -9, z: [-9, 0, 9], material: steel }),
+  ],
+});
+```
+
+截面对象是**规格**：放进 `ZeroLengthSection` / `DispBeamColumn2D` / `ForceBeamColumn2D` 时，内部会按需要复制多份独立状态。
+
+### `RectPatch` — 矩形 patch
+
+| 选项 | 说明 |
+|---|---|
+| `yI`, `zI`, `yJ`, `zJ` | 矩形范围（要求 `yJ > yI`、`zJ > zI`，有限数） |
+| `ny`, `nz` | 两个方向的分格数（整数 `≥ 1`）；纤维位于各格中心，面积 = 格面积 |
+| `material` | 任一单轴材料 |
+
+### `CircPatch` — 圆形 / 圆环 patch
+
+| 选项 | 说明 |
+|---|---|
+| `nCirc`, `nRad` | 周向、径向分格数（整数 `≥ 1`） |
+| `yCenter`, `zCenter` | 圆心 |
+| `intRad`, `extRad` | 内半径（可为 0）、外半径（`extRad > intRad ≥ 0`） |
+| `material` | 任一单轴材料 |
+
+### `StraightLayer` — 等面积纤维层
+
+| 选项 | 说明 |
+|---|---|
+| `n` | 纤维根数 |
+| `area` | 每根纤维面积（`> 0`） |
+| `y`, `z` | 坐标：可以是**数（常数）**、**长度 `n` 的数组（逐一对应）**、或**长度 2 的数组（在两端间等分插值）** |
+| `material` | 任一单轴材料 |
+
+> 纤维截面以**面积形心**为参考轴；截面变形 `[ε0, κ]` → 纤维应变 `εᵢ = ε0 − κ·ŷᵢ`；`N = ΣσᵢAᵢ`，`M = −ΣσᵢAᵢŷᵢ`。
+
+## `ZeroLengthSection`
+
+```js
+const sec = new FiberSection({ patches: [...], layers: [...] });
+const el = m.addElement(new ZeroLengthSection({ i: n1, j: n2, section: sec }));
+```
+
+两个节点通常重合（几何长度 0）。基本变形 = 节点位移差在 `(ux, rz)` 上：`[Δux, Δrz]` → 截面变形 `[ε0, κ]`；截面力 `[N, M]` 即 `basicForce()`。
+`require ndm = 2, ndf = 3`；`i` 全固、`j` 只留 `rz`/`ux` 的常见布置就是「截面受轴力 + 弯矩」试验（如 moment–curvature）。
+
+## `DispBeamColumn2D` — 位移法纤维梁柱
+
+```js
+const el = m.addElement(new DispBeamColumn2D({
+  i: n1, j: n2, section: sec,
+  integration: new Lobatto({ points: 5 }),   // 可省略：默认 Legendre 3 点
+  transform: new Linear2D(),                 // 可省略；或 new PDelta2D()
+}));
+```
+
+沿杆长 `n` 个积分点，每点一份独立纤维截面。默认积分 `Legendre({ points: 3 })`。
+
+## `ForceBeamColumn2D` — 力法纤维梁柱
+
+```js
+const el = m.addElement(new ForceBeamColumn2D({
+  i: n1, j: n2, section: sec,
+  integration: new Lobatto({ points: 5 }),   // 可省略：默认 Lobatto 3 点
+  transform: new Linear2D(),                 // 可省略；或 new PDelta2D()
+}));
+```
+
+基于柔度（力插值）的纤维梁：单元内部对基本力 `[N, M_i, M_j]` 做状态确定迭代，天然满足杆内平衡。默认积分 `Lobatto({ points: 3 })`（力法惯例）。
+
+## 积分规则：`Legendre` / `Lobatto`
+
+```js
+new Legendre({ points: 5 });   // Gauss–Legendre：points 1–5，默认 3
+new Lobatto({ points: 5 });    // Gauss–Lobatto：points 2–5，默认 3
+```
+
+积分在归一化坐标 `ξ ∈ [0, 1]` 上进行、权重满足 `Σ w = 1`；`points` 越界或非整数 → `badArgs`。
+
+---
+
+## `ElementRef` — 单元查询
+
+```js
+const el = m.addElement(new Truss({ i: n1, j: n2, A: 10, material: steel }));
+el.tag;               // 自动分配的单元 tag
+```
+
+| 方法 | 返回 | 说明 |
+|---|---|---|
+| `tag` | `number` | 单元 tag |
+| `axialForce()` | `number` | 轴力（受拉为正）。`Truss`：`N`；2D 梁：`basicForce()[0]`；`ElasticBeamColumn3D`：`−basicForce()[0]`（`basicForce` 为局部 12 元杆端力，`[0] = −N`） |
+| `force()` | `Float64Array` | 单元全局节点力向量（长度 `2·ndf`）；`Truss` 为 `[−N·c; +N·c]` |
+| `basicForce()` | `Float64Array` | 基本（自然）系统力：2D 梁 `[N, M_i, M_j]`；`ZeroLengthSection` `[N, M]`；`ElasticBeamColumn3D` 为局部 12 元杆端力。`Truss` 无此查询 → `unimplemented` |
+| `basicDeformation()` | `Float64Array` | 基本变形：2D 梁 `[δ, θ_i′, θ_j′]`（`δ` = 轴向伸长）；`ZeroLengthSection` `[Δux, Δrz]` |
+| `sectionForce()` | `Float64Array` | 纤维梁：各积分点 `[N_k, M_k]` 依次展平 `[N₀, M₀, N₁, M₁, …]`；其他单元 → `unimplemented` |
+| `sectionDeformation()` | `Float64Array` | 纤维梁：各积分点 `[ε0_k, κ_k]` 展平；其他单元 → `unimplemented` |
+
+- 所有查询读的是**最近一次成功提交**的状态；`a.run(...)` 失败回滚后查询值也回到上一收敛步。
+- 查询不支持该单元类型时抛 `FeaError`，`code = "unimplemented"`（不返回 `null` / `undefined`）。

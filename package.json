@@ -5,6 +5,9 @@
   "scripts": {
     "build:js": "pnpm --filter fea.js build",
     "dev:web": "pnpm --filter feajs-web dev",
+    "docs:dev": "pnpm --filter feajs-docs dev",
+    "docs:build": "pnpm --filter feajs-docs build",
+    "docs:preview": "pnpm --filter feajs-docs preview",
     "test": "vitest run"
   },
   "devDependencies": {

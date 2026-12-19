@@ -1,0 +1,14 @@
+{
+  "name": "feajs-docs",
+  "private": true,
+  "type": "module",
+  "description": "fea.js 用户文档网站（VitePress）",
+  "scripts": {
+    "dev": "vitepress dev",
+    "build": "vitepress build",
+    "preview": "vitepress preview"
+  },
+  "devDependencies": {
+    "vitepress": "^1.6.4"
+  }
+}

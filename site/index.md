@@ -1,0 +1,29 @@
+---
+layout: home
+
+hero:
+  name: fea.js
+  text: 浏览器里的结构有限元
+  tagline: Rust 内核 → WebAssembly，对外只暴露 JS 类 API；在浏览器或 Node 里直接 import。
+  actions:
+    - theme: brand
+      text: 快速上手
+      link: /guide/getting-started
+    - theme: alt
+      text: 核心概念
+      link: /guide/concepts
+
+features:
+  - title: 纯前端 · 一个 npm 包
+    details: 不需要服务器、没有原生依赖；浏览器或 Node 里 import "fea.js" 就能建模、求解、读结果。
+  - title: 类 API
+    details: Model → Node → 材料 → 单元 → 分析 → 结果。n4.disp()、m.reactions()、e1.axialForce() 直接调用。
+  - title: 非线性材料与纤维截面
+    details: 线弹性、双线性钢、Giuffré–Menegotto–Pinto 钢、Kent–Scott–Park 混凝土（含受拉软化）、弹性-理想塑性；纤维截面梁柱（位移法 / 力法）。
+  - title: 2D / 3D 梁柱与桁架
+    details: Truss · ElasticBeamColumn2D · DispBeamColumn2D · ForceBeamColumn2D · PDelta2D 几何变换 · ElasticBeamColumn3D（Linear3D）。
+  - title: 静力非线性分析
+    details: LoadControl / DisplacementControl · Linear / NewtonRaphson / ModifiedNewton · 7 种线性解法器；失败自动回滚到上一收敛步。
+  - title: 稳定错误模型
+    details: 所有错误都是 FeaError（name + 稳定 code）：badArgs / nonFinite / singular / convergence / unimplemented …
+---

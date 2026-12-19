@@ -1,0 +1,120 @@
+# 分析（Analysis）
+
+```js
+const a = m.analysis("static", {
+  solver: "bandGeneral",                   // 可选，默认 bandGeneral
+  integrator: new LoadControl({ stepSize: 1 }),   // 可选，默认 LoadControl(1)
+  algorithm: new NewtonRaphson({ tol: 1e-9, maxIter: 30 }),  // 可选，默认 Linear
+});
+const res = a.run(1);   // { ok: true, steps: 1, iterations: [...], time }
+```
+
+## `m.analysis(kind, opts?)`
+
+| 选项 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `kind` | `"static"` | — | 目前只有静力；其他值 → `unimplemented` |
+| `opts.solver` | `SolverName` | `"bandGeneral"` | 线性解法器（见下表） |
+| `opts.integrator` | `LoadControl` \| `DisplacementControl` | `new LoadControl({ stepSize: 1 })` | 荷载控制 / 位移控制 |
+| `opts.algorithm` | `Linear` \| `NewtonRaphson` \| `ModifiedNewton` | `new Linear()` | 一次线性求解或 Newton 迭代 |
+
+- **未知选项键**（不在 `solver` / `integrator` / `algorithm` / `numberer` / `constraints` 内）→ `FeaError("badArgs")`。
+- `numberer` / `constraints` 是已识别但尚未实现的选项 → `FeaError("unimplemented")`。
+- 未知 `solver` 字符串 / 未知的 `integrator` / `algorithm` 类型 → `badArgs`；已知但未实现的名字（如 `Newmark` / `HHT`）→ `unimplemented`。
+
+### 解法器 `solver`
+
+| 名字 | 说明 |
+|---|---|
+| `"bandGeneral"` | 带状一般矩阵（默认） |
+| `"bandSPD"` | 带状对称正定 |
+| `"profileSPD"` | 轮廓对称正定 |
+| `"sparseGeneral"` | 稀疏一般（直接法） |
+| `"sparseSYM"` | 稀疏对称 |
+| `"fullGeneral"` | 稠密一般 |
+| `"diagonal"` | 仅对角（对角占优的纯质量/弹簧系统） |
+
+全部走纯 Rust 的 `faer` 稀疏/稠密直接解；奇异 → `FeaError("singular")`。
+
+## `LoadControl`
+
+```js
+new LoadControl();                    // stepSize = 1
+new LoadControl({ stepSize: 0.25 });  // 每步 t += 0.25
+```
+
+- 伪时间 `t` 从 0 开始；**每成功一步 `t += stepSize`**，本步荷载 = `series.factor_at(t) · p_load`。
+- 默认时间序列 `LinearSeries`：`factor(t) = t` → 每步荷载按 `t` 线性增长（`t = 1, 2, 3 …` 时位移 `[u₁, 2u₁, 3u₁, …]`）。
+- `ConstantSeries`：荷载恒定，每步都是同一个平衡解（常用于先加恒载再位移控制）。
+- 每步都不收敛 → 抛 `FeaError("convergence")` 并回滚，`t` 不前进。
+
+## `DisplacementControl`
+
+```js
+const a = m.analysis("static", {
+  integrator: new DisplacementControl({ node: n2, dof: "ux", step: 0.05 }),
+  algorithm: new NewtonRaphson({ tol: 1e-9, maxIter: 30 }),
+});
+
+m.plainPattern().nodalLoad(n2, { fx: 1 });   // 参考荷载（Linear 序列）→ 让 t 可解
+const r1 = a.run(1);   // 受控 dof 位移 += step；r1.time = 参考荷载因子
+```
+
+- 每步把节点 `node` 的 dof（名字 `"ux"`… 或 1-based 数字）位移**增加 `step`**，并保持该 dof 的本步位移固定。
+- 荷载因子 / 伪时间 `t` 是未知量，与其余自由 dof 的位移一起由增广方程 `K·Δu − (dP/dt)·Δt = R` 解出（残差判据 `‖R‖₂ < tol`）。
+- 需要有参考荷载（Linear 序列的 pattern，例如 `m.plainPattern().nodalLoad(n2, { fx: 1 })`）才能确定 `t`；没有的话增广矩阵奇异 → `singular`。
+- `run(1)` 返回的 `res.time` 就是当前的荷载因子 `t`（对线性参考荷载 = 该参考荷载的放大倍数）。
+- `dof` 为固定 dof → `badArgs`；`step` 为 0 → `badArgs`；算法不能用 `Linear`（`NewtonRaphson` / `ModifiedNewton`）。
+- 合适的 `step` 大小直接影响收敛：下降段建议用小步长。
+
+## 算法 `algorithm`
+
+| 类 | 说明 |
+|---|---|
+| `new Linear()` | 一次求解、不迭代（仅对线性问题精确） |
+| `new NewtonRaphson({ tol?, maxIter? })` | 全 Newton：每迭代重算切线刚度；`‖Δu‖₂ < tol` 判收敛（默认 `tol = 1e-10`, `maxIter = 30`） |
+| `new ModifiedNewton({ tol?, maxIter? })` | 修正 Newton：每步内复用第一次迭代的切线（默认同上） |
+
+- `NewtonRaphson` / `ModifiedNewton` 超过 `maxIter` 仍未收敛 → `FeaError("convergence")`（`err.code`）。
+- 非线性材料（`Steel01` / `Steel02` / `Concrete01` / `Concrete02` / `ElasticPP` / 纤维截面梁柱）必须配合 Newton 类算法；`Linear` 只做一次求解，不能跟踪屈服。
+
+## `Analysis.run(steps)`
+
+```js
+const res = a.run(1);   // 跑 1 步
+// { ok: true, steps: 1, iterations: [2], time: 2 }
+```
+
+- 按当前 integrator / algorithm 连续跑 `steps` 步；任何一步失败 → 抛出 `FeaError`（`convergence` / `singular` / `nonFinite` …），后续步不再执行。
+- `iterations`：本步各步的迭代次数（`Linear` 为 `[1]`）。
+- `time`：结束时的伪时间 / 荷载因子。
+
+## 失败与回滚
+
+任何失败（不收敛、求解奇异、状态确定错误）都会：
+
+1. 把节点位移、材料/截面状态、`time` 以及**所有单元查询结果**（`basicForce()` / `basicDeformation()` / `force()` / `sectionForce()` / `sectionDeformation()` / `axialForce()`）**回滚到上一收敛步**；
+2. 抛出 `FeaError`；
+3. 模型停留在「最后一个收敛步」，可以继续调 `a.run(...)`（换小步长 / 更多迭代）接着算。
+
+## 结果读取
+
+| 调用 | 说明 |
+|---|---|
+| `node.disp()` | 节点位移 `Float64Array(ndf)`（最近一次提交） |
+| `m.reactions()` | 全长反力 `Float64Array(n_nodes·ndf)`；固定 dof 为支座反力，自由 dof ≈ 0 |
+| `el.axialForce()` / `el.force()` / `el.basicForce()` / `el.basicDeformation()` / `el.sectionForce()` / `el.sectionDeformation()` | 单元查询，见 [单元与截面](elements.md) |
+| `m.systemMatrix()` | 当前状态的全局切线刚度（COO 三元组，未消去约束） |
+| `res.time` | 当前伪时间 / 荷载因子 |
+
+## 错误速查
+
+| 调用 | 错误码 |
+|---|---|
+| `m.analysis("transient")` | `unimplemented` |
+| `m.analysis("static", { solver: "nope" })` | `badArgs` |
+| `m.analysis("static", { bogus: 1 })` | `badArgs`（未知选项） |
+| `m.analysis("static", { numberer: "rcm" })` / `{ constraints: "plain" }` | `unimplemented` |
+| `new LoadControl({ stepSize: 0 })` / `{ stepSize: NaN }` | `badArgs` / `nonFinite` |
+| `a.run(1)`（约束不足） | `singular` |
+| `a.run(1)`（Newton / DC 不收敛） | `convergence`（并回滚到上一收敛步） |
