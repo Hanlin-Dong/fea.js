@@ -12,8 +12,8 @@ use feajs_core::{
     Domain, ElemCtx, FeaError, Linear, Section2D, Tag, TimeSeries, UniaxialMaterial, Vector,
 };
 use feajs_elements::{
-    DispBeamColumn2D, ElasticBeamColumn2D, ForceBeamColumn2D, IntegrationRule, Truss,
-    ZeroLengthSection,
+    DispBeamColumn2D, ElasticBeamColumn2D, ElasticBeamColumn3D, ForceBeamColumn2D, IntegrationRule,
+    Linear3D, Truss, ZeroLengthSection,
 };
 use feajs_numerics::SolverKind;
 
@@ -128,6 +128,61 @@ impl Session {
             )));
         }
         self.domain.add_element(Box::new(beam))?;
+        self.next_elem_tag += 1;
+        Ok(tag)
+    }
+
+    /// 添加 `ElasticBeamColumn3D` 3D 弹性梁柱单元（M2-06；`ndm = 3, ndf = 6`；`Linear3D` 变换；自动分配 tag）。
+    ///
+    /// `a, e, g, jt, iy, iz`：`A, E, G, J, Iy, Iz`（有限且 `> 0`）；`vecxz`：定义局部 x-z 平面的全局向量
+    /// （非零有限、不与杆轴平行）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_beam3d(
+        &mut self,
+        i: Tag,
+        j: Tag,
+        a: f64,
+        e: f64,
+        g: f64,
+        jt: f64,
+        iy: f64,
+        iz: f64,
+        vecxz: [f64; 3],
+    ) -> Result<Tag, FeaError> {
+        if self.domain.ndm != 3 || self.domain.ndf != 6 {
+            return Err(FeaError::bad_args(format!(
+                "ElasticBeamColumn3D requires ndm=3, ndf=6 (model has ndm={}, ndf={})",
+                self.domain.ndm, self.domain.ndf
+            )));
+        }
+        let tag = self.next_elem_tag;
+        let transf = Linear3D::new(vecxz)?;
+        let el = ElasticBeamColumn3D::new(tag, i, j, a, e, g, jt, iy, iz, transf)?;
+        // 提前校验：节点存在 + 非零长度 + vecxz 不平行于杆轴
+        let ci = self.domain.node(i)?.coords.clone();
+        let cj = self.domain.node(j)?.coords.clone();
+        let (dx, dy, dz) = (cj[0] - ci[0], cj[1] - ci[1], cj[2] - ci[2]);
+        let l = (dx * dx + dy * dy + dz * dz).sqrt();
+        if l <= 0.0 {
+            return Err(FeaError::bad_args(format!(
+                "ElasticBeamColumn3D {tag}: zero length (nodes {i} and {j} at the same point)"
+            )));
+        }
+        let ex = [dx / l, dy / l, dz / l];
+        let vx = vecxz[0] * ex[0] + vecxz[1] * ex[1] + vecxz[2] * ex[2];
+        let zt = [
+            vecxz[0] - vx * ex[0],
+            vecxz[1] - vx * ex[1],
+            vecxz[2] - vx * ex[2],
+        ];
+        let zn = (zt[0] * zt[0] + zt[1] * zt[1] + zt[2] * zt[2]).sqrt();
+        let vn = (vecxz[0] * vecxz[0] + vecxz[1] * vecxz[1] + vecxz[2] * vecxz[2]).sqrt();
+        if zn <= 1e-10 * vn {
+            return Err(FeaError::bad_args(format!(
+                "ElasticBeamColumn3D {tag}: vecxz is parallel to the member axis"
+            )));
+        }
+        self.domain.add_element(Box::new(el))?;
         self.next_elem_tag += 1;
         Ok(tag)
     }

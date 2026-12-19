@@ -1,4 +1,4 @@
-# API · 单元（`Truss` · `ElasticBeamColumn2D` · `DispBeamColumn2D` · `ForceBeamColumn2D` · `ZeroLengthSection` · `ElementRef`）
+# API · 单元（`Truss` · `ElasticBeamColumn2D` · `ElasticBeamColumn3D` · `DispBeamColumn2D` · `ForceBeamColumn2D` · `ZeroLengthSection` · `ElementRef`）
 
 ## `Truss` — 2D/3D 线弹性桁架单元
 
@@ -210,6 +210,51 @@ const el = m.addElement(new ForceBeamColumn2D({
   golden 改用全钢 `Steel01` 截面：`tests/golden/L2_force_beam.json`（Lobatto 5 / Legendre 5 两规则，80 步）。
 - 示例：`examples/force_beam_pushover.js`；公式/验证见
   [`docs/specs/M2-05b-force-beam-and-pdelta.md`](../specs/M2-05b-force-beam-and-pdelta.md) §1。
+
+## `Linear3D` — 3D 线性几何变换（**M2-06**）
+
+```js
+import { Linear3D } from "fea.js";
+new Linear3D()                      // vecxz 缺省 [0, 0, 1]
+new Linear3D({ vecxz: [1, 2, 3] })  // 3 分量；非零有限、不与杆轴平行
+```
+
+`x = (p_j − p_i)/L`；`z = normalize(vecxz − (vecxz·x)x)`；`y = z × x`；`R = [x; y; z]`（行 = 局部轴在全局分量）；
+`T = diag(R, R, R, R)`（12×12）。`d_local = T d_global`、`f_global = Tᵀ f_local`、`K_global = Tᵀ k T`。与 OpenSees
+`geomTransf('Linear', tag, vecxz…)` 语义一致。getters：`kind = "Linear3D"`、`vecxz`（Float64Array，3 元）。
+`vecxz` 零向量 / 长度非 3 → `badArgs`；NaN/Inf → `nonFinite`。
+
+## `ElasticBeamColumn3D` — 3D 弹性梁柱单元（**M2-06**）
+
+```js
+import { ElasticBeamColumn3D, Linear3D } from "fea.js";
+
+const m = new Model({ ndm: 3, ndf: 6 });      // 3D：每节点 [ux, uy, uz, rx, ry, rz]
+const n1 = m.addNode(1, 0, 0, 0);
+const n2 = m.addNode(2, 0, 0, 100);
+const col = m.addElement(new ElasticBeamColumn3D({
+  i: n1, j: n2, A: 10, E: 30000, G: 12000, J: 50, Iy: 60, Iz: 100,
+  transform: new Linear3D({ vecxz: [1, 0, 0] }),    // 可省略 → Linear3D 缺省 vecxz=[0,0,1]
+}));
+```
+
+| 选项 | 类型 | 说明 |
+|---|---|---|
+| `i` / `j` | `Node` | 端节点（不能重合） |
+| `A, E, G, J, Iy, Iz` | `number` | 面积 · 弹性模量 · 剪切模量 · 扭转常数 · 绕局部 y / z 惯性矩（`> 0`） |
+| `transform` | `Linear3D` | 可省略；其他 kind → `badArgs` |
+
+**要求模型 `ndm = 3, ndf = 6`**（否则 `addElement` → `badArgs`）；零长度 / `i === j` / 参数 `≤ 0` / `vecxz` 平行杆轴 → `badArgs`；
+NaN/Inf → `nonFinite`；节点不存在 → `notFound`。
+
+- 局部 dof 序 `[u1,v1,w1,θx1,θy1,θz1,u2,v2,w2,θx2,θy2,θz2]`；`EA/L`（轴向）· `GJ/L`（扭转）· 绕 z 弯曲 `EIz` 的
+  4×4 块（v,θz）· 绕 y 弯曲 `EIy` 的 4×4 块（w,θy，交叉项符号与前者相反）；标准 3D Euler–Bernoulli 刚度。
+- 查询：`el.basicForce()` = 局部杆端力 12 元（= OpenSees `localForce`，`[0] = −N`）；`el.basicDeformation()` = 局部变形 12 元；
+  `el.force()` = 全局杆端力 12 元；`el.axialForce()` = −`basicForce()[0]`（拉正）。
+- golden：`tests/golden/L2_beam3d.json`（`cantilever` / `inclined`(vecxz=[1,2,3]) / `frame3d` 三杆刚架，rtol 1e-9）。
+- 示例：`examples/beam3d_frame.js`；公式/验证见 [`docs/specs/M2-06-elastic-beam-3d.md`](../specs/M2-06-elastic-beam-3d.md)。
+- **未做（backlog）**：3D `PDelta` 变换、纤维 3D 梁（`DispBeamColumn3D` 等）。
+- `ElementRef`：`basicForce/basicDeformation/force/axialForce` 对 3D 单元返回 12 元（同 2D 梁的接口）。
 
 ## `ZeroLengthSection` — 零长度截面单元（**M2-03**）
 

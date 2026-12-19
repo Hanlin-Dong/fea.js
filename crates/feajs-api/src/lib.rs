@@ -14,4 +14,4 @@ pub use feajs_analysis::{Algorithm, Integrator};
 pub use feajs_core::{Constant, Linear, TimeSeries};
 
 // 梁积分规则（M2-04）
-pub use feajs_elements::IntegrationRule;
+pub use feajs_elements::{IntegrationRule, Linear3D};

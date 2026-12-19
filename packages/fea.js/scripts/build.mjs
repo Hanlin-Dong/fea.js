@@ -72,6 +72,7 @@ class ForceBeamColumn2D {
 // facade: m.addElement(spec) → 按 spec.kind 分派到 wasm addTruss / addBeam2D / addZeroLengthSection
 const __addTruss = Model_.prototype.addTruss;
 const __addBeam2D = Model_.prototype.addBeam2D;
+const __addBeam3D = Model_.prototype.addBeam3D;
 const __addZLS = Model_.prototype.addZeroLengthSection;
 const __addDispBeam2D = Model_.prototype.addDispBeam2D;
 const __addForceBeam2D = Model_.prototype.addForceBeam2D;
@@ -79,6 +80,7 @@ Model_.prototype.addElement = function (el) {
   const kind = el && el.kind;
   if (kind === "Truss") return __addTruss.call(this, el);
   if (kind === "ElasticBeamColumn2D") return __addBeam2D.call(this, el);
+  if (kind === "ElasticBeamColumn3D") return __addBeam3D.call(this, el);
   if (kind === "ZeroLengthSection") {
     const o = el.opts || {};
     return __addZLS.call(this, o.i, o.j, o.section);
@@ -132,7 +134,7 @@ import * as wasm from "./wasm-node/feajs_wasm.js";
 ${fixShim}
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, Steel01, Steel02, ElasticPP, Concrete01, Truss, Linear2D, PDelta2D, ElasticBeamColumn2D, Legendre, Lobatto, LinearSeries, ConstantSeries, LoadControl, DisplacementControl, Linear, NewtonRaphson, ModifiedNewton, PlainPattern, Analysis, ElementRef, version } = wasm;
+export const { Elastic, Steel01, Steel02, ElasticPP, Concrete01, Truss, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, LoadControl, DisplacementControl, Linear, NewtonRaphson, ModifiedNewton, PlainPattern, Analysis, ElementRef, version } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
 `,
 );
@@ -146,7 +148,7 @@ ${fixShim}
 export { init };
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, Steel01, Steel02, ElasticPP, Concrete01, Truss, Linear2D, PDelta2D, ElasticBeamColumn2D, Legendre, Lobatto, LinearSeries, ConstantSeries, LoadControl, DisplacementControl, Linear, NewtonRaphson, ModifiedNewton, PlainPattern, Analysis, ElementRef, version } = wasm;
+export const { Elastic, Steel01, Steel02, ElasticPP, Concrete01, Truss, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, LoadControl, DisplacementControl, Linear, NewtonRaphson, ModifiedNewton, PlainPattern, Analysis, ElementRef, version } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
 `,
 );
@@ -158,7 +160,7 @@ export declare function version(): string;
 export declare class Model {
   constructor(opts: { ndm: number; ndf: number });
   addNode(tag: number, ...coords: number[]): Node;
-  addElement(el: Truss | ElasticBeamColumn2D | ZeroLengthSection | DispBeamColumn2D | ForceBeamColumn2D): ElementRef;
+  addElement(el: Truss | ElasticBeamColumn2D | ElasticBeamColumn3D | ZeroLengthSection | DispBeamColumn2D | ForceBeamColumn2D): ElementRef;
   plainPattern(series?: LinearSeries | ConstantSeries): PlainPattern;
   analysis(kind: "static", opts?: { solver?: SolverName; integrator?: LoadControl | DisplacementControl; algorithm?: Linear | NewtonRaphson | ModifiedNewton }): Analysis;
   reactions(): Float64Array;
@@ -263,6 +265,15 @@ export declare class Linear2D {
 export declare class ElasticBeamColumn2D {
   constructor(opts: { i: Node; j: Node; A: number; E: number; I: number; transform?: Linear2D | PDelta2D });
   readonly kind: "ElasticBeamColumn2D";
+}
+export declare class Linear3D {
+  constructor(opts?: { vecxz?: number[] | Float64Array });
+  readonly vecxz: Float64Array;
+  readonly kind: "Linear3D";
+}
+export declare class ElasticBeamColumn3D {
+  constructor(opts: { i: Node; j: Node; A: number; E: number; G: number; J: number; Iy: number; Iz: number; transform?: Linear3D });
+  readonly kind: "ElasticBeamColumn3D";
 }
 export declare class LinearSeries {
   constructor(opts?: { factor?: number });

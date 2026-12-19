@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod beam2d;
+pub mod beam3d;
 pub mod disp_beam2d;
 pub mod force_beam2d;
 pub mod integration;
@@ -12,6 +13,7 @@ pub mod truss;
 pub mod zero_length_section;
 
 pub use beam2d::ElasticBeamColumn2D;
+pub use beam3d::{ElasticBeamColumn3D, Linear3D};
 pub use disp_beam2d::DispBeamColumn2D;
 pub use force_beam2d::ForceBeamColumn2D;
 pub use integration::IntegrationRule;

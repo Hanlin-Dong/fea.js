@@ -14,6 +14,7 @@ node examples/moment_curvature.js
 node examples/pushover_column.js
 node examples/force_beam_pushover.js
 node examples/pdelta_column.js
+node examples/beam3d_frame.js
 ```
 
 | 示例 | 内容 | 测试（读同一个 golden） | golden |
@@ -28,6 +29,7 @@ node examples/pdelta_column.js
 | [`pushover_column.js`](../../examples/pushover_column.js) | **M2-04** · `DispBeamColumn2D`（纤维截面 + `Lobatto` 5）+ `DisplacementControl` 侧向 pushover 80 步 | `tests/js/l2_pushover.test.ts` | `tests/golden/L2_pushover.json` |
 | [`force_beam_pushover.js`](../../examples/force_beam_pushover.js) | **M2-05b** · `ForceBeamColumn2D`（力法纤维梁，Steel01 截面，`Lobatto` 5）+ `DisplacementControl` pushover 80 步 | `tests/js/l2_force_beam.test.ts` | `tests/golden/L2_force_beam.json` |
 | [`pdelta_column.js`](../../examples/pdelta_column.js) | **M2-05b** · `PDelta2D`：`Linear2D` vs `PDelta2D` 竖柱侧移（放大比 9/8.2） | `tests/js/l2_pdelta.test.ts` | `tests/golden/L2_pdelta.json` |
+| [`beam3d_frame.js`](../../examples/beam3d_frame.js) | **M2-06** · `ElasticBeamColumn3D` + `Linear3D`（vecxz）：3 杆 3D 刚架 | `tests/js/l2_beam3d.test.ts` | `tests/golden/L2_beam3d.json` |
 
 ## 1. `example1_1.js` · 2D 三杆桁架
 
@@ -135,7 +137,21 @@ a.run(1);
 
 解析：侧向刚度 `3EI/L³ = 9`，`N/L = −80/100 = −0.8` → `9/8.2 = 1.097561`；`uy` 不变（−2.666667e−2）。
 
-## 8. 这些数字怎么来的
+## 8. `beam3d_frame.js` · 3D 刚架（M2-06）
+
+`ndm=3, ndf=6`（每节点 `[ux, uy, uz, rx, ry, rz]`）；3 杆：柱 1–2（`(0,0,0)→(0,0,100)`，`vecxz=[1,0,0]`）、梁 2–3（→`(120,0,100)`）、
+梁 2–4（→`(0,−80,100)`，`vecxz=[0,0,1]`），截面 `A=10, E=30000, G=12000, J=50, Iy=60, Iz=100`；节点 3 荷载 `Fy=5, Fz=−2, Mx=3`，
+节点 4 荷载 `Fx=4, My=−6`；一步线性静力。
+
+| 量 | 值（对拍 `tests/golden/L2_beam3d.json`） |
+|---|---|
+| disp3 | `[1.3907407, 19.9105556, −3.534, −7.6333e−3, 0.0321111, 0.1653333]` |
+| R1 | `[−4, −5, 2, 497, −634, −920]`（ΣF=0、对原点 ΣM=0） |
+| col localForce | `[2, 5, −4, −920, 634, 497, −2, −5, 4, 920, −234, 3]` |
+
+`Linear3D` 局部轴：`x = (p_j−p_i)/L`，`z = normalize(vecxz − (vecxz·x)x)`，`y = z × x`；`vecxz` 平行杆轴 → `badArgs`。
+
+## 9. 这些数字怎么来的
 
 - `oracle/cases/L1_*.py` 用 OpenSeesPy 3.8.0 建同一个模型 → `oracle/gen.py` 写出 `tests/golden/*.json`（仅开发机，不入发布物）。
 - Rust 集成测试 `crates/feajs-api/tests/l1_*.rs` 与 JS 测试 `tests/js/l1_*.test.ts`（`pnpm test` / vitest）都读同一份 golden 做断言。

@@ -79,3 +79,13 @@
 - facade 数据类 `ForceBeamColumn2D`（`opts` + `kind`）；`addElement` 分支校验 `i, j instanceof Node` 后调用 wasm `addForceBeam2D`。
 - 旧行为变更：`DispBeamColumn2D` / `ElasticBeamColumn2D` 的 `transform: new PDelta2D()` 不再抛 `unimplemented`（现已实现）。
 
+## M2 落地补充 6（2026-12-19，M2-06）
+
+- 新 wasm 类 `Linear3D { vecxz }`（`new Linear3D(opts?)`：`vecxz` 缺省 `[0,0,1]`，接受 JS Array 或 Float64Array → `to_f64_array` 辅助；
+  getters `kind` / `vecxz: Float64Array`）。
+- 新 wasm 规格类 `ElasticBeamColumn3D { i, j, a, e, g, jt, iy, iz, vecxz }`（`kind = "ElasticBeamColumn3D"`；构造器校验 6 参数
+  `>0` / 有限、`transform.kind == "Linear3D"` 并读其 `vecxz`）；`Model.addBeam3D(el) → ElementRef`。
+- `feajs-api` 复导出 `Linear3D`（此前只导出 `IntegrationRule`）。
+- facade `addElement`：`kind === "ElasticBeamColumn3D"` → 直接透传 wasm 类（无需 facade 数据类）；导出列表加 `Linear3D` / `ElasticBeamColumn3D`。
+- 3D 单元沿用现有 `ElementRef` 查询（`basicForce/basicDeformation/force/axialForce`，12 元）；核心 `Domain`/`Session`/`dof_names(3,6)` 无需改动。
+

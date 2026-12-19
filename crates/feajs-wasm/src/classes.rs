@@ -10,7 +10,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use feajs_api::{Algorithm, IntegrationRule, Integrator, Session};
+use feajs_api::{Algorithm, IntegrationRule, Integrator, Linear3D as CoreLinear3D, Session};
 use feajs_core::{Constant as CoreConstant, FeaError, Linear as CoreLinear, UniaxialMaterial};
 use feajs_materials::{
     circ_patch_fibers, rect_patch_fibers, straight_layer_fibers, Concrete01 as CoreConcrete01,
@@ -19,8 +19,29 @@ use feajs_materials::{
 };
 use feajs_numerics::SolverKind;
 use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
 
 use crate::convert::{get_f64, get_prop, opt_f64, to_js_err};
+
+/// JS 数组（`Array` / `Float64Array`）→ `Vec<f64>`（`Linear3D.vecxz` 用）。
+fn to_f64_array(v: &JsValue, what: &str) -> Result<Vec<f64>, JsValue> {
+    if js_sys::Array::is_array(v) {
+        let mut out = Vec::new();
+        for x in js_sys::Array::from(v).iter() {
+            let f = x.as_f64().ok_or_else(|| {
+                to_js_err(FeaError::bad_args(format!("{what}: must contain numbers")))
+            })?;
+            out.push(f);
+        }
+        return Ok(out);
+    }
+    if let Some(arr) = v.dyn_ref::<js_sys::Float64Array>() {
+        return Ok(arr.to_vec());
+    }
+    Err(to_js_err(FeaError::bad_args(format!(
+        "{what}: expected an array of numbers"
+    ))))
+}
 
 // ---------------------------------------------------------------------------
 // Model
@@ -89,6 +110,20 @@ impl Model {
             .inner
             .borrow_mut()
             .add_beam2d_with(el.i, el.j, el.a, el.e, el.iz, el.pdelta)
+            .map_err(to_js_err)?;
+        Ok(ElementRef {
+            model: Rc::clone(&self.inner),
+            tag,
+        })
+    }
+
+    /// `m.addBeam3D(new ElasticBeamColumn3D({...})) → ElementRef`（M2-06；facade `addElement` 分派）
+    #[wasm_bindgen(js_name = addBeam3D)]
+    pub fn add_beam3d_el(&self, el: &ElasticBeamColumn3D) -> Result<ElementRef, JsValue> {
+        let tag = self
+            .inner
+            .borrow_mut()
+            .add_beam3d(el.i, el.j, el.a, el.e, el.g, el.jt, el.iy, el.iz, el.vecxz)
             .map_err(to_js_err)?;
         Ok(ElementRef {
             model: Rc::clone(&self.inner),
@@ -893,6 +928,146 @@ impl PDelta2D {
 impl Default for PDelta2D {
     fn default() -> Self {
         PDelta2D
+    }
+}
+
+/// `new Linear3D({ vecxz?: [x, y, z] })` — 3D 线性几何变换（M2-06）。`vecxz` 缺省 `[0, 0, 1]`。
+#[wasm_bindgen]
+pub struct Linear3D {
+    vecxz: [f64; 3],
+}
+
+#[wasm_bindgen]
+impl Linear3D {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<Linear3D, JsValue> {
+        let mut vecxz = [0.0f64, 0.0, 1.0];
+        let mut provided = false;
+        if !opts.is_undefined() && !opts.is_null() {
+            if let Some(v) = get_prop(&opts, "vecxz") {
+                if !v.is_undefined() && !v.is_null() {
+                    let vals = to_f64_array(&v, "Linear3D: vecxz")?;
+                    if vals.len() != 3 {
+                        return Err(to_js_err(FeaError::bad_args(format!(
+                            "Linear3D: vecxz must have 3 components, got {}",
+                            vals.len()
+                        ))));
+                    }
+                    vecxz = [vals[0], vals[1], vals[2]];
+                    provided = true;
+                }
+            }
+        }
+        let _ = provided;
+        let lin = CoreLinear3D::new(vecxz).map_err(to_js_err)?;
+        Ok(Linear3D { vecxz: lin.vecxz })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "Linear3D".to_string()
+    }
+
+    /// `vecxz`（3 元数组）。
+    #[wasm_bindgen(getter)]
+    pub fn vecxz(&self) -> Vec<f64> {
+        self.vecxz.to_vec()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ElasticBeamColumn3D
+// ---------------------------------------------------------------------------
+
+/// `new ElasticBeamColumn3D({ i, j, A, E, G, J, Iy, Iz, transform? })` — 3D 弹性梁柱单元规格对象（M2-06）。
+#[wasm_bindgen]
+pub struct ElasticBeamColumn3D {
+    i: i32,
+    j: i32,
+    a: f64,
+    e: f64,
+    g: f64,
+    jt: f64,
+    iy: f64,
+    iz: f64,
+    vecxz: [f64; 3],
+}
+
+#[wasm_bindgen]
+impl ElasticBeamColumn3D {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<ElasticBeamColumn3D, JsValue> {
+        let i_js = get_prop(&opts, "i").ok_or_else(|| {
+            to_js_err(FeaError::bad_args(
+                "ElasticBeamColumn3D: option \"i\" is required",
+            ))
+        })?;
+        let j_js = get_prop(&opts, "j").ok_or_else(|| {
+            to_js_err(FeaError::bad_args(
+                "ElasticBeamColumn3D: option \"j\" is required",
+            ))
+        })?;
+        let i = node_tag_from(&i_js, "ElasticBeamColumn3D: i").map_err(to_js_err)?;
+        let j = node_tag_from(&j_js, "ElasticBeamColumn3D: j").map_err(to_js_err)?;
+        let mut vals = [0.0f64; 6];
+        for (idx, name) in ["A", "E", "G", "J", "Iy", "Iz"].into_iter().enumerate() {
+            let v = get_f64(&opts, name).map_err(to_js_err)?;
+            if !v.is_finite() {
+                return Err(to_js_err(FeaError::NonFinite(format!(
+                    "ElasticBeamColumn3D: {name} = {v}"
+                ))));
+            }
+            if v <= 0.0 {
+                return Err(to_js_err(FeaError::bad_args(format!(
+                    "ElasticBeamColumn3D: {name} must be > 0, got {v}"
+                ))));
+            }
+            vals[idx] = v;
+        }
+        let mut vecxz = [0.0f64, 0.0, 1.0];
+        if let Some(t) = get_prop(&opts, "transform") {
+            if !t.is_null() && !t.is_undefined() {
+                let k = get_prop(&t, "kind")
+                    .and_then(|v| v.as_string())
+                    .ok_or_else(|| {
+                        to_js_err(FeaError::bad_args(
+                            "ElasticBeamColumn3D: transform must be a Linear3D instance",
+                        ))
+                    })?;
+                if k != "Linear3D" {
+                    return Err(to_js_err(FeaError::bad_args(format!(
+                        "ElasticBeamColumn3D: unknown transform kind {k:?} (expected Linear3D)"
+                    ))));
+                }
+                let v = get_prop(&t, "vecxz")
+                    .ok_or_else(|| to_js_err(FeaError::bad_args("Linear3D: missing vecxz")))?;
+                let arr = to_f64_array(&v, "Linear3D: vecxz")?;
+                if arr.len() != 3 {
+                    return Err(to_js_err(FeaError::bad_args(format!(
+                        "Linear3D: vecxz must have 3 components, got {}",
+                        arr.len()
+                    ))));
+                }
+                vecxz = [arr[0], arr[1], arr[2]];
+                CoreLinear3D::new(vecxz).map_err(to_js_err)?;
+            }
+        }
+        Ok(ElasticBeamColumn3D {
+            i,
+            j,
+            a: vals[0],
+            e: vals[1],
+            g: vals[2],
+            jt: vals[3],
+            iy: vals[4],
+            iz: vals[5],
+            vecxz,
+        })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "ElasticBeamColumn3D".to_string()
     }
 }
 

@@ -14,6 +14,7 @@
 | [`pushover_column.js`](pushover_column.js) | **M2-04** · `DispBeamColumn2D`(纤维截面 Concrete01+Steel01, `Lobatto` 5) + `DisplacementControl`：纤维柱侧向 pushover 80 步（ux→4.0） | `tests/js/l2_pushover.test.ts` | `tests/golden/L2_pushover.json` |
 | [`force_beam_pushover.js`](force_beam_pushover.js) | **M2-05b** · `ForceBeamColumn2D`（力法纤维梁，Steel01 截面，`Lobatto` 5）+ `DisplacementControl`：全钢柱侧向 pushover 80 步（ux→4.0） | `tests/js/l2_force_beam.test.ts` | `tests/golden/L2_force_beam.json` |
 | [`pdelta_column.js`](pdelta_column.js) | **M2-05b** · `PDelta2D` 几何变换：`Linear2D` vs `PDelta2D` 竖柱侧移对照（放大比 `9/8.2 = 1.097561`） | `tests/js/l2_pdelta.test.ts` | `tests/golden/L2_pdelta.json` |
+| [`beam3d_frame.js`](beam3d_frame.js) | **M2-06** · `ElasticBeamColumn3D` + `Linear3D`（vecxz）：3 杆 3D 刚架（柱 + 两梁），节点位移 / 反力 / 杆端力 | `tests/js/l2_beam3d.test.ts` | `tests/golden/L2_beam3d.json` |
 
 ## 运行
 
@@ -30,6 +31,7 @@ node examples/moment_curvature.js
 node examples/pushover_column.js
 node examples/force_beam_pushover.js
 node examples/pdelta_column.js
+node examples/beam3d_frame.js
 ```
 
 ## 预期输出
@@ -144,4 +146,16 @@ $ node examples/pdelta_column.js
 3.00  0.3333333   0.3658537   1.09756   -0.0050000   -0.0054878   329.2683
 final ratio ux(PDelta)/ux(Linear) = 1.097561  (analytic 9/8.2 = 1.097561)
 axial uy unchanged: Linear -2.666667e-2  PDelta -2.666667e-2
+```
+
+```
+$ node examples/beam3d_frame.js
+run(1): ok=true steps=1 iterations=[1]
+disp2 [ux uy uz rx ry rz] :    1.3907e+0    5.5056e-1   -6.6667e-4   -8.2333e-3    2.4111e-2    1.5333e-1
+disp3 [ux uy uz rx ry rz] :    1.3907e+0    1.9911e+1   -3.5340e+0   -7.6333e-3    3.2111e-2    1.6533e-1
+disp4 [ux uy uz rx ry rz] :    1.3885e+1    5.5056e-1    6.5800e-1   -8.2333e-3    2.3311e-2    1.5760e-1
+R1    [ux uy uz rx ry rz] :   -4.0000e+0   -5.0000e+0    2.0000e+0    4.9700e+2   -6.3400e+2   -9.2000e+2
+col  localForce (12)      :    2.0000e+0    5.0000e+0   -4.0000e+0   -9.2000e+2    6.3400e+2    4.9700e+2   -2.0000e+0   -5.0000e+0    4.0000e+0    9.2000e+2   -2.3400e+2    3.0000e+0
+beamX localForce (12)     :    0.0000e+0   -5.0000e+0    2.0000e+0   -3.0000e+0   -2.4000e+2   -6.0000e+2    0.0000e+0    5.0000e+0   -2.0000e+0    3.0000e+0  -2.2737e-13    3.6380e-12
+beamY localForce (12)     :    0.0000e+0   -4.0000e+0   3.5527e-15   -6.0000e+0  -3.4106e-13   -3.2000e+2    0.0000e+0    4.0000e+0  -3.5527e-15    6.0000e+0   1.1369e-13    0.0000e+0
 ```
