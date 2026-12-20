@@ -22,6 +22,7 @@
 | `uniform_excitation.js` | 地震动激励：`m.uniformExcitation` + `Path` / `Trig` 时程序列 |
 | `diagnostics_recorder.js` | 诊断与记录：`a.iterations()` / `a.testNorms()` / `a.time` · `m.recorder(...)`（`toCSV()`）· `m.massMatrix()` |
 | `hht_trbdf2_rayleigh.js` | 积分器对比：`HHT({ alpha })` / `TRBDF2()` + `rayleigh` 4 项（αM / βK / βKinit / βKcomm） |
+| `envelope_export.js` | `envelopeRecorder`（包络极值 + 首次时刻）与二进制矩阵导出（`systemMatrix/massMatrix({ binary: true })`） |
 
 ## 示例 A：`Steel01` 单杆拉伸 + Newton 迭代
 

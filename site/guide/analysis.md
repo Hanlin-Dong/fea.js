@@ -128,7 +128,7 @@ const r = a.run(1);      // 1 步：t += dt
 - 质量矩阵 `M` = 节点对角质量（`node.mass`）+ 单元质量（`Truss` / `ElasticBeamColumn2D` 的 `rho` 与 `consistent`，`m = rho·A·L`）。Rayleigh 阻尼 `C = αM·M + βK·K` 作用于总 `M`。
 - HHT-α：`M a_{n+1} + [alpha·C v_{n+1} + (1−alpha)·C v_n] + [alpha·f_{n+1} + (1−alpha)·f_n] = alpha·P_{n+1} + (1−alpha)·P_n`（`f_n` 步首装配；反力按最终状态 `f_int + M a + C v − P_{n+1}`）。
 - TRBDF2：第 1 步（及 `dt` 变化 / `time = 0` 后）做梯形整步；下一步做 BDF2：`u_{n+1} = (4/3)u_n − (1/3)u_{n−1} + (2/3)dt·v_{n+1}`、`v_{n+1} = (4/3)v_n − (1/3)v_{n−1} + (2/3)dt·a_{n+1}`（`k_h = 3/(2dt)`，`K_eff = K_t + k_h² M + k_h C`），之后交替。奇偶/历史跨 `a.run` 调用持续；失败步不推进；中间插入其它积分器的步后从梯形重开。
-- 未实现（后续）：3D 梁 / 纤维梁 / `ZeroLengthSection` 的单元质量；`EnvelopeRecorder`；二进制矩阵导出。
+- 未实现（后续）：3D 梁 / 纤维梁 / `ZeroLengthSection` 的单元质量。
 
 ## 地震动激励与时程序列
 
@@ -156,13 +156,14 @@ m.setTime(2.0);                  // 只改时间（不动已冻结荷载）
 | `node.disp()` | 节点位移 `Float64Array(ndf)`（最近一次提交） |
 | `m.reactions()` | 全长反力 `Float64Array(n_nodes·ndf)`；固定 dof 为支座反力，自由 dof ≈ 0 |
 | `el.axialForce()` / `el.force()` / `el.basicForce()` / `el.basicDeformation()` / `el.sectionForce()` / `el.sectionDeformation()` | 单元查询，见 [单元与截面](elements.md) |
-| `m.systemMatrix()` | 当前状态的全局切线刚度（COO 三元组，未消去约束） |
-| `m.massMatrix()` | 全局质量矩阵 `M`（COO 三元组，与 `systemMatrix()` 同形；节点质量 + 单元质量） |
+| `m.systemMatrix()` | 当前状态的全局切线刚度（COO 三元组，未消去约束）；`m.systemMatrix({ binary: true })` → `ArrayBuffer`（COO little-endian：`u32 n | u32 nnz | f64 values[nnz] | u32 rows[nnz] | u32 cols[nnz]`，总长 `8 + 16·nnz`） |
+| `m.massMatrix()` | 全局质量矩阵 `M`（COO 三元组，与 `systemMatrix()` 同形；节点质量 + 单元质量）；`m.massMatrix({ binary: true })` → `ArrayBuffer`（同布局） |
 | `a.iterations()` | 自创建以来每个成功步的迭代次数（`number[]`，多次 `run` 累积） |
 | `res.norms` | 本次 `run` 每步收敛测试的最终范数（时程与 Newton 静力 = `‖Δu‖₂`；静力 `Linear` = 该步 `‖u‖₂`；位移控制 = 残差 `‖R‖₂`） |
 | `a.testNorms()` | 自创建以来各成功步的收敛范数（累积；定义同 `res.norms`） |
 | `a.time` | 当前模型时间 |
 | `res.time` | 当前伪时间 / 荷载因子 |
+| `m.envelopeRecorder(opts)` | 包络记录器：选项/校验同 `recorder`；`max()`/`min()`/`absMax()` + `maxTime()`/`minTime()`/`absMaxTime()`（首次达到；无样本 → `NaN`）· `length` · `clear()` |
 
 ## 诊断与记录（recorder）
 
@@ -177,11 +178,21 @@ rDisp.values();      // Float64Array(10)
 rDisp.times();       // Float64Array(10) —— 每步后的 time
 rDisp.toCSV();       // "time,value\n…"
 rDisp.clear();       // 清空历史（仍继续记录）
+
+// 包络记录器：只保留极值与首次达到时刻
+const eUx = m.envelopeRecorder({ node: n2, dof: "ux" });
+eUx.max(); eUx.maxTime(); eUx.min(); eUx.minTime(); eUx.absMax(); eUx.absMaxTime();
+eUx.length; eUx.clear();
+
+// 二进制矩阵导出：{ binary: true } → ArrayBuffer（COO little-endian）
+const kbuf = m.systemMatrix({ binary: true });
+const nnz = new DataView(kbuf).getUint32(4, true);
+const kvals = new Float64Array(kbuf, 8, nnz);
 ```
 
 - 记录发生在每个成功步完成（状态提交、时间更新）之后；`disp`/`vel`/`accel`/`reaction` 取节点已提交状态，`axialForce` 取单元当前轴力。
 - `dof` 可写 dof 名（`"ux"`/`"uy"`/`"rz"`…）或 1-based 序号；`node` 与 `element` 二选一、选项严格校验（未知键/错类型 → `badArgs`）。
-- 目前单元字段只有 `"axialForce"`；`EnvelopeRecorder` 等更多类型后续提供。
+- 目前单元字段只有 `"axialForce"`；`basicForce` / `sectionForce` 等更多字段后续提供。
 
 ## 错误速查
 

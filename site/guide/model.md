@@ -26,9 +26,10 @@ const m = new Model({ ndm: 2, ndf: 2 });
 | `loadConst(opts?)` | `void` | 冻结调用时已存在的 Plain / UniformExcitation 模式（`opts.time` 可选：同时重设 `time`）；之后新增的模式不冻结 |
 | `setTime(t)` | `void` | 直接设 `time = t`（不动已冻结荷载） |
 | `reactions()` | `Float64Array` | 长度 `n_nodes · ndf`，按节点 tag 升序 × dof 顺序；自由 dof 上 ≈ 0，固定 dof 上是支座反力 |
-| `systemMatrix()` | `{ n, values, rowIndices, colIndices }` | 全局切线刚度（**完整 dof**，不消去约束；dof 编号 = 节点 tag 升序 × ndf）。坐标格式稀疏：`values/rowIndices/colIndices` 为 `Float64Array` / `Uint32Array`（同位多条相加） |
-| `massMatrix()` | `{ n, values, rowIndices, colIndices }` | 全局质量矩阵 `M`（与 `systemMatrix()` 同形）：节点对角质量 + 单元质量 |
+| `systemMatrix()` | `{ n, values, rowIndices, colIndices }` | 全局切线刚度（**完整 dof**，不消去约束；dof 编号 = 节点 tag 升序 × ndf）。坐标格式稀疏：`values/rowIndices/colIndices` 为 `Float64Array` / `Uint32Array`（同位多条相加）；`systemMatrix({ binary: true })` → `ArrayBuffer`（COO little-endian，`u32 n | u32 nnz | f64 values | u32 rows | u32 cols`） |
+| `massMatrix()` | `{ n, values, rowIndices, colIndices }` | 全局质量矩阵 `M`（与 `systemMatrix()` 同形）：节点对角质量 + 单元质量；`massMatrix({ binary: true })` → `ArrayBuffer`（同布局） |
 | `recorder(opts)` | `Recorder` | 记录器：节点 `{ node, dof, response? }`（`"disp"`/`"vel"`/`"accel"`/`"reaction"`）或单元 `{ element, field: "axialForce" }`；每个成功步自动记 `(time, value)`。`Recorder`：`values()`/`times()`/`length`/`toCSV()`/`clear()` |
+| `envelopeRecorder(opts)` | `EnvelopeRecorder` | 包络记录器：选项/校验同 `recorder(opts)`；每个成功步更新 `max()`/`min()`/`absMax()` 与首次达到时刻 `maxTime()`/`minTime()`/`absMaxTime()`（无样本 → `NaN`）；`length`、`clear()` |
 
 > `numberer` / `constraints` 选项传了会得到 `unimplemented`（不会静默忽略）；未知的选项键 → `badArgs`。
 

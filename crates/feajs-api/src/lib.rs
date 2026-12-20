@@ -6,8 +6,8 @@
 pub mod session;
 
 pub use session::{
-    NodalLoad, NodeResponse, PlainPattern, Recorder, RecorderSpec, Session, SystemMatrix,
-    UniformExcitation,
+    coo_to_bytes, Envelope, NodalLoad, NodeResponse, PlainPattern, Recorder, RecorderSpec, Session,
+    SystemMatrix, UniformExcitation,
 };
 
 // 静力算法 / 积分器（M2-02 / M2-03）；动力时程（M3-01）

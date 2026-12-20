@@ -21,6 +21,31 @@ use feajs_numerics::SolverKind;
 /// 坐标格式的稀疏矩阵：`(n, [(row, col, value)])`（0-based；同一位置可多条，相加）。
 pub type SystemMatrix = (usize, Vec<(usize, usize, f64)>);
 
+/// COO 三元组 → 二进制布局（M3-06，little-endian）：
+/// `u32 n | u32 nnz | f64 values[nnz] | u32 rows[nnz] | u32 cols[nnz]`（总长 `8 + 16·nnz`，`values`
+/// 起始偏移 8 = 8 字节对齐；`rows`/`cols` 各 4 字节对齐）。`n` 或 `nnz` 超出 `u32` → `badArgs`。
+pub fn coo_to_bytes(n: usize, trip: &[(usize, usize, f64)]) -> Result<Vec<u8>, FeaError> {
+    let nnz = trip.len();
+    if n > u32::MAX as usize || nnz > u32::MAX as usize {
+        return Err(FeaError::bad_args(
+            "matrix too large for binary COO export (n / nnz must fit in u32)",
+        ));
+    }
+    let mut out = Vec::with_capacity(8 + 16 * nnz);
+    out.extend_from_slice(&(n as u32).to_le_bytes());
+    out.extend_from_slice(&(nnz as u32).to_le_bytes());
+    for &(_, _, v) in trip {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    for &(r, _, _) in trip {
+        out.extend_from_slice(&(r as u32).to_le_bytes());
+    }
+    for &(_, c, _) in trip {
+        out.extend_from_slice(&(c as u32).to_le_bytes());
+    }
+    Ok(out)
+}
+
 /// 节点荷载（`values` 长度 = ndf）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodalLoad {
@@ -138,6 +163,64 @@ pub struct Recorder {
     pub values: Vec<f64>,
 }
 
+/// 包络记录器（M3-06）：每个成功步更新一次极值（`max` / `min` / `absMax` 及**首次**达到时刻）。
+/// 未记录到任何有限样本时各 getter 为 `f64::NAN`；`NaN` 样本计入 `count` 但不参与极值比较。
+#[derive(Clone, Debug)]
+pub struct Envelope {
+    pub spec: RecorderSpec,
+    /// 成功步样本数（含 NaN 样本）。
+    pub count: usize,
+    pub max: f64,
+    pub max_time: f64,
+    pub min: f64,
+    pub min_time: f64,
+    /// `|v|` 最大的样本值本身（带符号）；并列保留首次。
+    pub abs_max: f64,
+    pub abs_max_time: f64,
+}
+
+impl Envelope {
+    /// 空包络（所有 getter 为 NaN）。
+    pub fn new(spec: RecorderSpec) -> Self {
+        Self {
+            spec,
+            count: 0,
+            max: f64::NAN,
+            max_time: f64::NAN,
+            min: f64::NAN,
+            min_time: f64::NAN,
+            abs_max: f64::NAN,
+            abs_max_time: f64::NAN,
+        }
+    }
+
+    /// 记一个样本 `(t, v)`：`count += 1`；`v.is_nan()` 不参与极值比较；并列保留首次时刻。
+    pub fn update(&mut self, t: f64, v: f64) {
+        self.count += 1;
+        if v.is_nan() {
+            return;
+        }
+        if self.max.is_nan() || v > self.max {
+            self.max = v;
+            self.max_time = t;
+        }
+        if self.min.is_nan() || v < self.min {
+            self.min = v;
+            self.min_time = t;
+        }
+        if self.abs_max.is_nan() || v.abs() > self.abs_max.abs() {
+            self.abs_max = v;
+            self.abs_max_time = t;
+        }
+    }
+
+    /// 清空（`count = 0`，全部 getter 回到 NaN；记录器仍挂在模型上）。
+    pub fn clear(&mut self) {
+        let spec = self.spec;
+        *self = Self::new(spec);
+    }
+}
+
 /// 引擎会话：模型 + 荷载模式 + 分析参数。
 pub struct Session {
     pub domain: Domain,
@@ -146,6 +229,8 @@ pub struct Session {
     pub uniform_excitations: Vec<UniformExcitation>,
     /// 记录器（M3-04）。
     pub recorders: Vec<Recorder>,
+    /// 包络记录器（M3-06）。
+    pub envelopes: Vec<Envelope>,
     /// 伪时间 t（LoadControl 每步 +stepSize；时程为物理时间）。
     pub time: f64,
     /// Rayleigh 阻尼 `C = alphaM·M + betaK·K_t + betaKinit·K_0 + betaKcomm·K_c`（M3-01/M3-05；默认 0）。
@@ -169,6 +254,7 @@ impl Session {
             patterns: Vec::new(),
             uniform_excitations: Vec::new(),
             recorders: Vec::new(),
+            envelopes: Vec::new(),
             time: 0.0,
             rayleigh: Rayleigh::default(),
             trbdf2: Trbdf2State::default(),
@@ -666,15 +752,15 @@ impl Session {
         Ok(load_vectors(&self.patterns, &terms, ndf, &order, &pos, t))
     }
 
-    /// 添加记录器（M3-04）：节点标量响应（`disp`/`vel`/`accel`/`reaction`）或单元轴力；返回其下标。
-    /// 每个成功步（静态 / 位移控制 / 时程，commit 与 `time` 更新之后）自动记 `(time, value)`。
-    pub fn add_recorder(&mut self, spec: RecorderSpec) -> Result<usize, FeaError> {
-        match &spec {
+    /// 校验记录器规格（`recorder` / `envelopeRecorder` 共用）：节点存在 + dof 越界 → `badArgs`；
+    /// 单元轴向力查询不支持 → 与 `axialForce` 相同的错误。
+    fn validate_recorder_spec(&self, spec: &RecorderSpec, label: &str) -> Result<(), FeaError> {
+        match spec {
             RecorderSpec::Node { node, dof, .. } => {
                 let n = self.domain.node(*node)?;
                 if *dof >= n.ndf {
                     return Err(FeaError::bad_args(format!(
-                        "recorder: node {node} dof {dof} out of range (ndf = {})",
+                        "{label}: node {node} dof {dof} out of range (ndf = {})",
                         n.ndf
                     )));
                 }
@@ -684,6 +770,36 @@ impl Session {
                 let _ = self.axial_force(*element)?;
             }
         }
+        Ok(())
+    }
+
+    /// 读取当前（已提交）状态的一个样本：节点 disp/vel/accel/reaction 或单元轴力；缺失/不支持 → NaN。
+    fn sample_value(&self, spec: RecorderSpec) -> f64 {
+        match spec {
+            RecorderSpec::Node {
+                node,
+                dof,
+                response,
+            } => match self.domain.node(node) {
+                Ok(n) => match response {
+                    NodeResponse::Disp => n.disp[dof],
+                    NodeResponse::Vel => n.vel[dof],
+                    NodeResponse::Accel => n.accel[dof],
+                    NodeResponse::Reaction => n.reaction[dof],
+                },
+                Err(_) => f64::NAN,
+            },
+            RecorderSpec::ElementAxial { element } => match self.domain.elements.get(&element) {
+                Some(el) => el.axial_force().unwrap_or(f64::NAN),
+                None => f64::NAN,
+            },
+        }
+    }
+
+    /// 添加记录器（M3-04）：节点标量响应（`disp`/`vel`/`accel`/`reaction`）或单元轴力；返回其下标。
+    /// 每个成功步（静态 / 位移控制 / 时程，commit 与 `time` 更新之后）自动记 `(time, value)`。
+    pub fn add_recorder(&mut self, spec: RecorderSpec) -> Result<usize, FeaError> {
+        self.validate_recorder_spec(&spec, "recorder")?;
         self.recorders.push(Recorder {
             spec,
             times: Vec::new(),
@@ -692,38 +808,36 @@ impl Session {
         Ok(self.recorders.len() - 1)
     }
 
-    /// 把当前（已提交）状态记到所有记录器：`t = self.time`，值为节点 disp/vel/accel/reaction 或单元轴力。
+    /// 添加包络记录器（M3-06）：规格与校验同 [`Session::add_recorder`]；返回其下标。
+    /// 每个成功步更新极值（`max/min/absMax` + 首次达到时刻），不保存逐 step 历史。
+    pub fn add_envelope_recorder(&mut self, spec: RecorderSpec) -> Result<usize, FeaError> {
+        self.validate_recorder_spec(&spec, "envelopeRecorder")?;
+        self.envelopes.push(Envelope::new(spec));
+        Ok(self.envelopes.len() - 1)
+    }
+
+    /// 把当前（已提交）状态记到所有记录器 / 包络记录器：`t = self.time`。
     fn record_step(&mut self) {
-        if self.recorders.is_empty() {
+        if self.recorders.is_empty() && self.envelopes.is_empty() {
             return;
         }
         let t = self.time;
-        for i in 0..self.recorders.len() {
-            let spec = self.recorders[i].spec;
-            let v = match spec {
-                RecorderSpec::Node {
-                    node,
-                    dof,
-                    response,
-                } => match self.domain.node(node) {
-                    Ok(n) => match response {
-                        NodeResponse::Disp => n.disp[dof],
-                        NodeResponse::Vel => n.vel[dof],
-                        NodeResponse::Accel => n.accel[dof],
-                        NodeResponse::Reaction => n.reaction[dof],
-                    },
-                    Err(_) => f64::NAN,
-                },
-                RecorderSpec::ElementAxial { element } => {
-                    match self.domain.elements.get(&element) {
-                        Some(el) => el.axial_force().unwrap_or(f64::NAN),
-                        None => f64::NAN,
-                    }
-                }
-            };
-            let rec = &mut self.recorders[i];
-            rec.times.push(t);
-            rec.values.push(v);
+        let rspecs: Vec<RecorderSpec> = self.recorders.iter().map(|r| r.spec).collect();
+        let rvals: Vec<f64> = rspecs
+            .into_iter()
+            .map(|spec| self.sample_value(spec))
+            .collect();
+        for (i, v) in rvals.into_iter().enumerate() {
+            self.recorders[i].times.push(t);
+            self.recorders[i].values.push(v);
+        }
+        let especs: Vec<RecorderSpec> = self.envelopes.iter().map(|e| e.spec).collect();
+        let evals: Vec<f64> = especs
+            .into_iter()
+            .map(|spec| self.sample_value(spec))
+            .collect();
+        for (i, v) in evals.into_iter().enumerate() {
+            self.envelopes[i].update(t, v);
         }
     }
 
@@ -1246,6 +1360,19 @@ impl Session {
         let n = self.domain.num_dof();
         let triplets = assemble_tangent(&mut self.domain)?;
         Ok((n, triplets))
+    }
+
+    /// 系统切线刚度矩阵的二进制 COO（M3-06）：布局见 [`coo_to_bytes`]；数据同 [`Session::system_matrix`]。
+    pub fn system_matrix_binary(&mut self) -> Result<Vec<u8>, FeaError> {
+        let (n, trip) = self.system_matrix()?;
+        coo_to_bytes(n, &trip)
+    }
+
+    /// 质量矩阵的二进制 COO（M3-06）：布局见 [`coo_to_bytes`]；数据同 [`Session::mass_matrix`]
+    /// （含非有限元素校验）。
+    pub fn mass_matrix_binary(&mut self) -> Result<Vec<u8>, FeaError> {
+        let (n, trip) = self.mass_matrix()?;
+        coo_to_bytes(n, &trip)
     }
 
     /// 某节点的某个 dof（0-based）是否固定。

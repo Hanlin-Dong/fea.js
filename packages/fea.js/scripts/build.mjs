@@ -164,7 +164,7 @@ import * as wasm from "./wasm-node/feajs_wasm.js";
 ${fixShim}
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, PlainPattern, Analysis, ElementRef, version } = wasm;
+export const { Elastic, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
 `,
 );
@@ -178,7 +178,7 @@ ${fixShim}
 export { init };
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, PlainPattern, Analysis, ElementRef, version } = wasm;
+export const { Elastic, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
 `,
 );
@@ -198,10 +198,15 @@ export declare class Model {
   uniformExcitation(opts: { direction: number | "ux" | "uy" | "uz"; series: LinearSeries | ConstantSeries | Path | Trig }): void;
   loadConst(opts?: { time?: number }): void;
   setTime(t: number): void;
-  massMatrix(): { n: number; values: Float64Array; rowIndices: Uint32Array; colIndices: Uint32Array };
+  massMatrix(): MatrixCOO;
+  massMatrix(opts: { binary: true }): ArrayBuffer;
+  massMatrix(opts?: { binary?: boolean }): MatrixCOO | ArrayBuffer;
   recorder(opts: { node: Node; dof: string | number; response?: "disp" | "vel" | "accel" | "reaction" } | { element: ElementRef; field: "axialForce" }): Recorder;
+  envelopeRecorder(opts: { node: Node; dof: string | number; response?: "disp" | "vel" | "accel" | "reaction" } | { element: ElementRef; field: "axialForce" }): EnvelopeRecorder;
   reactions(): Float64Array;
-  systemMatrix(): { n: number; values: Float64Array; rowIndices: Uint32Array; colIndices: Uint32Array };
+  systemMatrix(): MatrixCOO;
+  systemMatrix(opts: { binary: true }): ArrayBuffer;
+  systemMatrix(opts?: { binary?: boolean }): MatrixCOO | ArrayBuffer;
 }
 export type SolverName = "bandGeneral" | "bandSPD" | "fullGeneral" | "profileSPD" | "sparseGeneral" | "sparseSYM" | "diagonal";
 export declare class Node {
@@ -411,10 +416,26 @@ export declare class Analysis {
   testNorms(): number[];
   readonly time: number;
 }
+export interface MatrixCOO {
+  n: number;
+  values: Float64Array;
+  rowIndices: Uint32Array;
+  colIndices: Uint32Array;
+}
 export declare class Recorder {
   values(): Float64Array;
   times(): Float64Array;
   toCSV(): string;
+  clear(): void;
+  readonly length: number;
+}
+export declare class EnvelopeRecorder {
+  max(): number;
+  min(): number;
+  maxTime(): number;
+  minTime(): number;
+  absMax(): number;
+  absMaxTime(): number;
   clear(): void;
   readonly length: number;
 }

@@ -41,6 +41,7 @@ node examples/diagnostics_recorder.js
 | [`uniform_excitation.js`](../../examples/uniform_excitation.js) | **M3-03** · `uniformExcitation` + `Path` / `Trig` 地震动时程 | `tests/js/l3_excitation.test.ts` | `tests/golden/L3_excitation.json` |
 | [`diagnostics_recorder.js`](../../examples/diagnostics_recorder.js) | **M3-04** · 诊断（`a.iterations()` / `a.testNorms()` / `a.time`）· `recorder`（disp / vel / axialForce + `toCSV()`）· `massMatrix()` | `tests/js/l3_diagnostics.test.ts` | —（解析值） |
 | [`hht_trbdf2_rayleigh.js`](../../examples/hht_trbdf2_rayleigh.js) | **M3-05** · `HHT({ alpha })` / `TRBDF2()` 积分器对比 + `rayleigh` 4 项（αM / βK / βKinit / βKcomm） | `tests/js/l3_integrators.test.ts` | `tests/golden/L3_integrators.json` |
+| [`envelope_export.js`](../../examples/envelope_export.js) | **M3-06** · `envelopeRecorder`（包络极值 + 首次时刻）· 二进制矩阵导出 `systemMatrix/massMatrix({ binary: true })` | `tests/js/l3_envelope_export.test.ts` | —（字节布局自洽） |
 
 ## 1. `example1_1.js` · 2D 三杆桁架
 

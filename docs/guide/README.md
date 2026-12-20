@@ -16,7 +16,7 @@
 | [examples.md](examples.md) | 可运行示例与预期输出 |
 
 **当前覆盖范围**：**M1 · M2 · M3 完成**（`v0.1.0-dev`）—— 线弹性静力（2D/3D `Truss`、`ElasticBeamColumn2D`、`ElasticBeamColumn3D`）· 非线性静力（`Steel01`/`Steel02`/`ElasticPP`/`Concrete01`/`Concrete02` + 纤维截面 + `NewtonRaphson`/`ModifiedNewton` + `DisplacementControl` + `DispBeamColumn2D`/`ForceBeamColumn2D`/`ZeroLengthSection` + `PDelta2D`）· 动力时程（`Newmark` / `HHT` / `TRBDF2`、节点/单元质量、`rayleigh`（4 项）、`uniformExcitation`、`Path`/`Trig`、`loadConst`/`setTime`）· 诊断与记录（`a.iterations()`/`a.testNorms()`/`a.time`、`recorder`、`massMatrix()`）。里程碑报告：[`../MILESTONE-M1.md`](../MILESTONE-M1.md) · [`../MILESTONE-M2.md`](../MILESTONE-M2.md) · [`../MILESTONE-M3.md`](../MILESTONE-M3.md)。
-连续体（M4）、插件 / JSON（M6）、`EnvelopeRecorder`、3D 梁 / 纤维梁单元质量、二进制矩阵导出等在后续里程碑加入。
+连续体（M4）、插件 / JSON（M6）、3D 梁 / 纤维梁单元质量、更多 recorder 字段等在后续里程碑加入。
 别的类（纤维梁单元、`Concrete02`/`Steel02`、连续体、recorder、JSON、插件）在后续里程碑加入；文档里会标 `M2+` / `M3+`。
 
 **版本**：

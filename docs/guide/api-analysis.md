@@ -185,7 +185,7 @@ K_eff = K_t + a0 M + a1 C ，  R = P − (M a + C v + f_int(u))
 - **HHT-α**（M3-05）：`γ = 1.5 − alpha`、`β = (2 − alpha)²/4`；平衡 `M a + [alpha·C v + (1−alpha)·C v_n] + [alpha·f_{n+1} + (1−alpha)·f_n] = alpha·P_{n+1} + (1−alpha)·P_n`（`f_n` 步首装配；`alpha = 1` 与 Newmark 平均加速度法等价）；反力按最终状态 `f_int + M a + C v − P_{n+1}`。
 - **TRBDF2**（M3-05）：不做子步，交替整步「梯形」（= Newmark(0.5, 0.25)；第 1 步、`dt` 变化或 `time = 0` 后）与「BDF2」：`u_{n+1} = (4/3)u_n − (1/3)u_{n−1} + (2/3)dt·v_{n+1}`、`v_{n+1} = (4/3)v_n − (1/3)v_{n−1} + (2/3)dt·a_{n+1}`（`k_h = 3/(2dt)`，`K_eff = K_t + k_h² M + k_h C`）。奇偶与历史跨 `a.run(...)` 调用持续（`a.run(1)` 循环 ≡ `a.run(n)`）；失败步不推进；插入非 TRBDF2 步 / 新 `Model` 后从梯形重开。
 - **Rayleigh 4 项**（M3-05）：`K_t` = 每次迭代的当前切线；`K_0` = 段首切线（装配一次后保持）；`K_c` = 上一收敛步切线（每成功步后刷新）；均缓存在 `Session` 上、`m.rayleigh(...)` 重置；只有对应系数非 0 时才装配。
-- 未实现（M3 遗留后续）：3D 梁 / 纤维梁 / `ZeroLengthSection` 的单元质量；`EnvelopeRecorder`；二进制矩阵导出。
+- 未实现（M3 遗留后续）：3D 梁 / 纤维梁 / `ZeroLengthSection` 的单元质量。
 
 ## 地震动激励与时程序列（M3-03）
 
@@ -211,7 +211,7 @@ m.setTime(2.0);                                          // 只改时间
 
 > 已知差异：OpenSees 3.8 在 `UniformExcitation` 下对**梁单元质量**给 `2·M_el·r`（Truss 单元质量为 `1×`）；fea.js 统一按 `−(M_node+M_el)·r`（物理一致），不跟随。
 
-## 记录器 `recorder` 与质量矩阵导出（M3-04）
+## 记录器 `recorder` / `envelopeRecorder` 与矩阵导出（M3-04 · M3-06）
 
 ```js
 // 节点记录器：response = "disp"（默认）| "vel" | "accel" | "reaction"
@@ -228,23 +228,40 @@ rDisp.times();            // Float64Array —— 对应时刻（= 该步后的�
 rDisp.toCSV();            // "time,value\n0.05,…\n0.1,…\n0.15,…\n"
 rDisp.clear();            // 清空历史（记录器仍挂在模型上，后续步继续记录）
 
+// 包络记录器（M3-06）：只保留极值与首次达到时刻（不存逐 step 历史）
+const eUx = m.envelopeRecorder({ node: n2, dof: "ux", response: "disp" });
+const eAx = m.envelopeRecorder({ element: el, field: "axialForce" });
+eUx.max(); eUx.maxTime(); eUx.min(); eUx.minTime(); eUx.absMax(); eUx.absMaxTime();
+eUx.length;   // 成功步样本数
+eUx.clear();  // 清空包络（后续步继续记录）
+
 // 质量矩阵导出（与 systemMatrix() 同形：COO）
 const mm = m.massMatrix();   // { n, values: Float64Array, rowIndices: Uint32Array, colIndices: Uint32Array }
+// 二进制 COO（M3-06）：systemMatrix({ binary: true }) / massMatrix({ binary: true }) → ArrayBuffer
+const kbuf = m.systemMatrix({ binary: true });
+// 布局（little-endian）：u32 n | u32 nnz | f64 values[nnz] | u32 rows[nnz] | u32 cols[nnz]
+// 总长 8 + 16·nnz；values 起始偏移 8（8 字节对齐），rows 偏移 8+8·nnz，cols 偏移 8+12·nnz
+const nnz = new DataView(kbuf).getUint32(4, true);
+const kvals = new Float64Array(kbuf, 8, nnz);
 ```
 
 | 入口 | 说明 |
 |---|---|
 | `m.recorder({ node, dof, response? })` | 节点记录器：`node` 为 `Node` 句柄；`dof` 为 dof 名（`"ux"`/`"uy"`/`"rz"`…）或 1-based 序号；`response` ∈ `"disp"`（默认）/ `"vel"` / `"accel"` / `"reaction"`。记录的是**已提交**（commit 后）的值：`disp()` / `vel()` / `accel()` / `reaction()[dof]` |
 | `m.recorder({ element, field })` | 单元记录器：`element` 为 `addElement()` 返回的 `ElementRef`；当前仅 `field: "axialForce"`（等价 `el.axialForce()`）。其余字段（`basicForce` / `sectionForce` 等）→ `badArgs` |
+| `m.envelopeRecorder({ node, dof, response? })` | 包络记录器（M3-06）：选项/校验同 `m.recorder(...)`；每个成功步更新极值（不存历史）。`max()` / `min()` / `absMax()`（`|v|` 最大样本值本身，带符号）与对应 `maxTime()` / `minTime()` / `absMaxTime()`（**首次**达到时刻；并列保留首次；无有限样本 → `NaN`）；`length` = 成功步数；`clear()` 清空 |
+| `m.envelopeRecorder({ element, field })` | 单元包络记录器：当前仅 `field: "axialForce"`（同 `recorder`） |
+| `EnvelopeRecorder` | `max()` / `min()` / `maxTime()` / `minTime()` / `absMax()` / `absMaxTime()` → `number`；`length` → `number`；`clear()` → `void` |
 | `Recorder` | `values()` → `Float64Array`；`times()` → `Float64Array`；`length` → `number`（已记录步数）；`toCSV()` → `string`（表头 `time,value` + 每步一行，最短往返精度）；`clear()` → `void` |
-| `m.massMatrix()` | 全局质量矩阵 COO（**完整 dof**，与 `systemMatrix()` 同形）：`M` = 节点对角质量 + 单元质量（M3-02） |
-| `m.systemMatrix()` | 全局切线刚度 `K` COO（M1，语义不变）——`K`/`M` 即「矩阵导出」 |
+| `m.massMatrix()` | 全局质量矩阵 COO（**完整 dof**，与 `systemMatrix()` 同形）：`M` = 节点对角质量 + 单元质量（M3-02）；`m.massMatrix({ binary: true })` → `ArrayBuffer`（M3-06，布局见上） |
+| `m.systemMatrix()` | 全局切线刚度 `K` COO（M1，语义不变）——`K`/`M` 即「矩阵导出」；`m.systemMatrix({ binary: true })` → `ArrayBuffer`（M3-06） |
 
 - 记录时机：每一步成功完成（状态已 commit、`time` 已更新）后自动记录；失败步（回滚）不记录、不占位。
 - 校验：`node` 与 `element` 必须二选一；`dof` 仅节点记录器、`field` 仅单元记录器（混用/缺项/未知键/未知 `response`/未知 `field`/错类型句柄 → `badArgs`；节点或单元不存在 → `notFound`；`dof` 越界 → `badArgs`）。
 - 记录器挂在模型（Session）上，跨多次 `a.run` / 多个 Analysis 持续累积；`clear()` 只清历史不清挂载。
 - 记录器值来自节点/单元当前（已提交）状态，所以 `run` 之后再查询 `n.disp()` 与 `rDisp.values().at(-1)` 一致。
-- 暂未提供：`EnvelopeRecorder` / 其它单元字段 / 文件或二进制 sink（浏览器的「导出」即 `values()`/`toCSV()`/`massMatrix()`/`systemMatrix()` 返回值，由调用方自行落盘）。
+- 二进制导出（M3-06）：`m.systemMatrix({ binary: true })` / `m.massMatrix({ binary: true })` → `ArrayBuffer`（COO little-endian：`u32 n | u32 nnz | f64 values[nnz] | u32 rows[nnz] | u32 cols[nnz]`，总长 `8 + 16·nnz`；`values` 偏移 8；无参/`{}`/`{ binary: false }` 仍返回 COO 对象）。`m.massMatrix` 二进制沿用非有限校验 → `nonFinite`。
+- 暂未提供：更多单元字段（`basicForce` / `sectionForce` …）/ 多 dof 记录 / 文件 sink（浏览器的「导出」即返回值，由调用方自行落盘）。
 
 ## 错误速查
 
@@ -296,7 +313,7 @@ res.iterations;   // 本步实际迭代次数（数组，长度 = steps）
 ## 还没做的（后续）
 
 - 3D 梁 / 纤维梁 / `ZeroLengthSection` 的单元质量
-- `recorder` 更多类型：`EnvelopeRecorder`、位移/速度/加速度以外的单元字段（`basicForce` / `sectionForce`…）、文件/二进制 sink
-- `systemMatrix` / `massMatrix` 的二进制（ArrayBuffer）导出
+- `recorder` 更多类型：位移/速度/加速度以外的单元字段（`basicForce` / `sectionForce`…）、多 dof 记录、采样定时器、文件 sink（写盘由调用方处理）
+- 矩阵导出的其它稀疏格式（CSR / dense）
 - `numberer: "rcm"` 真正重编号 → **暂缓**（现在固定按 tag 升序 = plain）
 - `constraints` 选项（`plain` 之外）→ 以后

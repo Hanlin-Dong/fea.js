@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use feajs_api::{
-    Algorithm, Hht as CoreHht, IntegrationRule, Integrator, Linear3D as CoreLinear3D,
+    Algorithm, Envelope, Hht as CoreHht, IntegrationRule, Integrator, Linear3D as CoreLinear3D,
     Newmark as CoreNewmark, NodeResponse, Rayleigh as CoreRayleigh, RecorderSpec, RunStats,
     Session, TransientIntegrator,
 };
@@ -592,11 +592,23 @@ impl Model {
         self.inner.borrow().reactions()
     }
 
-    /// `m.systemMatrix() → { n, values: Float64Array, rowIndices: Uint32Array, colIndices: Uint32Array }`
+    /// `m.systemMatrix(opts?) → COO 对象 | ArrayBuffer`（M3-04 / M3-06）
     ///
     /// 全局切线刚度（完整 dof，未消去约束；dof 编号 = 节点 tag 升序 × ndf）。基于当前位移状态。
+    /// - 无参 / `{}` / `{ binary: false }` → `{ n, values, rowIndices, colIndices }`；
+    /// - `{ binary: true }` → `ArrayBuffer`（二进制 COO：`u32 n | u32 nnz | f64 values[nnz] | u32 rows[nnz] | u32 cols[nnz]`，
+    ///   little-endian；`Float64Array(buf, 8, nnz)` / `Uint32Array(buf, 8+8nnz, nnz)` / `Uint32Array(buf, 8+12nnz, nnz)`）。
+    /// 未知键 / `binary` 非布尔 / opts 非对象 → `badArgs`。
     #[wasm_bindgen(js_name = systemMatrix)]
-    pub fn system_matrix(&self) -> Result<JsValue, JsValue> {
+    pub fn system_matrix(&self, opts: Option<JsValue>) -> Result<JsValue, JsValue> {
+        if parse_binary_flag(&opts, "systemMatrix")? {
+            let bytes = self
+                .inner
+                .borrow_mut()
+                .system_matrix_binary()
+                .map_err(to_js_err)?;
+            return Ok(js_sys::Uint8Array::from(bytes.as_slice()).buffer().into());
+        }
         let (n, trip) = self.inner.borrow_mut().system_matrix().map_err(to_js_err)?;
         let rows: Vec<u32> = trip.iter().map(|t| t.0 as u32).collect();
         let cols: Vec<u32> = trip.iter().map(|t| t.1 as u32).collect();
@@ -621,11 +633,20 @@ impl Model {
         Ok(obj.into())
     }
 
-    /// `m.massMatrix() → { n, values: Float64Array, rowIndices: Uint32Array, colIndices: Uint32Array }`（M3-04）
+    /// `m.massMatrix(opts?) → COO 对象 | ArrayBuffer`（M3-04 / M3-06）
     ///
     /// 全局质量矩阵 COO（完整 dof；`M` = 节点对角质量 + 单元质量；与 `systemMatrix()` 同形）。
+    /// `{ binary: true }` → 与 `systemMatrix({ binary: true })` 同布局的 `ArrayBuffer`（含有限性校验 → `nonFinite`）。
     #[wasm_bindgen(js_name = massMatrix)]
-    pub fn mass_matrix(&self) -> Result<JsValue, JsValue> {
+    pub fn mass_matrix(&self, opts: Option<JsValue>) -> Result<JsValue, JsValue> {
+        if parse_binary_flag(&opts, "massMatrix")? {
+            let bytes = self
+                .inner
+                .borrow_mut()
+                .mass_matrix_binary()
+                .map_err(to_js_err)?;
+            return Ok(js_sys::Uint8Array::from(bytes.as_slice()).buffer().into());
+        }
         let (n, trip) = self.inner.borrow_mut().mass_matrix().map_err(to_js_err)?;
         let rows: Vec<u32> = trip.iter().map(|t| t.0 as u32).collect();
         let cols: Vec<u32> = trip.iter().map(|t| t.1 as u32).collect();
@@ -657,38 +678,72 @@ impl Model {
     /// 每个成功步（commit 与 `time` 更新之后）自动记 `(time, value)`。未知键 / 非法 dof / 未知 response / 非法 field → `badArgs`。
     #[wasm_bindgen(js_name = recorder)]
     pub fn recorder(&self, opts: JsValue) -> Result<Recorder, JsValue> {
+        let spec = self.parse_recorder_spec(&opts, "recorder")?;
+        let index = self
+            .inner
+            .borrow_mut()
+            .add_recorder(spec)
+            .map_err(to_js_err)?;
+        Ok(Recorder {
+            model: Rc::clone(&self.inner),
+            index,
+        })
+    }
+
+    /// `m.envelopeRecorder(opts) → EnvelopeRecorder`（M3-06 包络记录器）
+    ///
+    /// 选项形状 / 校验同 `m.recorder(opts)`（`{ node, dof, response? }` 或 `{ element, field: "axialForce" }`）；
+    /// 每个成功步更新 `max / min / absMax` 与首次达到时刻（不保留逐 step 历史）。
+    #[wasm_bindgen(js_name = envelopeRecorder)]
+    pub fn envelope_recorder(&self, opts: JsValue) -> Result<EnvelopeRecorder, JsValue> {
+        let spec = self.parse_recorder_spec(&opts, "envelopeRecorder")?;
+        let index = self
+            .inner
+            .borrow_mut()
+            .add_envelope_recorder(spec)
+            .map_err(to_js_err)?;
+        Ok(EnvelopeRecorder {
+            model: Rc::clone(&self.inner),
+            index,
+        })
+    }
+}
+
+impl Model {
+    /// 解析 `recorder` / `envelopeRecorder` 共用选项 → `RecorderSpec`（M3-04/M3-06）。
+    fn parse_recorder_spec(&self, opts: &JsValue, label: &str) -> Result<RecorderSpec, JsValue> {
         check_opts_keys(
-            &opts,
-            "recorder",
+            opts,
+            label,
             &["node", "dof", "response", "element", "field"],
         )
         .map_err(to_js_err)?;
-        let node_js = get_prop(&opts, "node");
-        let el_js = get_prop(&opts, "element");
+        let node_js = get_prop(opts, "node");
+        let el_js = get_prop(opts, "element");
         let spec = match (node_js, el_js) {
             (Some(_), Some(_)) | (None, None) => {
-                return Err(to_js_err(FeaError::bad_args(
-                    "recorder: give exactly one of \"node\" or \"element\"",
-                )))
+                return Err(to_js_err(FeaError::bad_args(format!(
+                    "{label}: give exactly one of \"node\" or \"element\""
+                ))))
             }
             (Some(nj), None) => {
-                if get_prop(&opts, "field").is_some() {
-                    return Err(to_js_err(FeaError::bad_args(
-                        "recorder: option \"field\" is only valid with \"element\"",
-                    )));
+                if get_prop(opts, "field").is_some() {
+                    return Err(to_js_err(FeaError::bad_args(format!(
+                        "{label}: option \"field\" is only valid with \"element\""
+                    ))));
                 }
-                let node = node_tag_from(&nj, "recorder: node").map_err(to_js_err)?;
+                let node = node_tag_from(&nj, &format!("{label}: node")).map_err(to_js_err)?;
                 let (ndm, ndf) = {
                     let b = self.inner.borrow();
                     (b.domain.ndm, b.domain.ndf)
                 };
-                let dof_js = get_prop(&opts, "dof").ok_or_else(|| {
-                    to_js_err(FeaError::bad_args(
-                        "recorder: option \"dof\" is required for a node recorder",
-                    ))
+                let dof_js = get_prop(opts, "dof").ok_or_else(|| {
+                    to_js_err(FeaError::bad_args(format!(
+                        "{label}: option \"dof\" is required for a node recorder"
+                    )))
                 })?;
                 let dof = single_dof(&dof_js, ndm, ndf).map_err(to_js_err)?;
-                let response = match get_prop(&opts, "response") {
+                let response = match get_prop(opts, "response") {
                     None => NodeResponse::Disp,
                     Some(v) => match v.as_string().as_deref() {
                         Some("disp") => NodeResponse::Disp,
@@ -696,9 +751,9 @@ impl Model {
                         Some("accel") => NodeResponse::Accel,
                         Some("reaction") => NodeResponse::Reaction,
                         _ => {
-                            return Err(to_js_err(FeaError::bad_args(
-                                "recorder: response must be \"disp\" | \"vel\" | \"accel\" | \"reaction\"",
-                            )))
+                            return Err(to_js_err(FeaError::bad_args(format!(
+                                "{label}: response must be \"disp\" | \"vel\" | \"accel\" | \"reaction\""
+                            ))))
                         }
                     },
                 };
@@ -709,38 +764,31 @@ impl Model {
                 }
             }
             (None, Some(ej)) => {
-                if get_prop(&opts, "dof").is_some() || get_prop(&opts, "response").is_some() {
-                    return Err(to_js_err(FeaError::bad_args(
-                        "recorder: \"dof\"/\"response\" are only valid with \"node\"",
-                    )));
+                if get_prop(opts, "dof").is_some() || get_prop(opts, "response").is_some() {
+                    return Err(to_js_err(FeaError::bad_args(format!(
+                        "{label}: \"dof\"/\"response\" are only valid with \"node\""
+                    ))));
                 }
-                let element = element_tag_from(&ej, "recorder: element").map_err(to_js_err)?;
-                let field = get_prop(&opts, "field")
+                let element =
+                    element_tag_from(&ej, &format!("{label}: element")).map_err(to_js_err)?;
+                let field = get_prop(opts, "field")
                     .and_then(|f| f.as_string())
                     .ok_or_else(|| {
-                        to_js_err(FeaError::bad_args(
-                            "recorder: option \"field\" is required for an element recorder",
-                        ))
+                        to_js_err(FeaError::bad_args(format!(
+                            "{label}: option \"field\" is required for an element recorder"
+                        )))
                     })?;
                 match field.as_str() {
                     "axialForce" => RecorderSpec::ElementAxial { element },
                     other => {
                         return Err(to_js_err(FeaError::bad_args(format!(
-                            "recorder: unknown field {other:?} (supported: \"axialForce\")"
+                            "{label}: unknown field {other:?} (supported: \"axialForce\")"
                         ))))
                     }
                 }
             }
         };
-        let index = self
-            .inner
-            .borrow_mut()
-            .add_recorder(spec)
-            .map_err(to_js_err)?;
-        Ok(Recorder {
-            model: Rc::clone(&self.inner),
-            index,
-        })
+        Ok(spec)
     }
 }
 
@@ -2041,6 +2089,33 @@ impl Analysis {
     }
 }
 
+/// 解析矩阵导出选项 `opts?`：`undefined`/`null`/`{}` → `false`；`{ binary: boolean }`；其他 → `badArgs`。
+fn parse_binary_flag(opts: &Option<JsValue>, what: &str) -> Result<bool, JsValue> {
+    let Some(o) = opts else { return Ok(false) };
+    if o.is_undefined() || o.is_null() {
+        return Ok(false);
+    }
+    if !o.is_object() || js_sys::Array::is_array(o) {
+        return Err(to_js_err(FeaError::bad_args(format!(
+            "{what}: options must be an object (e.g. {{ binary: true }})"
+        ))));
+    }
+    check_opts_keys(o, what, &["binary"]).map_err(to_js_err)?;
+    match get_prop(o, "binary") {
+        None => Ok(false),
+        Some(v) => {
+            if v.is_undefined() {
+                return Ok(false);
+            }
+            v.as_bool().ok_or_else(|| {
+                to_js_err(FeaError::bad_args(format!(
+                    "{what}: option \"binary\" must be a boolean"
+                )))
+            })
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Recorder（M3-04）
 // ---------------------------------------------------------------------------
@@ -2104,6 +2179,79 @@ impl Recorder {
         if let Some(r) = self.model.borrow_mut().recorders.get_mut(self.index) {
             r.times.clear();
             r.values.clear();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// EnvelopeRecorder（M3-06）
+// ---------------------------------------------------------------------------
+
+/// `m.envelopeRecorder(...)` 的返回值：包络极值与首次达到时刻（M3-06）。
+/// 无有限样本时数值 getter 返回 `NaN`；`length` = 已记录成功步数。
+#[wasm_bindgen]
+pub struct EnvelopeRecorder {
+    model: Rc<RefCell<Session>>,
+    index: usize,
+}
+
+impl EnvelopeRecorder {
+    fn with<R>(&self, f: impl FnOnce(&Envelope) -> R, default: R) -> R {
+        self.model
+            .borrow()
+            .envelopes
+            .get(self.index)
+            .map(f)
+            .unwrap_or(default)
+    }
+}
+
+#[wasm_bindgen]
+impl EnvelopeRecorder {
+    /// `env.max() → number`（最大样本值；无有限样本 → NaN）
+    pub fn max(&self) -> f64 {
+        self.with(|e| e.max, f64::NAN)
+    }
+
+    /// `env.maxTime() → number`（`max` 首次达到时刻）
+    #[wasm_bindgen(js_name = maxTime)]
+    pub fn max_time(&self) -> f64 {
+        self.with(|e| e.max_time, f64::NAN)
+    }
+
+    /// `env.min() → number`（最小样本值；无有限样本 → NaN）
+    pub fn min(&self) -> f64 {
+        self.with(|e| e.min, f64::NAN)
+    }
+
+    /// `env.minTime() → number`（`min` 首次达到时刻）
+    #[wasm_bindgen(js_name = minTime)]
+    pub fn min_time(&self) -> f64 {
+        self.with(|e| e.min_time, f64::NAN)
+    }
+
+    /// `env.absMax() → number`（`|v|` 最大样本值本身，带符号；并列保留首次）
+    #[wasm_bindgen(js_name = absMax)]
+    pub fn abs_max(&self) -> f64 {
+        self.with(|e| e.abs_max, f64::NAN)
+    }
+
+    /// `env.absMaxTime() → number`（`absMax` 首次达到时刻）
+    #[wasm_bindgen(js_name = absMaxTime)]
+    pub fn abs_max_time(&self) -> f64 {
+        self.with(|e| e.abs_max_time, f64::NAN)
+    }
+
+    /// `env.length → number`（已记录成功步数）
+    #[wasm_bindgen(getter)]
+    pub fn length(&self) -> usize {
+        self.with(|e| e.count, 0)
+    }
+
+    /// `env.clear() → void`（清空包络；后续成功步继续记录）
+    pub fn clear(&self) {
+        if let Some(e) = self.model.borrow_mut().envelopes.get_mut(self.index) {
+            e.clear();
         }
     }
 }

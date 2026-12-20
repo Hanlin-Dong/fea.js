@@ -26,11 +26,12 @@ const m = new Model({ ndm: 2, ndf: 2 });
 | `loadConst(opts?)` | `void` | 冻结**调用时已存在**的 Plain / UniformExcitation 模式（M3-03）：`loadConst()` 按当前 `time` 冻结、`time` 不变；`loadConst({ time })` 冻结后把 `time` 设为它。之后这些模式荷载不随 `t` 变（`dP/dt = 0`），`time` 仍可推进；之后新增的模式不冻结 |
 | `setTime(t)` | `void` | 直接设 `time = t`（M3-03）；不改变已冻结的荷载 |
 | `reactions()` | `Float64Array` | 长度 `n_nodes · ndf`，按节点 tag 升序 × dof 顺序；自由 dof 上 ≈ 0，固定 dof 上是支座反力 |
-| `systemMatrix()` | `{ n, values, rowIndices, colIndices }` | 全局切线刚度（**完整 dof**，不消去约束；dof 编号 = 节点 tag 升序 × ndf）。坐标格式稀疏：`values/rowIndices/colIndices` 为 `Float64Array` / `Uint32Array`（同位多条相加） |
-| `massMatrix()` | `{ n, values, rowIndices, colIndices }` | 全局**质量矩阵** `M` COO（M3-04；与 `systemMatrix()` 同形）：节点对角质量 + 单元质量（M3-02）。`n = n_nodes · ndf` |
+| `systemMatrix()` | `{ n, values, rowIndices, colIndices }` | 全局切线刚度（**完整 dof**，不消去约束；dof 编号 = 节点 tag 升序 × ndf）。坐标格式稀疏：`values/rowIndices/colIndices` 为 `Float64Array` / `Uint32Array`（同位多条相加）；`systemMatrix({ binary: true })` → `ArrayBuffer`（M3-06，COO 字节布局） |
+| `massMatrix()` | `{ n, values, rowIndices, colIndices }` | 全局**质量矩阵** `M` COO（M3-04；与 `systemMatrix()` 同形）：节点对角质量 + 单元质量（M3-02）。`n = n_nodes · ndf`；`massMatrix({ binary: true })` → `ArrayBuffer`（M3-06） |
 | `recorder(opts)` | `Recorder` | 记录器（M3-04）。节点：`{ node, dof, response? }`（`response` = `"disp"`（默认）/`"vel"`/`"accel"`/`"reaction"`）；单元：`{ element, field: "axialForce" }`。每个成功步自动记 `(time, value)`；返回 `Recorder`：`values()` → `Float64Array`、`times()` → `Float64Array`、`length`、`toCSV()` → `string`、`clear()`。非法选项/错类型句柄 → `badArgs`；节点或单元不存在 → `notFound`。详见 [api-analysis](api-analysis.md) |
+| `envelopeRecorder(opts)` | `EnvelopeRecorder` | 包络记录器（M3-06）：选项/校验同 `recorder(opts)`；每个成功步更新 `max()`/`min()`/`absMax()` 与首次达到时刻 `maxTime()`/`minTime()`/`absMaxTime()`（无样本 → `NaN`）；`length`、`clear()` |
 
-> **还没做的**：`numberer` / `constraints` 选项（传了 → `unimplemented`）；`recorder` 更多字段/`EnvelopeRecorder`、`toJSON` / `dispose` 等 —— 见 [02 开发计划](../../02-feajs-开发计划.md) 里程碑。
+> **还没做的**：`numberer` / `constraints` 选项（传了 → `unimplemented`）；`recorder` 更多单元字段、`toJSON` / `dispose` 等 —— 见 [02 开发计划](../../02-feajs-开发计划.md) 里程碑。
 
 ### 示例
 

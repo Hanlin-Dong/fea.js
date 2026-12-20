@@ -21,6 +21,7 @@
 | [`uniform_excitation.js`](uniform_excitation.js) | **M3-03** · 地震动激励：`uniformExcitation` + `Path` / `Trig`（SDOF，dt=0.05，12 步） | `tests/js/l3_excitation.test.ts` | `tests/golden/L3_excitation.json` |
 | [`diagnostics_recorder.js`](diagnostics_recorder.js) | **M3-04** · 诊断（`a.iterations()` / `a.testNorms()` / `a.time`）· `m.recorder(...)`（disp / vel / axialForce，`toCSV()`）· `m.massMatrix()` | `tests/js/l3_diagnostics.test.ts` | —（解析值） |
 | [`hht_trbdf2_rayleigh.js`](hht_trbdf2_rayleigh.js) | **M3-05** · 积分器对比：`HHT({ alpha: 0.9 })` / `TRBDF2()` vs `Newmark()` + Rayleigh 4 项（αM / βK / βKinit / βKcomm；SDOF，dt=0.05，40 步） | `tests/js/l3_integrators.test.ts` | `tests/golden/L3_integrators.json` |
+| [`envelope_export.js`](envelope_export.js) | **M3-06** · `envelopeRecorder`（`max/min/absMax` + 首次时刻，节点 & 单元轴力）+ 二进制矩阵导出 `systemMatrix({ binary: true })` / `massMatrix({ binary: true })`（ArrayBuffer，COO） | `tests/js/l3_envelope_export.test.ts` | —（字节布局自洽） |
 
 ## 运行
 
@@ -46,6 +47,7 @@ node examples/beam2d_mass_newmark.js
 node examples/uniform_excitation.js
 node examples/diagnostics_recorder.js
 node examples/hht_trbdf2_rayleigh.js
+node examples/envelope_export.js
 ```
 
 ## 预期输出
