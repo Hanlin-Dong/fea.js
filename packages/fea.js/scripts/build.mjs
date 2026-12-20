@@ -164,7 +164,7 @@ import * as wasm from "./wasm-node/feajs_wasm.js";
 ${fixShim}
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, Linear, NewtonRaphson, ModifiedNewton, Recorder, PlainPattern, Analysis, ElementRef, version } = wasm;
+export const { Elastic, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, PlainPattern, Analysis, ElementRef, version } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
 `,
 );
@@ -178,7 +178,7 @@ ${fixShim}
 export { init };
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, Linear, NewtonRaphson, ModifiedNewton, Recorder, PlainPattern, Analysis, ElementRef, version } = wasm;
+export const { Elastic, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, PlainPattern, Analysis, ElementRef, version } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
 `,
 );
@@ -193,7 +193,7 @@ export declare class Model {
   addElement(el: Truss | ElasticBeamColumn2D | ElasticBeamColumn3D | ZeroLengthSection | DispBeamColumn2D | ForceBeamColumn2D): ElementRef;
   plainPattern(series?: LinearSeries | ConstantSeries | Path | Trig): PlainPattern;
   analysis(kind: "static", opts?: { solver?: SolverName; integrator?: LoadControl | DisplacementControl; algorithm?: Linear | NewtonRaphson | ModifiedNewton }): Analysis;
-  analysis(kind: "transient", opts: { dt: number; solver?: SolverName; integrator?: Newmark; algorithm?: Linear | NewtonRaphson | ModifiedNewton }): Analysis;
+  analysis(kind: "transient", opts: { dt: number; solver?: SolverName; integrator?: Newmark | HHT | TRBDF2; algorithm?: Linear | NewtonRaphson | ModifiedNewton }): Analysis;
   rayleigh(opts: { alphaM?: number; betaK?: number; betaKinit?: number; betaKcomm?: number }): void;
   uniformExcitation(opts: { direction: number | "ux" | "uy" | "uz"; series: LinearSeries | ConstantSeries | Path | Trig }): void;
   loadConst(opts?: { time?: number }): void;
@@ -376,6 +376,15 @@ export declare class Newmark {
   readonly gamma: number;
   readonly beta: number;
   readonly kind: "Newmark";
+}
+export declare class HHT {
+  constructor(opts?: { alpha?: number });
+  readonly alpha: number;
+  readonly kind: "HHT";
+}
+export declare class TRBDF2 {
+  constructor();
+  readonly kind: "TRBDF2";
 }
 export declare class Linear {
   constructor();

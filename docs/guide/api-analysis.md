@@ -16,7 +16,7 @@ const a = m.analysis("static", { solver: "bandSPD" });
 > `opts.numberer` / `opts.constraints`：未实现 → `unimplemented`（不会静默忽略）。
 > **未知选项键**（不在 `solver` / `integrator` / `algorithm` / `numberer` / `constraints`，以及仅 transient 的 `dt` 之内）→ `FeaError("badArgs")`（不看值是否为 `undefined`，一律拒绝）。
 > 未知 solver 字符串 / 未知 `integrator` / `algorithm` 类型 → `FeaError("badArgs")`；
-> 已知但未实现（`HHT` / `TRBDF2` / `KrylovNewton` …）→ `unimplemented`；`DisplacementControl`（M2-03）与 `Newmark`（M3-01）已支持（见下）。
+> 已知但未实现（`KrylovNewton` …）→ `unimplemented`；`DisplacementControl`（M2-03）· `Newmark`（M3-01）· `HHT` / `TRBDF2`（M3-05）已支持（见下）。
 
 ```js
 const a = m.analysis("static", {
@@ -145,7 +145,7 @@ m.systemMatrix();       // { n, values, rowIndices, colIndices } 全局切线刚
   固定 dof 上 = 支座反力；自由 dof 上 ≈ 0（数值误差 ~1e-14）。
 - 平衡检查：`Σ reactions + Σ applied loads = 0`。
 
-## 动力时程（`transient`，M3-01）
+## 动力时程（`transient`，M3-01 · M3-05）
 
 ```js
 const a = m.analysis("transient", {
@@ -159,10 +159,12 @@ const res = a.run(1);   // 1 步：t += dt；res = { ok, steps, iterations, time
 | 入口 | 说明 |
 |---|---|
 | `new Newmark({ gamma?, beta? })` | 默认 `0.5, 0.25`；getters `gamma beta kind="Newmark"`。校验：有限 → 否则 `nonFinite`；`beta > 0`、`gamma ≥ 0` → 否则 `badArgs` |
+| `new HHT({ alpha? })`（M3-05） | HHT-α；`alpha ∈ [0, 1]` 默认 `0.9`（`alpha = 1` ≡ 平均加速度法 / Newmark）；getters `alpha kind="HHT"`；非有限 → `nonFinite`，越界 / 未知键 → `badArgs` |
+| `new TRBDF2()`（M3-05） | TRBDF2（无选项；传任何键 → `badArgs`）；getter `kind="TRBDF2"` |
 | `n.mass({ ux?, uy?, … })` | 节点**对角质量**（未给 dof = 0；`< 0` → `badArgs`；NaN → `nonFinite`） |
-| `m.rayleigh({ alphaM?, betaK? })` | `C = alphaM·M + betaK·K`（`K` = 当前切线）；`betaKinit`/`betaKcomm` 非 0 → `unimplemented` |
+| `m.rayleigh({ alphaM?, betaK?, betaKinit?, betaKcomm? })` | 4 项均 `≥ 0`、缺省 0：`C = alphaM·M + betaK·K_t + betaKinit·K_0 + betaKcomm·K_c`（`K_t` 当前切线、`K_0` 段首切线、`K_c` 上一收敛步切线；`m.rayleigh(...)` 重置 `K_0`/`K_c` 开新段） |
 | `n.vel()`, `n.accel()` | 速度、加速度（`Float64Array(ndf)`；最近一次提交的值） |
-| `m.analysis("transient", opts)` | `dt` 缺失或 `≤ 0` → `badArgs`；`integrator` 为 `LoadControl`/`DisplacementControl` → `badArgs`；`HHT`/`TRBDF2` → `unimplemented`；其他未知键 → `badArgs` |
+| `m.analysis("transient", opts)` | `dt` 缺失或 `≤ 0` → `badArgs`；`integrator` 为 `LoadControl`/`DisplacementControl` → `badArgs`；其他未知键 → `badArgs`；`integrator` 缺省 `new Newmark()` |
 | `m.analysis("static", { integrator: new Newmark() })` | `badArgs` |
 
 **Newmark 公式**（`M a_{n+1} + C v_{n+1} + f_int(u_{n+1}) = P(t_{n+1})`）：
@@ -180,7 +182,10 @@ K_eff = K_t + a0 M + a1 C ，  R = P − (M a + C v + f_int(u))
 - 任何失败 → `FeaError`（`convergence` / `singular` / `nonFinite` …），节点 disp/vel/accel、材料/截面状态、单元查询缓存、`time` 全部回滚到上一收敛步；可继续 `run`。
 - `ConstantSeries`：荷载恒定；`LinearSeries`：按 `t_new` 线性增长。
 - 质量矩阵 `M` = 节点对角质量（`Node.mass`）+ 单元质量（M3-02：`Truss` / `ElasticBeamColumn2D` 的 `rho` + `consistent`，`m = rho·A·L`）；`C = αM·M + βK·K` 统一作用于总 `M`（含 Truss 单元质量；OpenSees 的 Truss 单元质量不吃 αM/βK，属其特有行为，未跟随）。
-- 未实现：`HHT`/`TRBDF2`、`betaKinit`/`betaKcomm`。
+- **HHT-α**（M3-05）：`γ = 1.5 − alpha`、`β = (2 − alpha)²/4`；平衡 `M a + [alpha·C v + (1−alpha)·C v_n] + [alpha·f_{n+1} + (1−alpha)·f_n] = alpha·P_{n+1} + (1−alpha)·P_n`（`f_n` 步首装配；`alpha = 1` 与 Newmark 平均加速度法等价）；反力按最终状态 `f_int + M a + C v − P_{n+1}`。
+- **TRBDF2**（M3-05）：不做子步，交替整步「梯形」（= Newmark(0.5, 0.25)；第 1 步、`dt` 变化或 `time = 0` 后）与「BDF2」：`u_{n+1} = (4/3)u_n − (1/3)u_{n−1} + (2/3)dt·v_{n+1}`、`v_{n+1} = (4/3)v_n − (1/3)v_{n−1} + (2/3)dt·a_{n+1}`（`k_h = 3/(2dt)`，`K_eff = K_t + k_h² M + k_h C`）。奇偶与历史跨 `a.run(...)` 调用持续（`a.run(1)` 循环 ≡ `a.run(n)`）；失败步不推进；插入非 TRBDF2 步 / 新 `Model` 后从梯形重开。
+- **Rayleigh 4 项**（M3-05）：`K_t` = 每次迭代的当前切线；`K_0` = 段首切线（装配一次后保持）；`K_c` = 上一收敛步切线（每成功步后刷新）；均缓存在 `Session` 上、`m.rayleigh(...)` 重置；只有对应系数非 0 时才装配。
+- 未实现（M3 遗留后续）：3D 梁 / 纤维梁 / `ZeroLengthSection` 的单元质量；`EnvelopeRecorder`；二进制矩阵导出。
 
 ## 地震动激励与时程序列（M3-03）
 
@@ -248,7 +253,8 @@ const mm = m.massMatrix();   // { n, values: Float64Array, rowIndices: Uint32Arr
 | `m.analysis("transient")`（缺 `dt`） | `badArgs` |
 | `m.analysis("static", { solver: "nope" })` | `badArgs` |
 | `m.analysis("static", { algorithm: { kind: "KrylovNewton" } })` | `unimplemented` |
-| `m.analysis("static", { integrator: { kind: "Newmark" } })` | `badArgs`（Newmark 只用于 transient） |
+| `m.analysis("static", { integrator: { kind: "Newmark" } })`（或 `new HHT()` / `new TRBDF2()`） | `badArgs`（时程积分器只用于 transient） |
+| `new HHT({ alpha: 1.5 })` / `new HHT({ alpha: NaN })` / `new TRBDF2({ any: 1 })` | `badArgs` / `nonFinite` / `badArgs` |
 | `m.analysis("static", { dt: 0.1 })` | `badArgs`（`dt` 只用于 transient） |
 | `m.analysis("static", { bogus: 1 })` | `badArgs`（未知选项，不静默忽略） |
 | `m.analysis("static", { numberer: "rcm" })` / `{ constraints: "plain" }` | `unimplemented`（rcm 暂缓） |
@@ -289,7 +295,7 @@ res.iterations;   // 本步实际迭代次数（数组，长度 = steps）
 
 ## 还没做的（后续）
 
-- `HHT` / `TRBDF2` 积分器；3D 梁 / 纤维梁的单元质量
+- 3D 梁 / 纤维梁 / `ZeroLengthSection` 的单元质量
 - `recorder` 更多类型：`EnvelopeRecorder`、位移/速度/加速度以外的单元字段（`basicForce` / `sectionForce`…）、文件/二进制 sink
 - `systemMatrix` / `massMatrix` 的二进制（ArrayBuffer）导出
 - `numberer: "rcm"` 真正重编号 → **暂缓**（现在固定按 tag 升序 = plain）

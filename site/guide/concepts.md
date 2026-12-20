@@ -71,7 +71,7 @@ err.message // 可读信息
 | `notFound` | 找不到对象（节点/单元） | `Truss` 引用了不存在的节点 |
 | `nonFinite` | 输入或中间量 `NaN`/`Inf` | `m.addNode(3, NaN, 0)` |
 | `singular` | 线性方程组奇异（如约束不足） | 无约束模型的 `run(1)` |
-| `unimplemented` | 功能/选项存在但尚未实现 | `m.analysis("static", { numberer: "rcm" })`、`m.rayleigh({ betaKinit: 1 })` |
+| `unimplemented` | 功能/选项存在但尚未实现 | `m.analysis("static", { numberer: "rcm" })`、`m.analysis("static", { algorithm: { kind: "KrylovNewton" } })` |
 | `convergence` | 迭代不收敛 | Newton / DisplacementControl 达到 `maxIter` |
 | `disposed` | 句柄所属 Model 已失活（保留码） | — |
 | `abiMismatch` · `io` · `other` | 插件 ABI / IO / 其他（保留码） | — |

@@ -10,4 +10,7 @@ pub use static_analysis::{
     assemble_mass_matrix, assemble_tangent, run_disp_ctrl_step, run_newton_step, run_static_step,
     Algorithm, Integrator, RunStats,
 };
-pub use transient::{run_transient_step, Newmark, Rayleigh, TransientContext};
+pub use transient::{
+    run_transient_step, DampingK, Hht, Newmark, Rayleigh, TransientContext, TransientIntegrator,
+    Trbdf2, Trbdf2State,
+};

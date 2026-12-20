@@ -11,8 +11,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use feajs_api::{
-    Algorithm, IntegrationRule, Integrator, Linear3D as CoreLinear3D, Newmark as CoreNewmark,
-    NodeResponse, Rayleigh as CoreRayleigh, RecorderSpec, RunStats, Session,
+    Algorithm, Hht as CoreHht, IntegrationRule, Integrator, Linear3D as CoreLinear3D,
+    Newmark as CoreNewmark, NodeResponse, Rayleigh as CoreRayleigh, RecorderSpec, RunStats,
+    Session, TransientIntegrator,
 };
 use feajs_core::{
     Constant as CoreConstant, FeaError, Linear as CoreLinear, Path as CorePath, TimeSeries,
@@ -248,7 +249,7 @@ impl Model {
     /// `m.analysis("static" | "transient", opts?) → Analysis`
     ///
     /// - `"static"`：`opts = { solver?, integrator?: LoadControl | DisplacementControl, algorithm? }`（默认 `LoadControl(1)`）
-    /// - `"transient"`：`opts = { dt, solver?, integrator?: Newmark, algorithm? }`（`dt` 必填、`> 0`；默认 `new Newmark()`）
+    /// - `"transient"`：`opts = { dt, solver?, integrator?: Newmark | HHT | TRBDF2, algorithm? }`（`dt` 必填、`> 0`；默认 `new Newmark()`）
     /// - 未知选项键 → `badArgs`；`numberer` / `constraints` 识别但未实现 → `unimplemented`（不静默忽略）
     #[wasm_bindgen(js_name = analysis)]
     pub fn analysis(&self, kind: &str, opts: Option<JsValue>) -> Result<Analysis, JsValue> {
@@ -260,8 +261,8 @@ impl Model {
         let is_transient = kind == "transient";
         let mut solver = SolverKind::BandGeneral;
         let mut static_integrator: Option<Integrator> = None;
-        let mut saw_newmark = false;
-        let mut newmark = CoreNewmark::default();
+        let mut saw_transient_integrator: Option<&'static str> = None;
+        let mut transient_integrator = TransientIntegrator::default();
         let mut dt: Option<f64> = None;
         let mut algorithm = Algorithm::Linear;
         let (ndm, ndf) = {
@@ -335,13 +336,19 @@ impl Model {
                         "Newmark" => {
                             let g = opt_f64(&integ, "gamma").map_err(to_js_err)?.unwrap_or(0.5);
                             let b = opt_f64(&integ, "beta").map_err(to_js_err)?.unwrap_or(0.25);
-                            newmark = CoreNewmark::new(g, b).map_err(to_js_err)?;
-                            saw_newmark = true;
+                            let nm = CoreNewmark::new(g, b).map_err(to_js_err)?;
+                            transient_integrator = TransientIntegrator::Newmark(nm);
+                            saw_transient_integrator = Some("Newmark");
                         }
-                        other if ["HHT", "TRBDF2"].contains(&other) => {
-                            return Err(to_js_err(FeaError::Unimplemented(format!(
-                                "integrator {other:?}: only LoadControl / DisplacementControl / Newmark implemented"
-                            ))));
+                        "HHT" => {
+                            let a = opt_f64(&integ, "alpha").map_err(to_js_err)?.unwrap_or(0.9);
+                            let h = CoreHht::new(a).map_err(to_js_err)?;
+                            transient_integrator = TransientIntegrator::Hht(h);
+                            saw_transient_integrator = Some("HHT");
+                        }
+                        "TRBDF2" => {
+                            transient_integrator = TransientIntegrator::Trbdf2(feajs_api::Trbdf2);
+                            saw_transient_integrator = Some("TRBDF2");
                         }
                         other => {
                             return Err(to_js_err(FeaError::bad_args(format!(
@@ -414,7 +421,7 @@ impl Model {
         let flow = if is_transient {
             if static_integrator.is_some() {
                 return Err(to_js_err(FeaError::bad_args(
-                    "analysis: transient requires a Newmark integrator (new Newmark({ gamma, beta }))",
+                    "analysis: transient requires a Newmark / HHT / TRBDF2 integrator (not LoadControl / DisplacementControl)",
                 )));
             }
             let dt = dt.ok_or_else(|| {
@@ -422,12 +429,15 @@ impl Model {
                     "analysis: transient requires option \"dt\" (time step > 0)",
                 ))
             })?;
-            AnalysisKind::Transient { dt, newmark }
+            AnalysisKind::Transient {
+                dt,
+                integrator: transient_integrator,
+            }
         } else {
-            if saw_newmark {
-                return Err(to_js_err(FeaError::bad_args(
-                    "analysis: static requires LoadControl / DisplacementControl integrator (got Newmark)",
-                )));
+            if let Some(kind) = saw_transient_integrator {
+                return Err(to_js_err(FeaError::bad_args(format!(
+                    "analysis: static requires LoadControl / DisplacementControl integrator (got {kind})"
+                ))));
             }
             AnalysisKind::Static {
                 integrator: static_integrator.unwrap_or(Integrator::LoadControl { step: 1.0 }),
@@ -443,8 +453,9 @@ impl Model {
         })
     }
 
-    /// `m.rayleigh({ alphaM?, betaK?, betaKinit?, betaKcomm? })` — Rayleigh 阻尼 `C = alphaM·M + betaK·K`
-    /// （`K` = 当前切线刚度；M3-01。`betaKinit` / `betaKcomm` 未实现 → 传非 0 值 `unimplemented`）。
+    /// `m.rayleigh({ alphaM?, betaK?, betaKinit?, betaKcomm? })` — Rayleigh 阻尼（M3-01/M3-05）
+    /// `C = alphaM·M + betaK·K_t + betaKinit·K_0 + betaKcomm·K_c`（`K_t` 当前切线；`K_0` 段首切线；
+    /// `K_c` 上一收敛步切线；缺省 0）。
     #[wasm_bindgen(js_name = rayleigh)]
     pub fn rayleigh(&self, opts: JsValue) -> Result<(), JsValue> {
         if opts.is_undefined() || opts.is_null() {
@@ -463,31 +474,23 @@ impl Model {
                 let known = matches!(key.as_str(), "alphaM" | "betaK" | "betaKinit" | "betaKcomm");
                 if !known {
                     return Err(to_js_err(FeaError::bad_args(format!(
-                        "rayleigh: unknown option {key:?} (supported: alphaM, betaK)"
+                        "rayleigh: unknown option {key:?} (supported: alphaM, betaK, betaKinit, betaKcomm)"
                     ))));
                 }
             }
         }
         let alpha = opt_f64(&opts, "alphaM").map_err(to_js_err)?.unwrap_or(0.0);
         let beta = opt_f64(&opts, "betaK").map_err(to_js_err)?.unwrap_or(0.0);
-        for key in ["betaKinit", "betaKcomm"] {
-            if let Some(v) = opt_f64(&opts, key).map_err(to_js_err)? {
-                if !v.is_finite() {
-                    return Err(to_js_err(FeaError::NonFinite(format!(
-                        "rayleigh: {key} = {v}"
-                    ))));
-                }
-                if v != 0.0 {
-                    return Err(to_js_err(FeaError::Unimplemented(format!(
-                        "rayleigh option {key:?}: not implemented yet (only alphaM + betaK on the current tangent)"
-                    ))));
-                }
-            }
-        }
-        let r = CoreRayleigh::new(alpha, beta).map_err(to_js_err)?;
+        let beta_init = opt_f64(&opts, "betaKinit")
+            .map_err(to_js_err)?
+            .unwrap_or(0.0);
+        let beta_comm = opt_f64(&opts, "betaKcomm")
+            .map_err(to_js_err)?
+            .unwrap_or(0.0);
+        let r = CoreRayleigh::new(alpha, beta, beta_init, beta_comm).map_err(to_js_err)?;
         self.inner
             .borrow_mut()
-            .set_rayleigh(r.alpha_m, r.beta_k)
+            .set_rayleigh_full(r.alpha_m, r.beta_k, r.beta_k_init, r.beta_k_comm)
             .map_err(to_js_err)
     }
 
@@ -1845,9 +1848,92 @@ impl Newmark {
     }
 }
 
+/// `new HHT({ alpha? })` — HHT-α 时程积分器（M3-05；`alpha ∈ [0, 1]` 默认 `0.9`；`alpha = 1` 等价 Newmark
+/// (0.5, 0.25)，越小数值阻尼越强）。`γ = 1.5 − alpha`，`β = (2 − alpha)²/4`。
+#[wasm_bindgen]
+pub struct HHT {
+    alpha: f64,
+}
+
+#[wasm_bindgen]
+impl HHT {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<HHT, JsValue> {
+        let alpha = if opts.is_undefined() {
+            0.9
+        } else {
+            if opts.is_null() || !opts.is_object() {
+                return Err(to_js_err(FeaError::bad_args(
+                    "HHT: options must be an object (e.g. { alpha: 0.9 })",
+                )));
+            }
+            let obj: &js_sys::Object = opts.unchecked_ref();
+            for k in js_sys::Object::keys(obj).iter() {
+                if let Some(key) = k.as_string() {
+                    if key != "alpha" {
+                        return Err(to_js_err(FeaError::bad_args(format!(
+                            "HHT: unknown option {key:?} (supported: alpha)"
+                        ))));
+                    }
+                }
+            }
+            opt_f64(&opts, "alpha").map_err(to_js_err)?.unwrap_or(0.9)
+        };
+        let h = CoreHht::new(alpha).map_err(to_js_err)?;
+        Ok(HHT { alpha: h.alpha })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn alpha(&self) -> f64 {
+        self.alpha
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "HHT".to_string()
+    }
+}
+
+/// `new TRBDF2()` — TRBDF2 时程积分器（M3-05；无参数；OpenSees 约定：不做子步，交替整步梯形 / BDF2）。
+#[wasm_bindgen]
+pub struct TRBDF2;
+
+#[wasm_bindgen]
+impl TRBDF2 {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<TRBDF2, JsValue> {
+        if !opts.is_undefined() && !opts.is_null() {
+            if !opts.is_object() {
+                return Err(to_js_err(FeaError::bad_args(
+                    "TRBDF2: takes no options (construct as new TRBDF2())",
+                )));
+            }
+            let obj: &js_sys::Object = opts.unchecked_ref();
+            for k in js_sys::Object::keys(obj).iter() {
+                if let Some(key) = k.as_string() {
+                    return Err(to_js_err(FeaError::bad_args(format!(
+                        "TRBDF2: unknown option {key:?} (takes no options)"
+                    ))));
+                }
+            }
+        }
+        Ok(TRBDF2)
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "TRBDF2".to_string()
+    }
+}
+
 enum AnalysisKind {
-    Static { integrator: Integrator },
-    Transient { dt: f64, newmark: CoreNewmark },
+    Static {
+        integrator: Integrator,
+    },
+    Transient {
+        dt: f64,
+        integrator: TransientIntegrator,
+    },
 }
 
 /// `m.analysis("static" | "transient", {...})` 的返回值。
@@ -1892,11 +1978,11 @@ impl Analysis {
                     self.algorithm,
                     &mut stats,
                 ),
-                AnalysisKind::Transient { dt, newmark } => m.run_transient_into(
+                AnalysisKind::Transient { dt, integrator } => m.run_transient_integrator_into(
                     self.solver,
                     steps as usize,
                     dt,
-                    newmark,
+                    integrator,
                     self.algorithm,
                     &mut stats,
                 ),

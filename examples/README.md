@@ -20,6 +20,7 @@
 | [`beam2d_mass_newmark.js`](beam2d_mass_newmark.js) | **M3-02** · 悬臂梁时程：`ElasticBeamColumn2D({ rho })` 集中 / 一致质量 + Newmark（dt=0.05，10 步） | `tests/js/l3_element_mass.test.ts` | `tests/golden/L3_element_mass.json` |
 | [`uniform_excitation.js`](uniform_excitation.js) | **M3-03** · 地震动激励：`uniformExcitation` + `Path` / `Trig`（SDOF，dt=0.05，12 步） | `tests/js/l3_excitation.test.ts` | `tests/golden/L3_excitation.json` |
 | [`diagnostics_recorder.js`](diagnostics_recorder.js) | **M3-04** · 诊断（`a.iterations()` / `a.testNorms()` / `a.time`）· `m.recorder(...)`（disp / vel / axialForce，`toCSV()`）· `m.massMatrix()` | `tests/js/l3_diagnostics.test.ts` | —（解析值） |
+| [`hht_trbdf2_rayleigh.js`](hht_trbdf2_rayleigh.js) | **M3-05** · 积分器对比：`HHT({ alpha: 0.9 })` / `TRBDF2()` vs `Newmark()` + Rayleigh 4 项（αM / βK / βKinit / βKcomm；SDOF，dt=0.05，40 步） | `tests/js/l3_integrators.test.ts` | `tests/golden/L3_integrators.json` |
 
 ## 运行
 
@@ -44,6 +45,7 @@ node examples/sdof_newmark.js
 node examples/beam2d_mass_newmark.js
 node examples/uniform_excitation.js
 node examples/diagnostics_recorder.js
+node examples/hht_trbdf2_rayleigh.js
 ```
 
 ## 预期输出

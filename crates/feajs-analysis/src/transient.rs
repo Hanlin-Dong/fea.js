@@ -1,27 +1,55 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! M3-01/M3-02 · 动力时程核心：Newmark（平均加速度族）+ 质量矩阵 + Rayleigh 阻尼。
+//! M3-01…M3-05 · 动力时程核心：Newmark / HHT / TRBDF2 + 质量矩阵 + Rayleigh 阻尼（4 项）。
 //!
 //! 半离散运动方程：`M a_{n+1} + C v_{n+1} + f_int(u_{n+1}) = P(t_{n+1})`，其中
-//! `M` = 节点对角质量（`Node::mass`）+ 单元质量矩阵（M3-02：`assemble_mass_matrix`；`Truss` /
-//! `ElasticBeamColumn2D` 的 `rho`，集中或一致），`C = αM·M + βK·K`（Rayleigh，`K` = 当前切线刚度），
+//! `M` = 节点对角质量（`Node::mass`）+ 单元质量矩阵（M3-02：`assemble_mass_matrix`），
 //! `f_int` 由 `assemble_internal_force` 给出（与静力同一套单元状态确定）。
 //!
-//! Newmark（`γ, β`）：
+//! Rayleigh 阻尼（M3-05 补全 4 项）：
+//! ```text
+//! C = alphaM·M + betaK·K_t + betaKinit·K_0 + betaKcomm·K_c
+//! ```
+//! `K_t` = 当前切线刚度；`K_0` = 段首（initial）切线刚度；`K_c` = 上一收敛步（committed）切线刚度
+//! （`K_0`/`K_c` 仅在对应系数非 0 时由调用方提供 `DampingK`）。
+//!
+//! ## Newmark（`γ, β`）
 //! ```text
 //! a_{n+1} = a0 (u_{n+1} − u_n) − a2 v_n − a3 a_n
 //! v_{n+1} = a1 (u_{n+1} − u_n) + (1 − γ/β) v_n + dt(1 − γ/(2β)) a_n
 //! a0 = 1/(β dt²), a1 = γ/(β dt), a2 = 1/(β dt), a3 = 1/(2β) − 1
+//! K_eff = K_t + a0 M + a1 C
 //! ```
-//! 线性化切线（对 `u_{n+1}`）：`K_eff = K_t + a0 M + a1 C = (1 + a1 βK) K_t + (a0 + a1 αM) M`。
-//! 残差（自由 dof）：`R = P − (M a + C v + f_int(u))`（`a, v` 按上面两式由当前 `u` 得出）。
+//! 平均加速度法 `γ = 0.5, β = 0.25`（`Newmark::default()`）。
 //!
-//! 未知量直接取 `u_{n+1}`（节点 trial 位移从 `u_n` 出发）：
-//! - `Algorithm::Linear`：从 `u_n` 出发做一次 Newton 步（线性问题一步即精确）；
-//! - `NewtonRaphson`：迭代到 `‖Δu‖₂ < tol`；`ModifiedNewton`：整步复用第一次迭代的切线（含 C 的 K 部分）；
+//! ## HHT-α（M3-05；OpenSees `HHT alpha` 约定：输入 `alpha ∈ [0, 1]`）
+//! 令标准 HHT-α 的 `α_std = alpha − 1`（`alpha = 1` 退化为 Newmark 0.5/0.25；`alpha = 0` 最大数值阻尼）：
+//! ```text
+//! γ = 1.5 − alpha,  β = (2 − alpha)²/4
+//! M a_{n+1} + [alpha·C v_{n+1} + (1−alpha)·C v_n] + [alpha·f_{n+1} + (1−alpha)·f_n]
+//!     = alpha·P_{n+1} + (1−alpha)·P_n
+//! ```
+//! （等价标准 HHT：`M a_{n+1} + (1+α_std) C v_{n+1} − α_std C v_n + (1+α_std) f_{n+1} − α_std f_n
+//!  = (1+α_std) P_{n+1} − α_std P_n`；`f_n` 在步首由当前已提交状态装配。）
+//! 运动学与 Newmark 同（γ, β 如上）；线性化 `K_eff = alpha(1 + a1 βK) K_t + a0 M + alpha·a1 C`。
+//! 反力按最终状态的物理残差 `R = f_int + M a + C v − P_{n+1}` 定义。
+//!
+//! ## TRBDF2（M3-05；OpenSees 约定：不做子步，交替整步「梯形」与「BDF2」）
+//! - 第 1 步（及 dt 变化 / `time = 0` 重开）做**梯形步** = Newmark(0.5, 0.25) 整步；
+//! - 下一步做 **BDF2 三步格式**（对 `u` 与 `v` 各自施加）：
+//! ```text
+//! u_{n+1} = (4/3) u_n − (1/3) u_{n−1} + (2/3) dt · v_{n+1}
+//! v_{n+1} = (4/3) v_n − (1/3) v_{n−1} + (2/3) dt · a_{n+1}
+//! ```
+//! 记 `k_h = 3/(2 dt)`，`u_p = (4u_n − u_{n−1})/3`，`v_p = (4v_n − v_{n−1})/3`，则
+//! `v = k_h (u − u_p)`、`a = k_h (v − v_p)`、`K_eff = K_t + k_h² M + k_h C`；平衡
+//! `M a + C v + f_int(u) = P_{n+1}`。之后交替。失败步不推进奇偶 / 历史。
+//!
+//! 未知量取 `u_{n+1}`（节点 trial 位移初值 `u_n`）：
+//! - `Algorithm::Linear`：一步 Newton（线性问题精确）；`NewtonRaphson`：到 `‖Δu‖₂ < tol`；
+//!   `ModifiedNewton`：整步复用第一次迭代切线（含 C 的 K 部分）。
 //! - 不收敛 / 奇异 / 状态确定错误 → 回滚（节点位移、速度、加速度、材料/截面状态、单元查询缓存）并返回错误。
 //!
-//! 收敛后：写节点 `vel` / `accel`，反力 `R = f_int + M a + C v − P`（对固定 dof 即支座反力），再 `commit_state`。
-//! 平均加速度法为 `γ = 0.5, β = 0.25`（`Newmark::default()`）。
+//! 收敛后：写节点 `vel` / `accel`，反力，`commit_state`。
 
 use std::collections::HashMap;
 
@@ -76,17 +104,112 @@ impl Default for Newmark {
     }
 }
 
-/// Rayleigh 阻尼：`C = alpha_m·M + beta_k·K`（`K` = 当前切线刚度）。
+/// HHT-α（M3-05）：输入 `alpha ∈ [0, 1]`（OpenSees `HHT alpha` 约定）；`alpha = 1` = Newmark(0.5, 0.25)，
+/// `alpha` 越小数值阻尼越强。`γ = 1.5 − alpha`，`β = (2 − alpha)²/4`。默认 `alpha = 0.9`。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hht {
+    pub alpha: f64,
+}
+
+impl Hht {
+    /// 校验：有限（→ `nonFinite`）；`0 ≤ alpha ≤ 1`（→ `badArgs`）。
+    pub fn new(alpha: f64) -> Result<Self, FeaError> {
+        if !alpha.is_finite() {
+            return Err(FeaError::NonFinite(format!("HHT: alpha = {alpha}")));
+        }
+        if !(0.0..=1.0).contains(&alpha) {
+            return Err(FeaError::bad_args(format!(
+                "HHT: alpha must be in [0, 1], got {alpha}"
+            )));
+        }
+        Ok(Self { alpha })
+    }
+
+    /// `γ = 1.5 − alpha`。
+    pub fn gamma(&self) -> f64 {
+        1.5 - self.alpha
+    }
+
+    /// `β = (2 − alpha)²/4`。
+    pub fn beta(&self) -> f64 {
+        let x = 2.0 - self.alpha;
+        0.25 * x * x
+    }
+}
+
+impl Default for Hht {
+    fn default() -> Self {
+        Self { alpha: 0.9 }
+    }
+}
+
+/// TRBDF2（M3-05；无参数；OpenSees 约定交替整步梯形 / BDF2，见模块文档）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Trbdf2;
+
+/// 时程积分器（`m.analysis("transient", { integrator })`）：`Newmark` / `HHT` / `TRBDF2`。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TransientIntegrator {
+    Newmark(Newmark),
+    Hht(Hht),
+    Trbdf2(Trbdf2),
+}
+
+impl Default for TransientIntegrator {
+    fn default() -> Self {
+        Self::Newmark(Newmark::default())
+    }
+}
+
+/// TRBDF2 跨步状态（交替梯形 / BDF2 需要上一收敛步的 `u, v` 与奇偶）。
+///
+/// `parity = 0`：下一步做梯形步（TR）；`parity = 1`：下一步做 BDF2。
+/// `prev_u` / `prev_v` = 上一步**之前**（即 `n−1`）的全 dof 位移 / 速度。
+#[derive(Clone, Debug, Default)]
+pub struct Trbdf2State {
+    pub prev_u: Vec<f64>,
+    pub prev_v: Vec<f64>,
+    pub parity: u8,
+    pub dt: f64,
+    pub valid: bool,
+}
+
+impl Trbdf2State {
+    /// 重置为「下一步梯形」的新链（`dt` = 当前步长）。
+    pub fn reset(&mut self, dt: f64) {
+        *self = Self {
+            prev_u: Vec::new(),
+            prev_v: Vec::new(),
+            parity: 0,
+            dt,
+            valid: true,
+        };
+    }
+}
+
+/// Rayleigh 阻尼（M3-05 补全 4 项）：`C = alphaM·M + betaK·K_t + betaKinit·K_0 + betaKcomm·K_c`。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rayleigh {
     pub alpha_m: f64,
     pub beta_k: f64,
+    pub beta_k_init: f64,
+    pub beta_k_comm: f64,
 }
 
 impl Rayleigh {
-    /// 校验：有限（→ `nonFinite`）、`≥ 0`（→ `badArgs`）。
-    pub fn new(alpha_m: f64, beta_k: f64) -> Result<Self, FeaError> {
-        for (name, v) in [("alphaM", alpha_m), ("betaK", beta_k)] {
+    /// 校验 4 项：有限（→ `nonFinite`）、`≥ 0`（→ `badArgs`）。
+    pub fn new(
+        alpha_m: f64,
+        beta_k: f64,
+        beta_k_init: f64,
+        beta_k_comm: f64,
+    ) -> Result<Self, FeaError> {
+        for (name, v) in [
+            ("alphaM", alpha_m),
+            ("betaK", beta_k),
+            ("betaKinit", beta_k_init),
+            ("betaKcomm", beta_k_comm),
+        ] {
             if !v.is_finite() {
                 return Err(FeaError::NonFinite(format!("rayleigh: {name} = {v}")));
             }
@@ -96,8 +219,21 @@ impl Rayleigh {
                 )));
             }
         }
-        Ok(Self { alpha_m, beta_k })
+        Ok(Self {
+            alpha_m,
+            beta_k,
+            beta_k_init,
+            beta_k_comm,
+        })
     }
+}
+
+/// 额外的 Rayleigh 刚度项（`betaKinit` / `betaKcomm` 用）：`k0` = `K_0`（段首切线），
+/// `kc` = `K_c`（上一收敛步切线）；`None` = 对应系数须为 0。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DampingK<'a> {
+    pub k0: Option<&'a [(usize, usize, f64)]>,
+    pub kc: Option<&'a [(usize, usize, f64)]>,
 }
 
 /// 时程分段上下文（M3-04 性能）：把**每步不变**的结构量算一次并缓存 ——
@@ -107,7 +243,7 @@ impl Rayleigh {
 /// 适用于同一分段内连续多步（模型拓扑 / 约束 / 质量 / 固定 dof 不变；`Session::run_transient`
 /// 即如此复用）。`run_transient_step` 是「每步新建上下文」的便捷包装。
 ///
-/// ⚠ 本对象不会自动感知建模变更：`run_step` 只做 O(1) 的节点/单元**数量**校验（增删节点或单元 →
+/// ⚠ 本对象不会自动感知建模变更：`run_*` 只做 O(1) 的节点/单元**数量**校验（增删节点或单元 →
 /// `badArgs`）；**改固定 dof、改质量、改单元参数/材料**不会被发现——这类变更之后必须重新
 /// `TransientContext::new(domain)`（或直接用 `run_transient_step`）。
 pub struct TransientContext {
@@ -137,6 +273,23 @@ impl TransientContext {
         })
     }
 
+    /// 当前（已提交）全 dof 位移 / 速度快照（TRBDF2 历史用）。
+    pub fn snapshot_committed(&self, domain: &Domain) -> Result<(Vec<f64>, Vec<f64>), FeaError> {
+        let ndf = domain.ndf;
+        let ndof = self.order.len() * ndf;
+        let mut u = vec![0.0f64; ndof];
+        let mut v = vec![0.0f64; ndof];
+        for (i, tag) in self.order.iter().enumerate() {
+            let n = domain.node(*tag)?;
+            for d in 0..ndf {
+                let g = i * ndf + d;
+                u[g] = n.disp_commit[d];
+                v[g] = n.vel_commit[d];
+            }
+        }
+        Ok((u, v))
+    }
+
     /// 一步动力时程（Newmark）。`load_vector` = `P(t_{n+1})`（全 dof）；语义同 `run_transient_step`。
     /// 任何失败都会回滚到上一收敛步后返回错误。
     #[allow(clippy::too_many_arguments)]
@@ -150,61 +303,181 @@ impl TransientContext {
         damping: Rayleigh,
         algorithm: Algorithm,
     ) -> Result<RunStats, FeaError> {
-        match step_inner(
-            self,
+        self.run_newmark(
             domain,
             load_vector,
             solver,
             dt,
             newmark,
             damping,
+            DampingK::default(),
             algorithm,
-        ) {
-            Ok(stats) => Ok(stats),
-            Err(e) => {
-                domain.revert_to_last_commit()?;
-                Err(e)
+        )
+    }
+
+    /// 一步 Newmark 时程（可带 `K_0`/`K_c` 阻尼项，M3-05）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_newmark(
+        &self,
+        domain: &mut Domain,
+        load_vector: &[f64],
+        solver: SolverKind,
+        dt: f64,
+        newmark: Newmark,
+        damping: Rayleigh,
+        dk: DampingK,
+        algorithm: Algorithm,
+    ) -> Result<RunStats, FeaError> {
+        let r = newmark_family_inner(
+            self,
+            domain,
+            load_vector,
+            None,
+            None,
+            solver,
+            dt,
+            newmark.gamma,
+            newmark.beta,
+            1.0,
+            damping,
+            dk,
+            algorithm,
+        );
+        revert_on_err(domain, r)
+    }
+
+    /// 一步 HHT-α 时程（M3-05）：`load_new = P(t_{n+1})`、`load_old = P(t_n)`；`f_n` 在步首装配。
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_hht(
+        &self,
+        domain: &mut Domain,
+        load_new: &[f64],
+        load_old: &[f64],
+        solver: SolverKind,
+        dt: f64,
+        hht: Hht,
+        damping: Rayleigh,
+        dk: DampingK,
+        algorithm: Algorithm,
+    ) -> Result<RunStats, FeaError> {
+        let r = (|| -> Result<RunStats, FeaError> {
+            // 先校验（不改动截面/材料状态），再装配 f_n = f_int(u_n)
+            let _ = validate_common(self, domain, load_new, dt, algorithm)?;
+            let _ = Hht::new(hht.alpha)?;
+            let ndof = self.order.len() * domain.ndf;
+            if load_old.len() != ndof {
+                return Err(FeaError::bad_args(format!(
+                    "transient: old load vector length {} != ndof {ndof}",
+                    load_old.len()
+                )));
             }
+            if load_old.iter().any(|v| !v.is_finite()) {
+                return Err(FeaError::NonFinite("old load vector".to_string()));
+            }
+            let f_old = assemble_internal_force(domain, &self.pos)?;
+            newmark_family_inner(
+                self,
+                domain,
+                load_new,
+                Some(load_old),
+                Some(&f_old),
+                solver,
+                dt,
+                hht.gamma(),
+                hht.beta(),
+                hht.alpha,
+                damping,
+                dk,
+                algorithm,
+            )
+        })();
+        revert_on_err(domain, r)
+    }
+
+    /// TRBDF2 的**梯形步**（= Newmark(0.5, 0.25) 整步；M3-05）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_tr_trap(
+        &self,
+        domain: &mut Domain,
+        load_vector: &[f64],
+        solver: SolverKind,
+        dt: f64,
+        damping: Rayleigh,
+        dk: DampingK,
+        algorithm: Algorithm,
+    ) -> Result<RunStats, FeaError> {
+        let nm = Newmark::default();
+        let r = newmark_family_inner(
+            self,
+            domain,
+            load_vector,
+            None,
+            None,
+            solver,
+            dt,
+            nm.gamma,
+            nm.beta,
+            1.0,
+            damping,
+            dk,
+            algorithm,
+        );
+        revert_on_err(domain, r)
+    }
+
+    /// TRBDF2 的 **BDF2 步**（M3-05）：`prev_u` / `prev_v` = `n−1` 状态（全 dof）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_tr_bdf2(
+        &self,
+        domain: &mut Domain,
+        load_vector: &[f64],
+        solver: SolverKind,
+        dt: f64,
+        damping: Rayleigh,
+        dk: DampingK,
+        prev_u: &[f64],
+        prev_v: &[f64],
+        algorithm: Algorithm,
+    ) -> Result<RunStats, FeaError> {
+        let r = bdf2_inner(
+            self,
+            domain,
+            load_vector,
+            solver,
+            dt,
+            damping,
+            dk,
+            prev_u,
+            prev_v,
+            algorithm,
+        );
+        revert_on_err(domain, r)
+    }
+}
+
+fn revert_on_err(domain: &mut Domain, r: Result<RunStats, FeaError>) -> Result<RunStats, FeaError> {
+    match r {
+        Ok(stats) => Ok(stats),
+        Err(e) => {
+            domain.revert_to_last_commit()?;
+            Err(e)
         }
     }
 }
 
-/// 一步动力时程（Newmark）。`load_vector` = `P(t_{n+1})`（全 dof，按节点 tag 升序 × ndf）。
-///
-/// 任何失败都会回滚到上一收敛步（节点位移/速度/加速度 + 单元/材料/截面状态 + 查询缓存）后返回错误。
-/// 等价的连续多步调用应改用 [`TransientContext`]（每步免重建 `order`/`pos`/`free_of`/`M`）。
-#[allow(clippy::too_many_arguments)]
-pub fn run_transient_step(
-    domain: &mut Domain,
-    load_vector: &[f64],
-    solver: SolverKind,
-    dt: f64,
-    newmark: Newmark,
-    damping: Rayleigh,
-    algorithm: Algorithm,
-) -> Result<RunStats, FeaError> {
-    let ctx = TransientContext::new(domain)?;
-    ctx.run_step(domain, load_vector, solver, dt, newmark, damping, algorithm)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn step_inner(
+/// 公共校验：上下文拓扑数量、dt、算法、荷载向量（不装配）。返回 `(linear, tol, max_iter, modified)`。
+fn validate_common(
     ctx: &TransientContext,
-    domain: &mut Domain,
+    domain: &Domain,
     load_vector: &[f64],
-    solver: SolverKind,
     dt: f64,
-    newmark: Newmark,
-    damping: Rayleigh,
     algorithm: Algorithm,
-) -> Result<RunStats, FeaError> {
-    // ---- 上下文一致性（O(1)）：拓扑变了必须重建上下文 ----
+) -> Result<(bool, f64, usize, bool), FeaError> {
     if domain.nodes.len() != ctx.order.len() || domain.elements.len() != ctx.n_elements {
         return Err(FeaError::bad_args(
             "TransientContext: model topology changed since new() — rebuild the context",
         ));
     }
-    // ---- 校验 ----
     if !dt.is_finite() {
         return Err(FeaError::NonFinite(format!("transient: dt = {dt}")));
     }
@@ -213,9 +486,6 @@ fn step_inner(
             "transient: dt must be > 0, got {dt}"
         )));
     }
-    let _ = Newmark::new(newmark.gamma, newmark.beta)?;
-    let _ = Rayleigh::new(damping.alpha_m, damping.beta_k)?;
-
     let (linear, tol, max_iter, modified) = match algorithm {
         Algorithm::Linear => (true, 0.0, 1usize, false),
         Algorithm::NewtonRaphson { tol, max_iter } => {
@@ -247,13 +517,7 @@ fn step_inner(
             (false, tol, max_iter, true)
         }
     };
-
-    let ndf = domain.ndf;
-    let order = &ctx.order;
-    let pos = &ctx.pos;
-    let free_of = &ctx.free_of;
-    let nfree = ctx.nfree;
-    let ndof = order.len() * ndf;
+    let ndof = ctx.order.len() * domain.ndf;
     if load_vector.len() != ndof {
         return Err(FeaError::bad_args(format!(
             "transient: load vector length {} != ndof {ndof}",
@@ -263,18 +527,23 @@ fn step_inner(
     if load_vector.iter().any(|v| !v.is_finite()) {
         return Err(FeaError::NonFinite("load vector".to_string()));
     }
-    let m_trip = &ctx.m_trip;
+    Ok((linear, tol, max_iter, modified))
+}
 
-    let (gamma, beta) = (newmark.gamma, newmark.beta);
-    let (am, bk) = (damping.alpha_m, damping.beta_k);
-    let a0 = 1.0 / (beta * dt * dt);
-    let a1 = gamma / (beta * dt);
-    let a2 = 1.0 / (beta * dt);
-    let a3 = 1.0 / (2.0 * beta) - 1.0;
-    let c_v = 1.0 - gamma / beta;
-    let c_a = dt * (1.0 - gamma / (2.0 * beta));
+/// 已提交节点状态（全 dof，节点 tag 升序 × ndf）：位移 / 速度 / 加速度。
+struct Committed {
+    u: Vec<f64>,
+    v: Vec<f64>,
+    a: Vec<f64>,
+}
 
-    // 上一步（committed）状态：位移 / 速度 / 加速度（全 dof）；质量矩阵 M 见 `m_trip`
+/// 收集已提交状态（全 dof，节点 tag 升序 × ndf）。
+fn gather_committed(
+    order: &[Tag],
+    domain: &Domain,
+    ndf: usize,
+    ndof: usize,
+) -> Result<Committed, FeaError> {
     let mut u_n = vec![0.0f64; ndof];
     let mut v_n = vec![0.0f64; ndof];
     let mut a_n = vec![0.0f64; ndof];
@@ -287,6 +556,139 @@ fn step_inner(
             a_n[g] = n.accel_commit[d];
         }
     }
+    Ok(Committed {
+        u: u_n,
+        v: v_n,
+        a: a_n,
+    })
+}
+
+/// `trip × factor` 累加进 `out`（自由 dof 缩减）。
+fn push_scaled(
+    out: &mut Vec<(usize, usize, f64)>,
+    src: &[(usize, usize, f64)],
+    factor: f64,
+    free_of: &[Option<usize>],
+) {
+    for (i, j, v) in src {
+        if let (Some(a), Some(b)) = (free_of[*i], free_of[*j]) {
+            out.push((a, b, factor * v));
+        }
+    }
+}
+
+/// `C·x`（全 dof）= `αM·M x + βK·K_t x + βKinit·K_0 x + βKcomm·K_c x`。
+#[allow(clippy::too_many_arguments)]
+fn damping_matvec(
+    ndof: usize,
+    damping: Rayleigh,
+    m_trip: &[(usize, usize, f64)],
+    k_trip: &[(usize, usize, f64)],
+    dk: DampingK,
+    x: &[f64],
+) -> Result<Vec<f64>, FeaError> {
+    let mut y = vec![0.0f64; ndof];
+    if damping.alpha_m != 0.0 {
+        let mv = matvec(ndof, m_trip, x);
+        for g in 0..ndof {
+            y[g] += damping.alpha_m * mv[g];
+        }
+    }
+    if damping.beta_k != 0.0 {
+        let kv = matvec(ndof, k_trip, x);
+        for g in 0..ndof {
+            y[g] += damping.beta_k * kv[g];
+        }
+    }
+    if damping.beta_k_init != 0.0 {
+        let k0 = dk.k0.ok_or_else(|| {
+            FeaError::Other("internal: betaKinit requires DampingK::k0".to_string())
+        })?;
+        let kv = matvec(ndof, k0, x);
+        for g in 0..ndof {
+            y[g] += damping.beta_k_init * kv[g];
+        }
+    }
+    if damping.beta_k_comm != 0.0 {
+        let kc = dk.kc.ok_or_else(|| {
+            FeaError::Other("internal: betaKcomm requires DampingK::kc".to_string())
+        })?;
+        let kv = matvec(ndof, kc, x);
+        for g in 0..ndof {
+            y[g] += damping.beta_k_comm * kv[g];
+        }
+    }
+    Ok(y)
+}
+
+/// Newmark 族单步（Newmark / HHT / TRBDF2 的梯形步共用）。
+///
+/// `w` = n+1 项权重（Newmark/TR：`1`；HHT：`alpha`）；`w != 1` 时必须给出 `load_old`（`P_n`）
+/// 与 `f_old`（`f_int(u_n)`）。`w = 1` 时二者忽略。
+#[allow(clippy::too_many_arguments)]
+fn newmark_family_inner(
+    ctx: &TransientContext,
+    domain: &mut Domain,
+    load_new: &[f64],
+    load_old: Option<&[f64]>,
+    f_old: Option<&[f64]>,
+    solver: SolverKind,
+    dt: f64,
+    gamma: f64,
+    beta: f64,
+    w: f64,
+    damping: Rayleigh,
+    dk: DampingK,
+    algorithm: Algorithm,
+) -> Result<RunStats, FeaError> {
+    let (linear, tol, max_iter, modified) = validate_common(ctx, domain, load_new, dt, algorithm)?;
+    let _ = Newmark::new(gamma, beta)?;
+    let _ = Rayleigh::new(
+        damping.alpha_m,
+        damping.beta_k,
+        damping.beta_k_init,
+        damping.beta_k_comm,
+    )?;
+
+    let ndf = domain.ndf;
+    let order = &ctx.order;
+    let pos = &ctx.pos;
+    let free_of = &ctx.free_of;
+    let nfree = ctx.nfree;
+    let ndof = order.len() * ndf;
+    let w0 = 1.0 - w;
+    if w != 1.0 {
+        let lo = load_old.ok_or_else(|| {
+            FeaError::Other("internal: weighted step requires old load vector".to_string())
+        })?;
+        let fo = f_old.ok_or_else(|| {
+            FeaError::Other("internal: weighted step requires old internal force".to_string())
+        })?;
+        if lo.len() != ndof || lo.iter().any(|v| !v.is_finite()) {
+            return Err(FeaError::NonFinite("old load vector".to_string()));
+        }
+        if fo.len() != ndof {
+            return Err(FeaError::bad_args(format!(
+                "transient: old internal force length {} != ndof {ndof}",
+                fo.len()
+            )));
+        }
+    }
+    let m_trip = &ctx.m_trip;
+    let (am, bk) = (damping.alpha_m, damping.beta_k);
+
+    let a0 = 1.0 / (beta * dt * dt);
+    let a1 = gamma / (beta * dt);
+    let a2 = 1.0 / (beta * dt);
+    let a3 = 1.0 / (2.0 * beta) - 1.0;
+    let c_v = 1.0 - gamma / beta;
+    let c_a = dt * (1.0 - gamma / (2.0 * beta));
+
+    let Committed {
+        u: u_n,
+        v: v_n,
+        a: a_n,
+    } = gather_committed(order, domain, ndf, ndof)?;
 
     // ---- 迭代（未知量 = u_{n+1}；局部 trial 位移 `u` 初值 = u_n，每迭代 `u += Δu` 并写回节点） ----
     let mut iterations = 0usize;
@@ -319,38 +721,49 @@ fn step_inner(
             assemble_tangent_and_resisting(domain, pos)?
         };
 
-        // 矩阵-向量乘（全 dof）：K·v、M·v、M·a（βK = 0 时 K·v 不出现 → 跳过）
-        let kv = if bk != 0.0 {
-            matvec(ndof, &k_trip, &vel)
+        // 阻尼速度：Newmark/TR `w = 1` → vel；HHT → alpha·vel + (1−alpha)·v_n
+        let cv = if w == 1.0 {
+            damping_matvec(ndof, damping, m_trip, &k_trip, dk, &vel)?
         } else {
-            vec![0.0f64; ndof]
+            let wv: Vec<f64> = (0..ndof).map(|g| w * vel[g] + w0 * v_n[g]).collect();
+            damping_matvec(ndof, damping, m_trip, &k_trip, dk, &wv)?
         };
-        let mv = matvec(ndof, m_trip, &vel);
         let ma = matvec(ndof, m_trip, &acc);
 
-        // 残差（自由 dof）：R = P − (M a + C v + f_int)，C v = αM·(M v) + βK·(K v)
+        // 残差（自由 dof）
         let mut rhs = vec![0.0f64; nfree];
         for g in 0..ndof {
             if let Some(f) = free_of[g] {
-                let cv = am * mv[g] + bk * kv[g];
-                rhs[f] = load_vector[g] - (ma[g] + cv + f_int[g]);
+                let (p_g, fint_g) = if w == 1.0 {
+                    (load_new[g], f_int[g])
+                } else {
+                    (
+                        w * load_new[g] + w0 * load_old.unwrap()[g],
+                        w * f_int[g] + w0 * f_old.unwrap()[g],
+                    )
+                };
+                rhs[f] = p_g - (ma[g] + cv[g] + fint_g);
             }
         }
 
-        // K_eff = (1 + a1·βK)·K_t + (a0 + a1·αM)·M（自由 dof 缩减）
-        let ck = 1.0 + a1 * bk;
-        let cm = a0 + a1 * am;
+        // K_eff = w·(1 + a1·βK)·K_t + w·a1·βKinit·K_0 + w·a1·βKcomm·K_c + (a0 + w·a1·αM)·M
+        let ck = w * (1.0 + a1 * bk);
+        let ck0 = w * a1 * damping.beta_k_init;
+        let ckc = w * a1 * damping.beta_k_comm;
+        let cm = a0 + w * a1 * am;
         let mut trip: Vec<(usize, usize, f64)> = Vec::with_capacity(k_trip.len() + m_trip.len());
-        for (i, j, v) in &k_trip {
-            if let (Some(a), Some(b)) = (free_of[*i], free_of[*j]) {
-                trip.push((a, b, ck * v));
+        push_scaled(&mut trip, &k_trip, ck, free_of);
+        if ck0 != 0.0 {
+            if let Some(k0) = dk.k0 {
+                push_scaled(&mut trip, k0, ck0, free_of);
             }
         }
-        for (i, j, v) in m_trip {
-            if let (Some(a), Some(b)) = (free_of[*i], free_of[*j]) {
-                trip.push((a, b, cm * v));
+        if ckc != 0.0 {
+            if let Some(kc) = dk.kc {
+                push_scaled(&mut trip, kc, ckc, free_of);
             }
         }
+        push_scaled(&mut trip, m_trip, cm, free_of);
 
         let du = feajs_numerics::solve(solver, nfree, &trip, &rhs)?;
 
@@ -405,9 +818,9 @@ fn step_inner(
             *aa = acc[g];
         }
     }
-    // 反力 R = f_int + M a + C v − P（固定 dof 上即支座反力；自由 dof ≈ 0）
-    // 最终状态：βK ≠ 0 时先装配切线（内部 update 刷新最终 u 下的单元状态）再取内力；
-    // βK = 0 时 C v = αM·M v 不需要切线刚度 → 省一次全模型切线装配（M3-04）
+    // 反力（最终状态的物理残差）：R = f_int + M a + C v − P_{n+1}。
+    // 任何 K 项（βK / βKinit / βKcomm）非 0 时先装配切线（内部 update 刷新最终 u 下单元状态）。
+    let need_k = bk != 0.0 || damping.beta_k_init != 0.0 || damping.beta_k_comm != 0.0;
     let k_final = if bk != 0.0 {
         Some(assemble_tangent(domain)?)
     } else {
@@ -417,18 +830,21 @@ fn step_inner(
         Some(_) => assemble_resisting_force(domain, pos)?,
         None => assemble_internal_force(domain, pos)?,
     };
-    let kv = match &k_final {
-        Some(k) => matvec(ndof, k, &vel),
-        None => vec![0.0f64; ndof],
+    let cv_final = if need_k {
+        let kt: &[(usize, usize, f64)] = match &k_final {
+            Some(k) => k.as_slice(),
+            None => &[],
+        };
+        damping_matvec(ndof, damping, m_trip, kt, dk, &vel)?
+    } else {
+        vec![0.0f64; ndof]
     };
-    let mv = matvec(ndof, m_trip, &vel);
-    let ma = matvec(ndof, m_trip, &acc);
+    let ma_final = matvec(ndof, m_trip, &acc);
     for (i, tag) in order.iter().enumerate() {
         let n = domain.node_mut(*tag)?;
         for (d, r) in n.reaction.iter_mut().enumerate() {
             let g = i * ndf + d;
-            let cv = am * mv[g] + bk * kv[g];
-            *r = f_int[g] + ma[g] + cv - load_vector[g];
+            *r = f_int[g] + ma_final[g] + cv_final[g] - load_new[g];
         }
     }
     domain.commit_state()?;
@@ -439,6 +855,211 @@ fn step_inner(
         norms: vec![last_norm],
         time: 0.0,
     })
+}
+
+/// TRBDF2 的 BDF2 三步格式单步（见模块文档）：`prev_u` / `prev_v` = `n−1` 状态（全 dof）。
+#[allow(clippy::too_many_arguments)]
+fn bdf2_inner(
+    ctx: &TransientContext,
+    domain: &mut Domain,
+    load_vector: &[f64],
+    solver: SolverKind,
+    dt: f64,
+    damping: Rayleigh,
+    dk: DampingK,
+    prev_u: &[f64],
+    prev_v: &[f64],
+    algorithm: Algorithm,
+) -> Result<RunStats, FeaError> {
+    let (linear, tol, max_iter, modified) =
+        validate_common(ctx, domain, load_vector, dt, algorithm)?;
+    let _ = Rayleigh::new(
+        damping.alpha_m,
+        damping.beta_k,
+        damping.beta_k_init,
+        damping.beta_k_comm,
+    )?;
+    let ndf = domain.ndf;
+    let order = &ctx.order;
+    let pos = &ctx.pos;
+    let free_of = &ctx.free_of;
+    let nfree = ctx.nfree;
+    let ndof = order.len() * ndf;
+    if prev_u.len() != ndof || prev_v.len() != ndof {
+        return Err(FeaError::bad_args(format!(
+            "TRBDF2: previous state length {} / {} != ndof {ndof}",
+            prev_u.len(),
+            prev_v.len()
+        )));
+    }
+    if prev_u.iter().any(|v| !v.is_finite()) || prev_v.iter().any(|v| !v.is_finite()) {
+        return Err(FeaError::NonFinite("TRBDF2: previous state".to_string()));
+    }
+    let m_trip = &ctx.m_trip;
+    let (am, bk) = (damping.alpha_m, damping.beta_k);
+    let k_h = 1.5 / dt; // v = k_h (u − u_p); a = k_h (v − v_p)
+
+    let Committed { u: u_n, v: v_n, .. } = gather_committed(order, domain, ndf, ndof)?;
+    let mut upred = vec![0.0f64; ndof];
+    let mut vpred = vec![0.0f64; ndof];
+    for g in 0..ndof {
+        upred[g] = (4.0 * u_n[g] - prev_u[g]) / 3.0;
+        vpred[g] = (4.0 * v_n[g] - prev_v[g]) / 3.0;
+    }
+
+    let mut iterations = 0usize;
+    let mut last_norm: f64;
+    let mut converged = false;
+    let mut k_first: Option<Vec<(usize, usize, f64)>> = None;
+    let mut u = u_n.clone();
+    let mut vel = vec![0.0f64; ndof];
+    let mut acc = vec![0.0f64; ndof];
+
+    loop {
+        for g in 0..ndof {
+            vel[g] = k_h * (u[g] - upred[g]);
+            acc[g] = k_h * (vel[g] - vpred[g]);
+        }
+        let (k_trip, f_int): (Vec<(usize, usize, f64)>, Vec<f64>) = if modified {
+            match &k_first {
+                Some(k) => (k.clone(), assemble_internal_force(domain, pos)?),
+                None => {
+                    let (k, f) = assemble_tangent_and_resisting(domain, pos)?;
+                    k_first = Some(k.clone());
+                    (k, f)
+                }
+            }
+        } else {
+            assemble_tangent_and_resisting(domain, pos)?
+        };
+        let cv = damping_matvec(ndof, damping, m_trip, &k_trip, dk, &vel)?;
+        let ma = matvec(ndof, m_trip, &acc);
+        let mut rhs = vec![0.0f64; nfree];
+        for g in 0..ndof {
+            if let Some(f) = free_of[g] {
+                rhs[f] = load_vector[g] - (ma[g] + cv[g] + f_int[g]);
+            }
+        }
+        // K_eff = (1 + k_h·βK)·K_t + k_h·βKinit·K_0 + k_h·βKcomm·K_c + (k_h² + k_h·αM)·M
+        let ck = 1.0 + k_h * bk;
+        let ck0 = k_h * damping.beta_k_init;
+        let ckc = k_h * damping.beta_k_comm;
+        let cm = k_h * k_h + k_h * am;
+        let mut trip: Vec<(usize, usize, f64)> = Vec::with_capacity(k_trip.len() + m_trip.len());
+        push_scaled(&mut trip, &k_trip, ck, free_of);
+        if ck0 != 0.0 {
+            if let Some(k0) = dk.k0 {
+                push_scaled(&mut trip, k0, ck0, free_of);
+            }
+        }
+        if ckc != 0.0 {
+            if let Some(kc) = dk.kc {
+                push_scaled(&mut trip, kc, ckc, free_of);
+            }
+        }
+        push_scaled(&mut trip, m_trip, cm, free_of);
+
+        let du = feajs_numerics::solve(solver, nfree, &trip, &rhs)?;
+        let mut norm2 = 0.0f64;
+        for g in 0..ndof {
+            if let Some(f) = free_of[g] {
+                u[g] += du[f];
+                norm2 += du[f] * du[f];
+            }
+        }
+        for (i, tag) in order.iter().enumerate() {
+            let n = domain.node_mut(*tag)?;
+            for (d, disp) in n.disp.iter_mut().enumerate() {
+                let g = i * ndf + d;
+                if free_of[g].is_some() {
+                    *disp = u[g];
+                }
+            }
+        }
+        iterations += 1;
+        last_norm = norm2.sqrt();
+        if linear || last_norm < tol {
+            converged = true;
+            break;
+        }
+        if iterations >= max_iter {
+            break;
+        }
+    }
+
+    if !converged {
+        return Err(FeaError::Convergence {
+            iter: iterations,
+            norm: last_norm,
+            test: "NormDispIncr",
+        });
+    }
+
+    for g in 0..ndof {
+        vel[g] = k_h * (u[g] - upred[g]);
+        acc[g] = k_h * (vel[g] - vpred[g]);
+    }
+    for (i, tag) in order.iter().enumerate() {
+        let n = domain.node_mut(*tag)?;
+        for (d, (vv, aa)) in n.vel.iter_mut().zip(n.accel.iter_mut()).enumerate() {
+            let g = i * ndf + d;
+            *vv = vel[g];
+            *aa = acc[g];
+        }
+    }
+    let need_k = bk != 0.0 || damping.beta_k_init != 0.0 || damping.beta_k_comm != 0.0;
+    let k_final = if bk != 0.0 {
+        Some(assemble_tangent(domain)?)
+    } else {
+        None
+    };
+    let f_int = match &k_final {
+        Some(_) => assemble_resisting_force(domain, pos)?,
+        None => assemble_internal_force(domain, pos)?,
+    };
+    let cv_final = if need_k {
+        let kt: &[(usize, usize, f64)] = match &k_final {
+            Some(k) => k.as_slice(),
+            None => &[],
+        };
+        damping_matvec(ndof, damping, m_trip, kt, dk, &vel)?
+    } else {
+        vec![0.0f64; ndof]
+    };
+    let ma_final = matvec(ndof, m_trip, &acc);
+    for (i, tag) in order.iter().enumerate() {
+        let n = domain.node_mut(*tag)?;
+        for (d, r) in n.reaction.iter_mut().enumerate() {
+            let g = i * ndf + d;
+            *r = f_int[g] + ma_final[g] + cv_final[g] - load_vector[g];
+        }
+    }
+    domain.commit_state()?;
+
+    Ok(RunStats {
+        steps: 1,
+        iterations: vec![iterations],
+        norms: vec![last_norm],
+        time: 0.0,
+    })
+}
+
+/// 一步动力时程（Newmark）。`load_vector` = `P(t_{n+1})`（全 dof，按节点 tag 升序 × ndf）。
+///
+/// 任何失败都会回滚到上一收敛步（节点位移/速度/加速度 + 单元/材料/截面状态 + 查询缓存）后返回错误。
+/// 等价的连续多步调用应改用 [`TransientContext`]（每步免重建 `order`/`pos`/`free_of`/`M`）。
+#[allow(clippy::too_many_arguments)]
+pub fn run_transient_step(
+    domain: &mut Domain,
+    load_vector: &[f64],
+    solver: SolverKind,
+    dt: f64,
+    newmark: Newmark,
+    damping: Rayleigh,
+    algorithm: Algorithm,
+) -> Result<RunStats, FeaError> {
+    let ctx = TransientContext::new(domain)?;
+    ctx.run_step(domain, load_vector, solver, dt, newmark, damping, algorithm)
 }
 
 /// 稀疏三元组乘向量：`y[i] = Σ_{(i,j,v)} v·x[j]`（重复项累加；调用方须传入完整条目——不会自动补对称项）。
@@ -515,10 +1136,24 @@ mod tests {
             Newmark::new(0.5, f64::INFINITY).unwrap_err().code(),
             "nonFinite"
         );
-        assert!(Rayleigh::new(0.1, 0.0).is_ok());
-        assert_eq!(Rayleigh::new(-0.1, 0.0).unwrap_err().code(), "badArgs");
+        assert!(Rayleigh::new(0.1, 0.0, 0.0, 0.0).is_ok());
+        assert!(Rayleigh::new(0.1, 0.0, 0.2, 0.3).is_ok());
         assert_eq!(
-            Rayleigh::new(0.0, f64::NAN).unwrap_err().code(),
+            Rayleigh::new(-0.1, 0.0, 0.0, 0.0).unwrap_err().code(),
+            "badArgs"
+        );
+        assert_eq!(
+            Rayleigh::new(0.0, f64::NAN, 0.0, 0.0).unwrap_err().code(),
+            "nonFinite"
+        );
+        assert_eq!(
+            Rayleigh::new(0.0, 0.0, -1.0, 0.0).unwrap_err().code(),
+            "badArgs"
+        );
+        assert_eq!(
+            Rayleigh::new(0.0, 0.0, 0.0, f64::INFINITY)
+                .unwrap_err()
+                .code(),
             "nonFinite"
         );
         assert_eq!(
@@ -528,6 +1163,16 @@ mod tests {
                 beta: 0.25
             }
         );
+        // HHT 参数校验与默认
+        assert_eq!(Hht::default().alpha, 0.9);
+        assert!(Hht::new(0.0).is_ok() && Hht::new(1.0).is_ok());
+        assert_eq!(Hht::new(-0.1).unwrap_err().code(), "badArgs");
+        assert_eq!(Hht::new(1.1).unwrap_err().code(), "badArgs");
+        assert_eq!(Hht::new(f64::NAN).unwrap_err().code(), "nonFinite");
+        let h = Hht::new(0.5).unwrap();
+        assert!((h.gamma() - 1.0).abs() < 1e-15 && (h.beta() - 0.5625).abs() < 1e-15);
+        let h1 = Hht::new(1.0).unwrap();
+        assert!((h1.gamma() - 0.5).abs() < 1e-15 && (h1.beta() - 0.25).abs() < 1e-15);
     }
 
     #[test]
@@ -578,6 +1223,181 @@ mod tests {
             );
             // 无单元 → 自由 dof 平衡残差 = M a − P = 2·5 − 10 = 0
             assert!(n2.reaction[0].abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn hht_alpha_one_equals_newmark_average() {
+        // alpha = 1 → 与 Newmark(0.5,0.25) 完全同一路径（逐位比较 3 步）
+        let mk = || {
+            let mut d = Domain::new(1, 1).unwrap();
+            d.add_node(1, vec![0.0]).unwrap();
+            d.add_node(2, vec![1.0]).unwrap();
+            d.node_mut(1).unwrap().fix_dof(0);
+            d.node_mut(2).unwrap().mass[0] = 2.0;
+            d.add_element(Box::new(
+                feajs_elements::Truss::new(
+                    1,
+                    1,
+                    2,
+                    1.0,
+                    d.ndm,
+                    d.ndf,
+                    Box::new(feajs_materials::Elastic::new(100.0).unwrap()),
+                )
+                .unwrap(),
+            ))
+            .unwrap();
+            d
+        };
+        let mut d1 = mk();
+        let mut d2 = mk();
+        let p = [0.0, 10.0];
+        let ctx1 = TransientContext::new(&mut d1).unwrap();
+        let ctx2 = TransientContext::new(&mut d2).unwrap();
+        let h1 = Hht::new(1.0).unwrap();
+        let dk = DampingK::default();
+        for _ in 0..3 {
+            ctx1.run_step(
+                &mut d1,
+                &p,
+                SolverKind::BandGeneral,
+                0.05,
+                Newmark::default(),
+                Rayleigh::default(),
+                Algorithm::Linear,
+            )
+            .unwrap();
+            ctx2.run_hht(
+                &mut d2,
+                &p,
+                &p,
+                SolverKind::BandGeneral,
+                0.05,
+                h1,
+                Rayleigh::default(),
+                dk,
+                Algorithm::Linear,
+            )
+            .unwrap();
+            assert_eq!(d1.node(2).unwrap().disp, d2.node(2).unwrap().disp);
+            assert_eq!(d1.node(2).unwrap().vel, d2.node(2).unwrap().vel);
+            assert_eq!(d1.node(2).unwrap().accel, d2.node(2).unwrap().accel);
+        }
+    }
+
+    #[test]
+    fn trbdf2_bdf2_step_matches_closed_form() {
+        // 自由质点 m=1（无刚度）、F=1 恒定：step1 梯形、step2 BDF2 闭式解
+        let mut d = Domain::new(1, 1).unwrap();
+        d.add_node(1, vec![0.0]).unwrap();
+        d.add_node(2, vec![0.0]).unwrap();
+        d.node_mut(1).unwrap().fix_dof(0);
+        d.node_mut(2).unwrap().mass[0] = 1.0;
+        let p = [0.0, 1.0];
+        let dt = 0.1f64;
+        let ctx = TransientContext::new(&mut d).unwrap();
+        let dk = DampingK::default();
+        // 第 1 步 = 梯形（TR）：a=1, v=0.05, u=0.0025（=½ a dt²）
+        ctx.run_tr_trap(
+            &mut d,
+            &p,
+            SolverKind::BandGeneral,
+            dt,
+            Rayleigh::default(),
+            dk,
+            Algorithm::Linear,
+        )
+        .unwrap();
+        let n = d.node(2).unwrap();
+        assert!((n.accel[0] - 1.0).abs() < 1e-14);
+        assert!((n.vel[0] - 0.05).abs() < 1e-14);
+        assert!((n.disp[0] - 0.0025).abs() < 1e-14);
+        // 第 2 步 = BDF2：prev 为 n−1（第 0 步：全 0）；m=1, F=1 → a=1 恒成立（无刚度）
+        let prev_u = [0.0, 0.0];
+        let prev_v = [0.0, 0.0];
+        ctx.run_tr_bdf2(
+            &mut d,
+            &p,
+            SolverKind::BandGeneral,
+            dt,
+            Rayleigh::default(),
+            dk,
+            &prev_u,
+            &prev_v,
+            Algorithm::Linear,
+        )
+        .unwrap();
+        let n = d.node(2).unwrap();
+        let v2 = 4.0 / 3.0 * 0.05 + 2.0 / 3.0 * dt * 1.0;
+        let u2 = 4.0 / 3.0 * 0.0025 + 2.0 / 3.0 * dt * v2;
+        assert!((n.accel[0] - 1.0).abs() < 1e-13, "a = {}", n.accel[0]);
+        assert!((n.vel[0] - v2).abs() < 1e-13, "v = {} vs {v2}", n.vel[0]);
+        assert!((n.disp[0] - u2).abs() < 1e-13, "u = {} vs {u2}", n.disp[0]);
+    }
+
+    #[test]
+    fn rayleigh_extra_k_terms_affect_response() {
+        // 单自由度 m=1,k=100,dt=0.05，恒载 F=1：βK=0.02 与 βKinit+βKcomm = 0.01+0.01
+        //（K 恒定 → K0=Kc=K_t）应给出相同响应。
+        let mk = |am: f64, bk: f64, bki: f64, bkc: f64| {
+            let mut d = Domain::new(1, 1).unwrap();
+            d.add_node(1, vec![0.0]).unwrap();
+            d.add_node(2, vec![1.0]).unwrap();
+            d.node_mut(1).unwrap().fix_dof(0);
+            d.node_mut(2).unwrap().mass[0] = 1.0;
+            d.add_element(Box::new(
+                feajs_elements::Truss::new(
+                    1,
+                    1,
+                    2,
+                    1.0,
+                    d.ndm,
+                    d.ndf,
+                    Box::new(feajs_materials::Elastic::new(100.0).unwrap()),
+                )
+                .unwrap(),
+            ))
+            .unwrap();
+            (d, Rayleigh::new(am, bk, bki, bkc).unwrap())
+        };
+        let p = [0.0, 1.0];
+        let (mut d1, r1) = mk(0.0, 0.02, 0.0, 0.0);
+        let (mut d2, r2) = mk(0.0, 0.0, 0.01, 0.01);
+        let ctx1 = TransientContext::new(&mut d1).unwrap();
+        let ctx2 = TransientContext::new(&mut d2).unwrap();
+        for _ in 0..3 {
+            let k = assemble_tangent(&mut d2).unwrap();
+            let dk = DampingK {
+                k0: Some(&k),
+                kc: Some(&k),
+            };
+            ctx1.run_newmark(
+                &mut d1,
+                &p,
+                SolverKind::BandGeneral,
+                0.05,
+                Newmark::default(),
+                r1,
+                DampingK::default(),
+                Algorithm::Linear,
+            )
+            .unwrap();
+            ctx2.run_newmark(
+                &mut d2,
+                &p,
+                SolverKind::BandGeneral,
+                0.05,
+                Newmark::default(),
+                r2,
+                dk,
+                Algorithm::Linear,
+            )
+            .unwrap();
+            let (a, b) = (d1.node(2).unwrap().disp[0], d2.node(2).unwrap().disp[0]);
+            assert!((a - b).abs() < 1e-13, "u: {a} vs {b}");
+            let (a, b) = (d1.node(2).unwrap().vel[0], d2.node(2).unwrap().vel[0]);
+            assert!((a - b).abs() < 1e-13, "v: {a} vs {b}");
         }
     }
 

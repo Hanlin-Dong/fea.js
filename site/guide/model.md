@@ -21,7 +21,7 @@ const m = new Model({ ndm: 2, ndf: 2 });
 | `addElement(spec)` | `ElementRef` | `spec` 可为 `new Truss({...})` / `new ElasticBeamColumn2D({...})` / `new ElasticBeamColumn3D({...})` / `new ZeroLengthSection({...})` / `new DispBeamColumn2D({...})` / `new ForceBeamColumn2D({...})`（按 `spec.kind` 分派；未知 kind → `badArgs`）；单元 tag 自动分配（1,2,3…）；引用的节点必须已存在（`notFound`） |
 | `plainPattern(series?)` | `PlainPattern` | 新建一个 Plain 荷载模式；`series` 可选 `new LinearSeries({factor?})`（默认）/ `new ConstantSeries({factor?})` / `new Path({...})` / `new Trig({...})` |
 | `analysis(kind, opts?)` | `Analysis` | `"static"`（静力）或 `"transient"`（动力时程，需 `dt`）；`opts = { solver?, integrator?, algorithm?, dt? }`，见 [分析](analysis.md) |
-| `rayleigh(opts)` | `void` | Rayleigh 阻尼 `C = alphaM·M + betaK·K`（`K` = 当前切线刚度）。`{ alphaM?, betaK? }` 均 `≥ 0`；`betaKinit` / `betaKcomm` 传非 0 值 → `unimplemented` |
+| `rayleigh(opts)` | `void` | Rayleigh 阻尼 `C = alphaM·M + betaK·K_t + betaKinit·K_0 + betaKcomm·K_c`（`K_t` 当前切线、`K_0` 段首切线、`K_c` 上一收敛步切线）。`{ alphaM?, betaK?, betaKinit?, betaKcomm? }` 缺省 0、均须 `≥ 0`；每次调用重置 `K_0`/`K_c`（开新段） |
 | `uniformExcitation(opts)` | `void` | 地震动激励：`{ direction, series }`；等效荷载 `P_eff(t) = −a_g(t)·(M·r_dir)`；可多次叠加 |
 | `loadConst(opts?)` | `void` | 冻结调用时已存在的 Plain / UniformExcitation 模式（`opts.time` 可选：同时重设 `time`）；之后新增的模式不冻结 |
 | `setTime(t)` | `void` | 直接设 `time = t`（不动已冻结荷载） |

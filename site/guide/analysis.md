@@ -16,12 +16,12 @@ const res = a.run(1);   // { ok: true, steps: 1, iterations: [...], norms: [...]
 | `kind` | `"static"` \| `"transient"` | — | 静力 / 动力时程（`"transient"` 需 `dt`）；其他值 → `unimplemented` |
 | `opts.dt` | `number` | — | 动力时程必填：时间步（`> 0`）；静力不接受（→ `badArgs`） |
 | `opts.solver` | `SolverName` | `"bandGeneral"` | 线性解法器（见下表） |
-| `opts.integrator` | `LoadControl` \| `DisplacementControl` \| `Newmark` | static：`new LoadControl({ stepSize: 1 })`；transient：`new Newmark()` | 荷载控制 / 位移控制 / Newmark 时程积分 |
+| `opts.integrator` | `LoadControl` \| `DisplacementControl` \| `Newmark` \| `HHT` \| `TRBDF2` | static：`new LoadControl({ stepSize: 1 })`；transient：`new Newmark()` | 荷载控制 / 位移控制 / 时程积分（Newmark、HHT-α、TRBDF2） |
 | `opts.algorithm` | `Linear` \| `NewtonRaphson` \| `ModifiedNewton` | `new Linear()` | 一次线性求解或 Newton 迭代 |
 
 - **未知选项键**（不在 `solver` / `integrator` / `algorithm` / `numberer` / `constraints`，以及仅 transient 的 `dt` 之内）→ `FeaError("badArgs")`。
 - `numberer` / `constraints` 是已识别但尚未实现的选项 → `FeaError("unimplemented")`。
-- 未知 `solver` 字符串 / 未知的 `integrator` / `algorithm` 类型 → `badArgs`；已知但未实现的名字（如 `HHT` / `TRBDF2`）→ `unimplemented`。
+- 未知 `solver` 字符串 / 未知的 `integrator` / `algorithm` 类型 → `badArgs`；已知但未实现的名字（如 `KrylovNewton`）→ `unimplemented`。
 
 ### 解法器 `solver`
 
@@ -113,8 +113,10 @@ const r = a.run(1);      // 1 步：t += dt
 | 入口 | 说明 |
 |---|---|
 | `new Newmark({ gamma?, beta? })` | 默认 `gamma = 0.5, beta = 0.25`（平均加速度法）；`beta > 0`、`gamma ≥ 0` |
+| `new HHT({ alpha? })` | HHT-α；`alpha ∈ [0, 1]` 默认 `0.9`（`alpha = 1` ≡ Newmark 平均加速度法，越小数值阻尼越强）；`γ = 1.5 − alpha`，`β = (2 − alpha)²/4` |
+| `new TRBDF2()` | TRBDF2（无选项）；交替整步「梯形 = Newmark(0.5, 0.25)」与「BDF2」 |
 | `n.mass({ ux?, uy?, … })` | 节点**对角质量**（未给的 dof = 0） |
-| `m.rayleigh({ alphaM?, betaK? })` | `C = alphaM·M + betaK·K`（`K` = 当前切线刚度） |
+| `m.rayleigh({ alphaM?, betaK?, betaKinit?, betaKcomm? })` | `C = alphaM·M + betaK·K_t + betaKinit·K_0 + betaKcomm·K_c`（`K_t` 当前切线、`K_0` 段首切线、`K_c` 上一收敛步切线；4 项缺省 0、均须 `≥ 0`；调用即重置 `K_0`/`K_c` 开新段） |
 | `n.vel()` / `n.accel()` | 速度 / 加速度（最近一次提交的值） |
 | `a.run(steps)` 的 `res.time` | 结束时刻（每步 `+ dt`） |
 
@@ -124,7 +126,9 @@ const r = a.run(1);      // 1 步：t += dt
   `Linear` 算法一步求解（线性问题精确）；`NewtonRaphson` / `ModifiedNewton` 迭代到 `‖Δu‖₂ < tol`。
 - 任何失败（不收敛 / 奇异 / 状态错误）→ 抛 `FeaError` 并回滚：节点位移/速度/加速度、材料与截面状态、单元查询结果、时间全部回到上一收敛步。
 - 质量矩阵 `M` = 节点对角质量（`node.mass`）+ 单元质量（`Truss` / `ElasticBeamColumn2D` 的 `rho` 与 `consistent`，`m = rho·A·L`）。Rayleigh 阻尼 `C = αM·M + βK·K` 作用于总 `M`。
-- 未实现：`HHT` / `TRBDF2`、`betaKinit` / `betaKcomm` 阻尼、3D 梁 / 纤维梁的单元质量。
+- HHT-α：`M a_{n+1} + [alpha·C v_{n+1} + (1−alpha)·C v_n] + [alpha·f_{n+1} + (1−alpha)·f_n] = alpha·P_{n+1} + (1−alpha)·P_n`（`f_n` 步首装配；反力按最终状态 `f_int + M a + C v − P_{n+1}`）。
+- TRBDF2：第 1 步（及 `dt` 变化 / `time = 0` 后）做梯形整步；下一步做 BDF2：`u_{n+1} = (4/3)u_n − (1/3)u_{n−1} + (2/3)dt·v_{n+1}`、`v_{n+1} = (4/3)v_n − (1/3)v_{n−1} + (2/3)dt·a_{n+1}`（`k_h = 3/(2dt)`，`K_eff = K_t + k_h² M + k_h C`），之后交替。奇偶/历史跨 `a.run` 调用持续；失败步不推进；中间插入其它积分器的步后从梯形重开。
+- 未实现（后续）：3D 梁 / 纤维梁 / `ZeroLengthSection` 的单元质量；`EnvelopeRecorder`；二进制矩阵导出。
 
 ## 地震动激励与时程序列
 
@@ -186,6 +190,9 @@ rDisp.clear();       // 清空历史（仍继续记录）
 | `m.analysis("transient")`（缺 `dt`） | `badArgs` |
 | `m.analysis("static", { dt: 0.1 })` | `badArgs`（`dt` 只用于 transient） |
 | `new Newmark({ beta: 0 })` | `badArgs` |
+| `new HHT({ alpha: 1.5 })` / `new HHT({ alpha: NaN })` / `new TRBDF2({ alpha: 1 })` | `badArgs` / `nonFinite` / `badArgs` |
+| `m.analysis("static", { integrator: new HHT() })` | `badArgs`（时程积分器不能用于静力） |
+| `m.rayleigh({ betaKinit: -1 })` | `badArgs` |
 | `m.analysis("static", { solver: "nope" })` | `badArgs` |
 | `m.analysis("static", { bogus: 1 })` | `badArgs`（未知选项） |
 | `m.analysis("static", { numberer: "rcm" })` / `{ constraints: "plain" }` | `unimplemented` |

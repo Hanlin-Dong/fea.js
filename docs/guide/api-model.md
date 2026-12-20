@@ -20,8 +20,8 @@ const m = new Model({ ndm: 2, ndf: 2 });
 | `addNode(tag, ...coords)` | `Node` | `coords` 个数必须 = `ndm`。重复 tag → `badArgs`；坐标 `NaN`/`Inf` → `nonFinite` |
 | `addElement(spec)` | `ElementRef` | `spec` 可为 `new Truss({...})` 或 `new ElasticBeamColumn2D({...})`（按 `spec.kind` 分派；未知 kind → `badArgs`）；单元 tag 自动分配（1,2,3…）；引用的节点必须已存在（`notFound`） |
 | `plainPattern(series?)` | `PlainPattern` | 新建一个 Plain 荷载模式；`series` 可选 `new LinearSeries({factor?})`（默认）/ `new ConstantSeries({factor?})` / `new Path({...})` / `new Trig({...})` |
-| `analysis(kind, opts?)` | `Analysis` | `kind`：`"static"`（`opts = { solver?, integrator?, algorithm? }`）或 `"transient"`（`opts = { dt, solver?, integrator?: Newmark, algorithm? }`，M3-01）；见 [api-analysis](api-analysis.md) |
-| `rayleigh(opts)` | `void` | Rayleigh 阻尼 `C = alphaM·M + betaK·K`（`K` = 当前切线；M3-01）。`{ alphaM?, betaK? }` 均 `≥ 0`；`betaKinit`/`betaKcomm` 非 0 → `unimplemented`；未知键 → `badArgs` |
+| `analysis(kind, opts?)` | `Analysis` | `kind`：`"static"`（`opts = { solver?, integrator?, algorithm? }`）或 `"transient"`（`opts = { dt, solver?, integrator?: Newmark | HHT | TRBDF2, algorithm? }`，M3-01/M3-05）；见 [api-analysis](api-analysis.md) |
+| `rayleigh(opts)` | `void` | Rayleigh 阻尼 `C = alphaM·M + betaK·K_t + betaKinit·K_0 + betaKcomm·K_c`（M3-01/M3-05；`K_t` 当前切线、`K_0` 段首切线、`K_c` 上一收敛步切线）。`{ alphaM?, betaK?, betaKinit?, betaKcomm? }` 均缺省 0、须 `≥ 0`（负 → `badArgs`，非有限 → `nonFinite`）；每次调用重置 `K_0`/`K_c`；未知键 → `badArgs` |
 | `uniformExcitation(opts)` | `void` | 地震动激励（M3-03）：`{ direction, series }`；`direction` = `1..ndm`（1 = x）或平动 dof 名 `"ux"`/`"uy"`/`"uz"`；`series` = `LinearSeries`/`ConstantSeries`/`Path`/`Trig`（其 `factor_at(t)` 即地面加速度 `a_g(t)`）；等效荷载 `P_eff(t) = −a_g(t)·(M·r_dir)`。可多次调用叠加；未知键/越界 → `badArgs` |
 | `loadConst(opts?)` | `void` | 冻结**调用时已存在**的 Plain / UniformExcitation 模式（M3-03）：`loadConst()` 按当前 `time` 冻结、`time` 不变；`loadConst({ time })` 冻结后把 `time` 设为它。之后这些模式荷载不随 `t` 变（`dP/dt = 0`），`time` 仍可推进；之后新增的模式不冻结 |
 | `setTime(t)` | `void` | 直接设 `time = t`（M3-03）；不改变已冻结的荷载 |

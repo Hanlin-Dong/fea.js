@@ -6,7 +6,8 @@
 
 use feajs_analysis::{
     assemble_mass_matrix, assemble_tangent, run_disp_ctrl_step, run_newton_step, run_static_step,
-    Algorithm, Integrator, Newmark, Rayleigh, RunStats,
+    Algorithm, DampingK, Hht, Integrator, Newmark, Rayleigh, RunStats, TransientContext,
+    TransientIntegrator, Trbdf2State,
 };
 use feajs_core::{
     Domain, ElemCtx, FeaError, Linear, Section2D, Tag, TimeSeries, UniaxialMaterial, Vector,
@@ -147,8 +148,16 @@ pub struct Session {
     pub recorders: Vec<Recorder>,
     /// 伪时间 t（LoadControl 每步 +stepSize；时程为物理时间）。
     pub time: f64,
-    /// Rayleigh 阻尼 `C = alphaM·M + betaK·K`（M3-01；默认 0）。
+    /// Rayleigh 阻尼 `C = alphaM·M + betaK·K_t + betaKinit·K_0 + betaKcomm·K_c`（M3-01/M3-05；默认 0）。
     pub rayleigh: Rayleigh,
+    /// TRBDF2 跨步状态（M3-05；交替梯形 / BDF2 的奇偶与 `n−1` 状态；非 TRBDF2 步自动作废）。
+    pub trbdf2: Trbdf2State,
+    /// Rayleigh `betaKinit` 的 `K_0` 缓存（M3-05）：本段段首切线；`None` = 下一时程步前装配。
+    /// `set_rayleigh` / `set_rayleigh_full` 重置（开启新段）。
+    pub rayleigh_k0: Option<Vec<(usize, usize, f64)>>,
+    /// Rayleigh `betaKcomm` 的 `K_c` 缓存（M3-05）：上一收敛步（或段首）切线；`None` = 步前装配。
+    /// 每成功时程步后刷新；`set_rayleigh` / `set_rayleigh_full` 重置。
+    pub rayleigh_kc: Option<Vec<(usize, usize, f64)>>,
     next_elem_tag: Tag,
 }
 
@@ -162,6 +171,9 @@ impl Session {
             recorders: Vec::new(),
             time: 0.0,
             rayleigh: Rayleigh::default(),
+            trbdf2: Trbdf2State::default(),
+            rayleigh_k0: None,
+            rayleigh_kc: None,
             next_elem_tag: 1,
         })
     }
@@ -762,10 +774,26 @@ impl Session {
         Ok(self.domain.node(tag)?.accel.clone())
     }
 
-    /// 设置 Rayleigh 阻尼 `C = alphaM·M + betaK·K`（`K` = 当前切线刚度）。
+    /// 设置 Rayleigh 阻尼（2 参数兼容形式：`betaKinit = betaKcomm = 0`）。
     pub fn set_rayleigh(&mut self, alpha_m: f64, beta_k: f64) -> Result<(), FeaError> {
-        let r = Rayleigh::new(alpha_m, beta_k)?;
+        self.set_rayleigh_full(alpha_m, beta_k, 0.0, 0.0)
+    }
+
+    /// 设置 Rayleigh 阻尼 4 项（M3-05）：`C = alphaM·M + betaK·K_t + betaKinit·K_0 + betaKcomm·K_c`。
+    /// `K_t` = 当前切线刚度；`K_0` = 下一次时程运行段首切线（由 `run_transient_integrator*` 装配）；
+    /// `K_c` = 段首 / 上一收敛步切线。4 项须有限且 `≥ 0`。
+    pub fn set_rayleigh_full(
+        &mut self,
+        alpha_m: f64,
+        beta_k: f64,
+        beta_k_init: f64,
+        beta_k_comm: f64,
+    ) -> Result<(), FeaError> {
+        let r = Rayleigh::new(alpha_m, beta_k, beta_k_init, beta_k_comm)?;
         self.rayleigh = r;
+        // 新阻尼配置 → 开启新段：K_0 / K_c 在下一时程步前按当前已提交状态重新装配
+        self.rayleigh_k0 = None;
+        self.rayleigh_kc = None;
         Ok(())
     }
 
@@ -796,6 +824,48 @@ impl Session {
         algorithm: Algorithm,
         total: &mut RunStats,
     ) -> Result<(), FeaError> {
+        self.run_transient_integrator_into(
+            solver,
+            steps,
+            dt,
+            TransientIntegrator::Newmark(newmark),
+            algorithm,
+            total,
+        )
+    }
+
+    /// 动力时程（Newmark / HHT / TRBDF2；M3-05）：连续 `steps` 步、步长 `dt`（`a.run(n)`）。
+    pub fn run_transient_integrator(
+        &mut self,
+        solver: SolverKind,
+        steps: usize,
+        dt: f64,
+        integrator: TransientIntegrator,
+        algorithm: Algorithm,
+    ) -> Result<RunStats, FeaError> {
+        let mut total = RunStats::default();
+        self.run_transient_integrator_into(solver, steps, dt, integrator, algorithm, &mut total)?;
+        Ok(total)
+    }
+
+    /// 同 `run_transient_integrator`，但把每个已完成步累积进 `total`。
+    ///
+    /// - 每步 `t_new = time + dt`，荷载 `P(t_new)`；HHT 另需 `P(t_n)` 与步首已提交状态装配的 `f_n`；
+    /// - TRBDF2：交替整步「梯形（第 1 步 / `dt` 变化 / `time = 0` 后）」与「BDF2」；失败步不推进奇偶与历史；
+    ///   任何非 TRBDF2 步（或另一段时程）开始时 TRBDF2 链作废，下一步重新从梯形开始；
+    /// - Rayleigh `betaKinit`：`K_0` = 本段段首切线；`betaKcomm`：`K_c` = 段首切线，每成功步后用新
+    ///   收敛状态重装配；两者只在系数非 0 时付出切线装配成本，且缓存跨调用（`a.run(1)` 循环
+    ///   与一次 `a.run(n)` 等价），`set_rayleigh[_full]` 重置（开新段）；
+    /// - 求解失败（奇异 / 不收敛 / 状态确定错误）→ domain 回滚 + `time` 不变 + 返回错误。
+    pub fn run_transient_integrator_into(
+        &mut self,
+        solver: SolverKind,
+        steps: usize,
+        dt: f64,
+        integrator: TransientIntegrator,
+        algorithm: Algorithm,
+        total: &mut RunStats,
+    ) -> Result<(), FeaError> {
         if !dt.is_finite() {
             return Err(FeaError::NonFinite(format!("transient: dt = {dt}")));
         }
@@ -804,30 +874,128 @@ impl Session {
                 "transient: dt must be > 0, got {dt}"
             )));
         }
-        let _ = Newmark::new(newmark.gamma, newmark.beta)?;
+        match integrator {
+            TransientIntegrator::Newmark(nm) => {
+                let _ = Newmark::new(nm.gamma, nm.beta)?;
+            }
+            TransientIntegrator::Hht(h) => {
+                let _ = Hht::new(h.alpha)?;
+            }
+            TransientIntegrator::Trbdf2(_) => {}
+        }
+        if steps == 0 {
+            return Ok(());
+        }
+        let d = self.rayleigh;
+        // K_0 = 段首切线（betaKinit）；K_c = 上一收敛步切线（betaKcomm）——仅系数非 0 时装配。
+        // 两者缓存在 `Session` 上：`a.run(1)` 循环与一次 `a.run(n)` 等价；`set_rayleigh*` 重置。
+        let k0: Option<Vec<(usize, usize, f64)>> = if d.beta_k_init != 0.0 {
+            Some(match self.rayleigh_k0.take() {
+                Some(k) => k,
+                None => assemble_tangent(&mut self.domain)?,
+            })
+        } else {
+            None
+        };
+        let mut kc: Option<Vec<(usize, usize, f64)>> = if d.beta_k_comm != 0.0 {
+            Some(match self.rayleigh_kc.take() {
+                Some(k) => k,
+                None => assemble_tangent(&mut self.domain)?,
+            })
+        } else {
+            None
+        };
+        if !matches!(integrator, TransientIntegrator::Trbdf2(_)) {
+            self.trbdf2 = Trbdf2State::default(); // 非 TRBDF2 步打断交替链
+        }
         // 分段上下文（M3-04 性能）：order/pos/free_of/M 只在段首算一次（拓扑/约束/质量不变）
-        let ctx = feajs_analysis::TransientContext::new(&mut self.domain)?;
+        let ctx = TransientContext::new(&mut self.domain)?;
         let res = (|| -> Result<(), FeaError> {
             for _ in 0..steps {
-                let t_new = self.time + dt;
-                let p = self.load_and_rate(t_new)?.0;
-                let s = ctx.run_step(
-                    &mut self.domain,
-                    &p,
-                    solver,
-                    dt,
-                    newmark,
-                    self.rayleigh,
-                    algorithm,
-                )?;
+                let t_old = self.time;
+                let t_new = t_old + dt;
+                let p_new = self.load_and_rate(t_new)?.0;
+                // TRBDF2 成功后才写入（失败时 None → 奇偶 / 历史不变）
+                let mut snap: Option<(Vec<f64>, Vec<f64>)> = None;
+                let s: RunStats = match integrator {
+                    TransientIntegrator::Newmark(nm) => {
+                        let dk = DampingK {
+                            k0: k0.as_deref(),
+                            kc: kc.as_deref(),
+                        };
+                        ctx.run_newmark(&mut self.domain, &p_new, solver, dt, nm, d, dk, algorithm)?
+                    }
+                    TransientIntegrator::Hht(h) => {
+                        // alpha = 1 → w = 1（等价 Newmark），P_n 被忽略 → 省一次荷载求值
+                        let p_old = if h.alpha == 1.0 {
+                            p_new.clone()
+                        } else {
+                            self.load_and_rate(t_old)?.0
+                        };
+                        let dk = DampingK {
+                            k0: k0.as_deref(),
+                            kc: kc.as_deref(),
+                        };
+                        ctx.run_hht(
+                            &mut self.domain,
+                            &p_new,
+                            &p_old,
+                            solver,
+                            dt,
+                            h,
+                            d,
+                            dk,
+                            algorithm,
+                        )?
+                    }
+                    TransientIntegrator::Trbdf2(_) => {
+                        if !self.trbdf2.valid || self.trbdf2.dt != dt || t_old == 0.0 {
+                            self.trbdf2.reset(dt);
+                        }
+                        let pre = ctx.snapshot_committed(&self.domain)?;
+                        let dk = DampingK {
+                            k0: k0.as_deref(),
+                            kc: kc.as_deref(),
+                        };
+                        let s = if self.trbdf2.parity == 0 {
+                            ctx.run_tr_trap(&mut self.domain, &p_new, solver, dt, d, dk, algorithm)?
+                        } else {
+                            ctx.run_tr_bdf2(
+                                &mut self.domain,
+                                &p_new,
+                                solver,
+                                dt,
+                                d,
+                                dk,
+                                &self.trbdf2.prev_u,
+                                &self.trbdf2.prev_v,
+                                algorithm,
+                            )?
+                        };
+                        snap = Some(pre);
+                        s
+                    }
+                };
+                if let Some((su, sv)) = snap {
+                    // 成功：历史前移，奇偶翻转（梯形 ↔ BDF2）
+                    self.trbdf2.prev_u = su;
+                    self.trbdf2.prev_v = sv;
+                    self.trbdf2.parity = if self.trbdf2.parity == 0 { 1 } else { 0 };
+                }
                 total.steps += 1;
                 total.iterations.extend(s.iterations);
                 total.norms.extend(s.norms);
                 self.time = t_new;
                 self.record_step();
+                if d.beta_k_comm != 0.0 {
+                    kc = Some(assemble_tangent(&mut self.domain)?);
+                }
             }
             Ok(())
         })();
+        // 回写缓存（即使中途失败也保留：K_0 不变、K_c = 最后一个成功步的切线）
+        self.rayleigh_k0 = k0;
+        self.rayleigh_kc = kc;
         total.time = self.time;
         res
     }

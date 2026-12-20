@@ -194,7 +194,7 @@ describe("L3 · Newmark transient core (mass + Rayleigh αM + Newmark)", () => {
     expectFeaError(() => m.analysis("transient", { dt: 0.1, bogus: 1 } as any), "badArgs");
     expectFeaError(() => m.analysis("transient", { dt: 0.1, bogus: undefined } as any), "badArgs");
     expectFeaError(() => m.analysis("model" as any), "unimplemented");
-    expectFeaError(() => m.analysis("transient", { dt: 0.1, integrator: { kind: "HHT", alpha: 0.6 } } as any), "unimplemented");
+    expectFeaError(() => m.analysis("transient", { dt: 0.1, integrator: { kind: "HHT", alpha: 1.6 } } as any), "badArgs");
     // 质量 / Rayleigh 校验
     expectFeaError(() => n2.mass({ ux: -1 }), "badArgs");
     expectFeaError(() => n2.mass({ ux: Number.NaN }), "nonFinite");
@@ -202,7 +202,7 @@ describe("L3 · Newmark transient core (mass + Rayleigh αM + Newmark)", () => {
     n2.mass({ ux: 3 });
     expectFeaError(() => m.rayleigh({ alphaM: -0.1 }), "badArgs");
     expectFeaError(() => m.rayleigh({ betaK: Number.NaN }), "nonFinite");
-    expectFeaError(() => m.rayleigh({ betaKinit: 0.01 }), "unimplemented");
+    expectFeaError(() => m.rayleigh({ betaKinit: -0.01 }), "badArgs");
     expectFeaError(() => m.rayleigh({ bogus: 1 } as any), "badArgs");
     expectFeaError(() => m.rayleigh({ bogus: undefined } as any), "badArgs");
     expectFeaError(() => (m as any).rayleigh(3), "badArgs");
