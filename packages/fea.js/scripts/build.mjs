@@ -9,6 +9,7 @@
 // M4-01: 2D 连续体：ElasticIsotropic + FourNodeQuad / Tri31 + eleLoad + stress/strain。
 // M4-02: 3D 实体：Brick / SSPbrick + SSPquad + 3D eleLoad + stress/strain。
 // M4-03: 壳：ElasticMembranePlateSection + ShellMITC4 + rigidDiaphragm。
+// M5: 绑定复核 — node 入口补同构 `init()`（异步 no-op），d.ts 补 `init` 声明（浏览器入口加载 wasm）。
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -188,10 +189,11 @@ const __registerFacadeClasses = () => {
 writeFileSync(
   path.join(dist, "index.js"),
   `// SPDX-License-Identifier: MIT OR Apache-2.0
-// node entry (M1/M2)
+// node entry (M1/M2; M5: init() 同构 no-op — 浏览器入口加载 wasm，node 入口无需异步初始化)
 import * as wasm from "./wasm-node/feajs_wasm.js";
 ${fixShim}
 __registerFacadeClasses();
+export const init = async () => {};
 export const Node = Node_;
 export const Model = Model_;
 export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version } = wasm;
@@ -202,10 +204,10 @@ export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, D
 writeFileSync(
   path.join(dist, "fea.js"),
   `// SPDX-License-Identifier: MIT OR Apache-2.0
-// browser entry (M1/M2)
-import init, * as wasm from "./wasm-web/feajs_wasm.js";
+// browser entry (M1/M2; M5: 修复默认导入 init 与导出 function init 重名 — 默认导入改名 __wasmInit)
+import __wasmInit, * as wasm from "./wasm-web/feajs_wasm.js";
 ${fixShim}
-const __initWasm = init;
+const __initWasm = __wasmInit;
 export async function init(...args) {
   const out = await __initWasm(...args);
   __registerFacadeClasses();
@@ -221,6 +223,8 @@ export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, D
 writeFileSync(
   path.join(dist, "index.d.ts"),
   `// SPDX-License-Identifier: MIT OR Apache-2.0
+/** 浏览器入口：加载并初始化 wasm；node 入口为异步 no-op（同构脚本统一 await init()）。 */
+export declare function init(input?: any): Promise<any>;
 export declare function version(): string;
 export declare class Model {
   constructor(opts: { ndm: number; ndf: number });

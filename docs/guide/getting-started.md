@@ -22,8 +22,8 @@ node examples/example1_1.js
 浏览器里（Vite 等打包器）：
 
 ```js
-import init, { Model, Elastic, Truss } from "fea.js";
-await init();          // 加载 wasm（web 入口需要先 init）
+import { init, Model, Elastic, Truss } from "fea.js";
+await init();          // 加载 wasm（浏览器入口需要先 init；Node 入口的 init 为异步 no-op）
 ```
 
 ## 2. 第一个模型：Example 1.1（2D 三杆桁架）

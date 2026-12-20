@@ -4,6 +4,9 @@
   "type": "module",
   "scripts": {
     "build:js": "pnpm --filter fea.js build",
+    "build:web": "pnpm --filter feajs-web build",
+    "check:budget": "pnpm --filter feajs-web check:budget",
+    "test:e2e": "pnpm --filter feajs-web test:e2e",
     "dev:web": "pnpm --filter feajs-web dev",
     "docs:dev": "pnpm --filter feajs-docs dev",
     "docs:build": "pnpm --filter feajs-docs build",

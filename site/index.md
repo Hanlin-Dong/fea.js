@@ -26,4 +26,6 @@ features:
     details: LoadControl / DisplacementControl · Linear / NewtonRaphson / ModifiedNewton · 7 种线性解法器；失败自动回滚到上一收敛步。
   - title: 稳定错误模型
     details: 所有错误都是 FeaError（name + 稳定 code）：badArgs / nonFinite / singular / convergence / unimplemented …
+  - title: 浏览器模拟器 v0.1
+    details: 自带前端模拟器：Monaco 编辑器 + Worker 里跑 wasm + Three.js 变形动画；内置 Example 1.1 / 3.1 / 3.3 / 6.1，支持 3D 框架 pushover 动画与结果面板。见「浏览器模拟器」页。
 ---

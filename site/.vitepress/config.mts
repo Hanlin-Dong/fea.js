@@ -34,6 +34,7 @@ export default defineConfig({
       {
         text: "更多",
         items: [
+          { text: "浏览器模拟器", link: "/guide/simulator" },
           { text: "示例集合", link: "/guide/examples" },
           { text: "关于 fea.js", link: "/about" },
         ],

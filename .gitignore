@@ -13,3 +13,6 @@ site/.vitepress/cache/
 site/.vitepress/dist/
 site/.vitepress/.temp/
 site/.vitepress/*.timestamp-*.mjs
+apps/web/test-results/
+apps/web/playwright-report/
+apps/web/blob-report/
