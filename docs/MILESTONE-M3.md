@@ -107,4 +107,14 @@ m.massMatrix();                                 // { n, values, rowIndices, colI
 ## 9. 下一步（M4 入口建议）
 
 - `docs/02` §M4：连续体单元（`FourNodeQuad` / `Tri31`…）沿用 M1–M3 的切片模式：spec 先行（公式出处 + oracle 对拍）→ trait 实现 → wasm 类 + facade + d.ts → golden + JS/Rust 测试 → 文档双轨（`docs/guide` + `site/guide`）→ 独立 codex 审查 → commit（不 push）。
-- 顺带可清的技术债：M3 遗留（`HHT` / `TRBDF2`、`EnvelopeRecorder`、性能 2–3×、二进制矩阵导出）。
+- 顺带可清的技术债：M3 遗留（`HHT` / `TRBDF2`、`EnvelopeRecorder`、性能 2–3×、二进制矩阵导出）→ 见 §10。
+
+## 10. M3 遗留清理（2026-12-20）
+
+| 切片 | 提交 | 内容 | 规格 | 审查报告 |
+|---|---|---|---|---|
+| M3-05 | `8990f7b`（修订 `a3013e3`） | HHT-α / TRBDF2 积分器 · Rayleigh 4 项（`betaKinit` / `betaKcomm`）· golden `L3_integrators.json`（13 case）· `examples/hht_trbdf2_rayleigh.js` | `docs/specs/M3-05-integrators-and-damping.md` | `docs/reviews/codex-independent-review-M3-05-2026-12-20.md` |
+
+- **M3-05 审查与修订**：独立 codex 审查结论「有明显问题（高置信）」：0 blocker · 2 major（仅 `alphaM` 时最终反力漏 `αM·M·v`；`K_c` 在提交并推进 `time` 后才刷新 / 缓存 `take` 失败丢失）+ 4 minor（HHT `alpha=1` 仍装配 `f_n`；`new TRBDF2(null)` 被接受；JS 链重置测试弱；`getting-started` 旧状态与 spec 验证记录）→ 全部修于 `a3013e3`，修订后复验：Rust **195** · vitest **19 files / 108** · examples **17/17** · `pnpm docs:build` ✓。
+- 对拍结论：`HHT(alpha=1)` ≡ `Newmark()`（逐位）；TRBDF2 梯形/BDF2 交替与 OpenSees 3.8 逐值一致（线性无阻尼）；Rayleigh 4 项在弹性梁（Newmark/HHT）与屈服 Steel01 悬臂上与 OpenSees 一致（`betaKinit` 与 `betaKcomm` 在屈服后分离：`steel_bKi` 末步 `u_ux = 0.05130` vs `steel_bKc = 0.40684`）。
+- 语义要点：`K_0`/`K_c` 缓存跨 `a.run(1)` 调用（`a.run(1)` 循环 ≡ `a.run(n)`），`m.rayleigh(...)` 重置；`K_c` 懒刷新（失败不推进状态）；`a.run(0)` no-op；TRBDF2 失败步不推进奇偶/历史，非 TRBDF2 步打断链。
