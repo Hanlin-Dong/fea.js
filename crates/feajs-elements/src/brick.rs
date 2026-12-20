@@ -795,4 +795,89 @@ mod tests {
         assert_eq!(b.stress().unwrap(), vec![0.0; 48]);
         assert_eq!(b.strain().unwrap(), vec![0.0; 48]);
     }
+
+    #[test]
+    fn dense_geometry_check_rejects_interior_negative_hex() {
+        // 审查反例类几何：27 点规则格与 8 个 Gauss 点 detJ 全正，但规则格点之间存在 detJ < 0
+        // （本组：27 点最小 +0.01244、GP 最小 +0.2714，9³ 网格最小 −0.00475）。
+        // `add` 预检（check_brick_geometry → hex8::check_geometry）必须拒绝；而热路径的
+        // 27 点+Gauss 校验无法发现它（说明预检为何要 9³ 加密采样）。
+        let coords = [
+            [-0.75449, -0.23134, -0.80135],
+            [0.61352, -1.43434, -0.49243],
+            [1.29201, 0.14499, -1.24258],
+            [-1.7549, 0.69497, -0.83702],
+            [-0.73312, -0.33835, 0.80781],
+            [0.96868, -1.46199, 0.28873],
+            [0.10464, 0.32994, 1.18217],
+            [-0.11829, 1.26838, 0.46606],
+        ];
+        assert!(hex8::gauss_geometry(1, "Brick", &coords).is_ok());
+        let err = check_brick_geometry(1, &coords).unwrap_err();
+        assert_eq!(err.code(), "badArgs");
+        assert!(err.to_string().contains("sample point"), "msg: {err}");
+        let err = check_ssp_brick_geometry(2, &coords).unwrap_err();
+        assert_eq!(err.code(), "badArgs");
+        // 正常畸变六面体仍然通过
+        let mut ok = unit_cube();
+        ok[6] = [0.85, 1.1, 1.05];
+        assert!(check_brick_geometry(3, &ok).is_ok());
+    }
+
+    #[test]
+    fn gauss_point_order_locked_by_nonuniform_field() {
+        // 非均匀场 u = (xy + xz, 0, 0)：ε11 = y + z、γ12 = γ31 = x —— 在 8 个 GP 上各不相同，
+        // 从而锁定 stress()/strain() 的 48 元展平顺序（GP 序：ξ 外 / η 中 / ζ 内；OpenSees
+        // stdBrick 不返回 stress/strain，无法上游对拍，故由本测试 + 文档定义锁定）。
+        let coords = unit_cube();
+        let mut nodes = nodes_hex(&coords, 3);
+        for (a, c) in coords.iter().enumerate() {
+            let n = nodes.get_mut(&((a + 1) as i32)).unwrap();
+            n.disp[0] = c[0] * c[1] + c[0] * c[2];
+        }
+        let mut b = Brick::new(1, [1, 2, 3, 4, 5, 6, 7, 8], mat(1000.0, 0.3), 3, 3).unwrap();
+        let mut ctx = ElemCtx {
+            nodes: &mut nodes,
+            ndm: 3,
+            ndf: 3,
+        };
+        b.update(&mut ctx).unwrap();
+        let strain = b.strain().unwrap();
+        let stress = b.stress().unwrap();
+        assert_eq!(strain.len(), 48);
+        assert_eq!(stress.len(), 48);
+        let e = 1000.0;
+        let nu = 0.3;
+        let lam = e * nu / ((1.0 + nu) * (1.0 - 2.0 * nu));
+        let mu = e / (2.0 * (1.0 + nu));
+        for (gp, (xi, eta, zeta)) in hex8::gauss_points().into_iter().enumerate() {
+            // 单位立方体：[0,1]³ ← (ξ,η,ζ) 线性映射
+            let x = 0.5 * (1.0 + xi);
+            let y = 0.5 * (1.0 + eta);
+            let z = 0.5 * (1.0 + zeta);
+            let exp_eps = [y + z, 0.0, 0.0, x, 0.0, x];
+            let exp_sig = [
+                (lam + 2.0 * mu) * exp_eps[0],
+                lam * exp_eps[0],
+                lam * exp_eps[0],
+                mu * exp_eps[3],
+                0.0,
+                mu * exp_eps[5],
+            ];
+            for c in 0..6 {
+                assert!(
+                    (strain[6 * gp + c] - exp_eps[c]).abs() < 1e-10,
+                    "gp {gp} strain[{c}]: {} vs {}",
+                    strain[6 * gp + c],
+                    exp_eps[c]
+                );
+                assert!(
+                    (stress[6 * gp + c] - exp_sig[c]).abs() < 1e-8,
+                    "gp {gp} stress[{c}]: {} vs {}",
+                    stress[6 * gp + c],
+                    exp_sig[c]
+                );
+            }
+        }
+    }
 }

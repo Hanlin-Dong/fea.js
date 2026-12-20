@@ -22,8 +22,9 @@
 //!   由 `J[0..20]` 在节点自然坐标处求值；单位立方体每节点 1/8）；
 //! - 面荷载：`hex8::face_load`（2×2 Gauss，`∫ Nᵀ t dA`；面号 1..=6 见 `hex8` 模块文档）。
 //!
-//! 几何校验：27 点规则格（角点/边中点/面心/中心）+ 8 个 Gauss 点 `detJ > 0`；
-//! 翻转/退化/非凸 → `badArgs`。验证见 `docs/specs/M4-02-3d-solid-ssp.md`。
+//! 几何校验：`gauss_geometry` 查 27 点规则格（角点/边中点/面心/中心）+ 8 个 Gauss 点 `detJ > 0`；
+//! `add` 预检 `check_geometry` 另做 9³ 加密网格采样（防 27 点/Gauss 之间的负 `detJ` 盲区）。
+//! 翻转/退化/强畸变 → `badArgs`；采样法不保证任意内部点（文档如实说明）。验证见 `docs/specs/M4-02-3d-solid-ssp.md`。
 
 #![allow(clippy::needless_range_loop)] // 矩阵/张量系数循环用下标更贴近公式（M4-02）
 

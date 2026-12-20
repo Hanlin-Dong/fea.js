@@ -377,7 +377,7 @@ const sb = m.addElement(new SSPbrick({ nodes: [n1, n2, n3, n4, n5, n6, n7, n8], 
 | `material` | `ElasticIsotropic` | 连续体材料（按 `ThreeD` 形式克隆：`Brick` 8 GP / `SSPbrick` 单 GP） |
 
 **要求模型 `ndm = 3, ndf ∈ 3..=6`**；节点不存在 → `notFound`；节点 tag 重复 / 顺时针 / 退化 /
-非凸（27 点规则格 + 8 Gauss 点 `detJ ≤ 0`）→ `badArgs`；未知键 / 材料非 `ElasticIsotropic` → `badArgs`。
+非凸（`addElement` 预检：27 点规则格 + 8 Gauss 点 + 9³ 加密网格采样 `detJ ≤ 0`；不保证任意内部点）→ `badArgs`；未知键 / 材料非 `ElasticIsotropic` → `badArgs`。
 
 - `Brick`：8 节点三线性等参 + 2×2×2 Gauss（与 OpenSees `stdBrick` 一致）；`stress()`/`strain()`
   各 48 元（8 GP × `[σ11,σ22,σ33,τ12,τ23,τ31]` / `[ε11,ε22,ε33,γ12,γ23,γ31]`，工程剪应变）。

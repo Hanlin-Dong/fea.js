@@ -106,7 +106,7 @@ const sb = m.addElement(new SSPbrick({ nodes: [n1, n2, n3, n4, n5, n6, n7, n8], 
 | `nodes` | 8 个 `Node` 句柄：底面 1-2-3-4 从 +z 俯视为逆时针、顶面 5-6-7-8 位于正上方 |
 | `material` | `ElasticIsotropic`（3D 形式，6 分量 `[ε11,ε22,ε33,γ12,γ23,γ31]`） |
 
-- 要求模型 `ndm=3, ndf ∈ 3..=6`；节点缺失 → `notFound`；顺时针 / 退化 / 重复节点 / 非凸 → `badArgs`。
+- 要求模型 `ndm=3, ndf ∈ 3..=6`；节点缺失 → `notFound`；顺时针 / 退化 / 重复节点 / 严重畸变（几何预检）→ `badArgs`。
 - `Brick`：三线性等参 + 2×2×2 Gauss（8 个积分点，GP 顺序 ξ 外 / η 中 / ζ 内）；
   `stress()` / `strain()` 返回 48 元（8 GP × 6 分量）。
 - `SSPbrick`：单点积分 + 增强假定应变稳定化；`stress()` / `strain()` 返回 6 元（单 GP）。

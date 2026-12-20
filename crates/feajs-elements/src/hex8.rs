@@ -130,7 +130,8 @@ pub(crate) struct HexGaussGeom {
 
 /// 计算 8 个 Gauss 点的 `detJ` 与全局导数，并校验几何有效性：
 /// 在 27 点规则格（角点/边中点/面心/中心）与 8 个 Gauss 点处 `detJ > 0`（有限）。
-/// 任一非正/非有限 → `badArgs`（翻转、退化、非凸或节点顺序错误）。
+/// 任一非正/非有限 → `badArgs`（翻转、退化或节点顺序错误）。
+/// （热路径校验；`addElement` 预检另由 [`check_geometry`] 做 9³ 加密网格采样。）
 pub(crate) fn gauss_geometry(
     tag: Tag,
     what: &str,
@@ -211,14 +212,36 @@ pub(crate) fn gauss_geometry(
     Ok(geom)
 }
 
-/// 校验 hex8 几何（27 点规则格 + 8 个 Gauss 点 `detJ > 0`）。`Session::add_brick` /
-/// `Session::add_sspbrick` 预检用。
+/// 校验 hex8 几何（27 点规则格 + 8 Gauss 点 + **9×9×9 加密网格** `detJ > 0`）。
+/// `Session::add_brick` / `Session::add_ssp_brick` 预检用。
+///
+/// 27 点 + Gauss 存在盲区：三线性 hex 的 `detJ` 可在规则格点之间变负（M4-02 审查反例；
+/// `brick::tests::dense_geometry_check_rejects_interior_negative_hex`），因此加入时再做一次
+/// 9³ 加密采样。采样法仍**不保证**任意内部点非负（极端自交/非凸几何可能漏检）——文档如实说明。
 pub(crate) fn check_geometry(
     tag: Tag,
     what: &str,
     coords: &[[f64; 3]; N_NODES],
 ) -> Result<(), FeaError> {
-    gauss_geometry(tag, what, coords).map(|_| ())
+    gauss_geometry(tag, what, coords).map(|_| ())?;
+    const N: usize = 8; // 9×9×9 = 729 点
+    for i in 0..=N {
+        let xi = -1.0 + 2.0 * (i as f64) / (N as f64);
+        for j in 0..=N {
+            let eta = -1.0 + 2.0 * (j as f64) / (N as f64);
+            for k in 0..=N {
+                let zeta = -1.0 + 2.0 * (k as f64) / (N as f64);
+                let (_n, dxi, deta, dzeta) = shape(xi, eta, zeta);
+                let det = det_jacobian(coords, &dxi, &deta, &dzeta);
+                if !det.is_finite() || det <= 0.0 {
+                    return Err(FeaError::bad_args(format!(
+                        "{what} {tag}: non-positive Jacobian at sample point (ξ,η,ζ)=({xi:.3},{eta:.3},{zeta:.3}) (concave/degenerate node order)"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 六面体某一面上的均布面力（全局坐标，`values` 长度 = 3，单位面积力）→ 等价节点荷载

@@ -648,7 +648,8 @@ mod tests {
                 assert!((k[i][j] - k[j][i]).abs() < 1e-8, "sym {i},{j}");
             }
         }
-        // 参考值（OpenSees 提取，四舍五入到 1e-8；见 probe_continuum_3d.py）
+        // 参考矩阵（OpenSees 3.8 逐列刚度提取；本表按打印精度约 6 位小数，断言容差 2e-5 覆盖舍入；
+        // 全精度对拍见 oracle/probes/probe_continuum_3d.py：相对差 ≤ 3.8e-16）
         let ref_k: [[f64; 8]; 8] = [
             [
                 691.391941,

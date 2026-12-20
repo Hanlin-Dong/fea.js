@@ -117,7 +117,7 @@ Rust 面：
 
 三线性形函数 `N_i = 1/8 (1+ξ_i ξ)(1+η_i η)(1+ζ_i ζ)`；`detJ` 校验见 §3.5。
 GP 顺序：`for i in {−1,+1} for j in {−1,+1} for k in {−1,+1}`（ξ 外、η 中、ζ 内），
-坐标取 `±1/√3`，权重 1（GP 顺序与 OpenSees 3.8 黑盒对拍一致）。
+坐标取 `±1/√3`，权重 1（顺序由本文档定义；OpenSees `stdBrick` 不返回 stress/strain，**无法**由上游对拍验证，故由非均匀场单测 `gauss_point_order_locked_by_nonuniform_field` 锁定）。
 `B`（6 × `n_dof`，每节点 3 平动列；`ndf > 3` 的额外 dof 列为 0）：
 ```
 B[0, a·ndf+0] = ∂N_a/∂x     B[1, a·ndf+1] = ∂N_a/∂y     B[2, a·ndf+2] = ∂N_a/∂z
@@ -251,7 +251,7 @@ nodal_loads/ele_loads/E/nu/element_type（SSPquad 另带 type/thickness）/serie
 | 层 | 内容 |
 |---|---|
 | `crates/feajs-elements/src/hex8.rs` | 三线性形函数 / 2×2×2 Gauss / `detJ` 27 点+Gauss 校验 / 6 面 2×2 Gauss 面荷载 |
-| `crates/feajs-elements/src/brick.rs` | 3 单测：立方体对称/6 刚体模态/常应变/Ku=f/体&面荷载/错误；8 单元畸变中心节点 patch test（线性场 → 应力应变精确、中心节点力 ≤1e-10）；构造/几何/克隆/回滚 |
+| `crates/feajs-elements/src/brick.rs` | 5 单测：立方体对称/6 刚体模态/常应变/Ku=f/体&面荷载/错误；8 单元畸变中心节点 patch test（线性场 → 应力应变精确、中心节点力 ≤1e-10）；**`dense_geometry_check_rejects_interior_negative_hex`**（27 点+Gauss 全正但内部 detJ<0 的反例 → `check_brick_geometry`/`check_ssp_brick_geometry` 拒绝）；**`gauss_point_order_locked_by_nonuniform_field`**（非均匀场锁定 8 GP 展平顺序）；构造/几何/克隆/回滚 |
 | `crates/feajs-elements/src/ssp_quad.rs` | 2 单测：2×1 矩形 K 对 OpenSees 参考矩阵（8×8）· 线性场/体边荷载/错误；校验/几何/克隆/回滚 |
 | `crates/feajs-elements/src/ssp_brick.rs` | 3 单测：单位立方体 K 的 `K00`/trace 对 OpenSees、刚体模态/线性 patch；畸变 patch/体载荷权重/面荷载；校验/几何/克隆/回滚 |
 | `crates/feajs-api/tests/l4_continuum_3d.rs` | 9 集成测试：`example8_1_matches_golden`（+反力总和）· `brick_cases_match_golden` · `sspbrick_cases_match_golden` · `sspquad_cases_match_golden` · `brick_uniform_tension_patch_test_1e12` · `sspbrick_uniform_tension_patch_test_1e12` · `sspquad_uniform_tension_patch_test_1e12` · `ele_load_equivalents_and_validation_3d`（含与显式节点荷载逐点对拍、反力总和、错误码）· `construction_and_query_validation_3d` |
@@ -281,13 +281,13 @@ nodal_loads/ele_loads/E/nu/element_type（SSPquad 另带 type/thickness）/serie
 - **不跟随** #2（单元荷载计入抗力 vs Plain 节点荷载）：同 M4-01——fea.js `eleLoad` 换算为节点荷载
   （`el.force() = K u`）；OpenSees `forces = K u − P_elem`。因此体荷载 golden 不比较 `forces`，
   纯节点/闭式面力等价节点荷载 case 比较 `forces`。
-- **不跟随** #3（几何非法输入）：OpenSees 对顺时针/退化/非凸几何不报错（或给非物理解）；
-  fea.js 在 `addElement` / `update` 直接 `badArgs`（27 点规则格 + 8 Gauss / 4 角点 + 4 Gauss）。
+- **不跟随** #3（几何非法输入）：OpenSees 对顺时针/退化/畸变几何不报错（或给非物理解）；
+  fea.js 在 `addElement` 直接 `badArgs`（`check_geometry` = 27 点规则格 + 8 Gauss 点 + **9³ 加密网格**采样；`update` 热路径仍为 27 点 + Gauss）。采样法不保证任意内部点非负（见 §7）。
 - **不跟随** #4（`SSPquad` 畸变体荷载的精确积分）：OpenSees `SSPquad` 体荷载节点权为
   `t(J₀+J₁ξ_i+J₂η_i)`（矩形上 = 精确 `∫N_i t dA`，畸变四边形上与 2×2 Gauss 精确积分不同）；
-  fea.js 为与 OpenSees 对拍照搬该节点权并在 §3.3/§7 标注。`Brick` 体荷载为 2×2×2 Gauss 精确积分
-  （与 OpenSees `stdBrick` 一致）；`SSPbrick` 体荷载为 OpenSees 的 `polyJac` 节点权
-  （畸变体上权重和可能略偏离 `mVol`——OpenSees 3.8 公式如此，照搬并标注）。
+  fea.js 按论文 SSP 形式实现、并以 OpenSees 3.8 黑盒体荷载对拍对齐该节点权（§3.3/§7 已标注）。`Brick` 体荷载为 2×2×2 Gauss 精确积分
+  （与 OpenSees `stdBrick` 一致）；`SSPbrick` 体荷载为与 OpenSees 3.8 黑盒对拍对齐的 `polyJac` 节点权
+  （畸变体上权重和可能略偏离 `mVol`——OpenSees 3.8 行为如此，按对拍对齐并标注）。
 - **不跟随** #5（3D 面荷载）：OpenSees 3.8 没有 3D 面荷载命令；fea.js 定义面号 1..6 的
   `surfaceLoad`（`∫Nᵀ t dA`，面内 2×2 Gauss）。golden 面荷载 case 选取平行四边形面，oracle 用闭式
   `A/4·t̄` 作为等价节点荷载直接施加（独立于 fea.js 的面内 2×2 Gauss 实现），即 golden 验证的是
@@ -306,14 +306,16 @@ nodal_loads/ele_loads/E/nu/element_type（SSPquad 另带 type/thickness）/serie
 - 3D 实体单元为**小变形线弹性**（`ElasticIsotropic`）：无几何非线性、无材料非线性；`Brick`
   8 GP 全积分（弯曲需较密网格，无剪切/体积锁死缓解），`SSPbrick`/`SSPquad` 单点 + 稳定化
   （适合弯曲主导问题；沙漏稳定化基于初始切线，仅对线弹性材料精确）。
-- `Brick`/`SSPbrick` 节点顺序必须为底面 CCW + 顶面对应；几何校验为 27 点规则格 + 8 Gauss 点
-  `detJ>0`（覆盖角点/边中点/面心/中心与积分点；不保证对任意扭曲六面体的所有内部点——极端
-  非凸/自交几何可能仍有盲区，正常工程单元足够；如遇问题可增加采样点）。
+- `Brick`/`SSPbrick` 节点顺序必须为底面 CCW + 顶面对应；热路径几何校验为 27 点规则格 + 8 Gauss 点
+  `detJ>0`；`addElement` 预检（`check_brick_geometry`/`check_ssp_brick_geometry` → `hex8::check_geometry`）
+  另做 **9×9×9 加密网格**采样（729 点）——27 点 + Gauss 存在已复现盲区（反例见
+  `brick::tests::dense_geometry_check_rejects_interior_negative_hex`），9³ 可捕获该反例，但采样法仍
+  **不保证对任意扭曲六面体的所有内部点非负**（极端非凸/自交几何可能仍有盲区；正常工程单元足够）。
 - `SSPquad` 体荷载在畸变四边形上使用 OpenSees 节点体积权（`t(J₀+J₁ξ_i+J₂η_i)`），不是
   `∫N_i t dA` 的 2×2 Gauss 精确值（矩形/平行四边形上一致）；`SSPbrick` 体荷载使用 OpenSees
   `polyJac` 节点权（单位立方体/长方体一致；一般畸变六面体上 `Σ polyJac_i` 可能略偏离 `mVol`：
   例如一个扭曲六面体上 `Σ polyJac = 2.1836792`、`mVol = 2.193`——OpenSees 3.8 的 `J[1..3]` 置零与
-  `polyJac` 展开如此，fea.js 照搬以逐位对拍）。用户若需要严格 `∫N b dV`，可在 Plain 模式用
+  `polyJac` 展开如此，fea.js 按黑盒对拍约定等价实现以逐位对拍）。用户若需要严格 `∫N b dV`，可在 Plain 模式用
   `nodalLoad` 直接施加等价节点力，或使用 `Brick`（2×2×2 Gauss 精确积分）。
 - 3D 面荷载为自洽的 2×2 Gauss 面内积分（平面/平行四边形面精确；一般双线性非平面面为近似，
   与 OpenSees 的「pressure」无对应；不提供面法向压力语法糖）。
