@@ -7,12 +7,11 @@
 | 项 | 内容 |
 |---|---|
 | 版本 | `0.1.0-dev`（`import { version } from "fea.js"`） |
-| 求解类型 | 静力（线性 + 材料/几何非线性） |
-| 单元 | `Truss` · `ElasticBeamColumn2D` · `ElasticBeamColumn3D` · `ZeroLengthSection` · `DispBeamColumn2D` · `ForceBeamColumn2D` |
-| 材料 | `Elastic` · `Steel01` · `Steel02` · `ElasticPP` · `Concrete01` · `Concrete02` |
-| 截面 | 纤维截面：`RectPatch` · `CircPatch` · `StraightLayer`（`FiberSection`） |
-| 分析 | `LoadControl` · `DisplacementControl`；`Linear` · `NewtonRaphson` · `ModifiedNewton`；7 种线性解法器 |
-| 数值 | 全程 f64；纯 Rust 直接法（`faer`） |
+| 求解类型 | 静力（线性 + 材料/几何非线性）· 动力时程（Newmark / HHT / TRBDF2） |
+| 单元 | `Truss` · `ElasticBeamColumn2D` · `ElasticBeamColumn3D` · `ZeroLengthSection` · `DispBeamColumn2D` · `ForceBeamColumn2D` · `FourNodeQuad` · `Tri31` · `SSPquad` · `Brick` · `SSPbrick` · `ShellMITC4` |
+| 材料 / 截面 | `Elastic` · `ElasticIsotropic` · `ElasticMembranePlateSection` · `Steel01` · `Steel02` · `ElasticPP` · `Concrete01` · `Concrete02`；纤维截面：`RectPatch` · `CircPatch` · `StraightLayer`（`FiberSection`） |
+| 分析 | `LoadControl` · `DisplacementControl`；`Linear` · `NewtonRaphson` · `ModifiedNewton`；7 种线性解法器；`rigidDiaphragm`（静力）· `eleLoad`（体/边/面/壳整面）· `stress()/strain()` |
+| 数值 | 全程 f64；纯 Rust 直接法（`faer`）；wasm 包（Node / 浏览器） |
 
 ## 许可与来源声明
 

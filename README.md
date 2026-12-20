@@ -1,6 +1,6 @@
 # fea.js
 
-> **状态：M4 进行中（2026-12-21）** —— M1 ✅ · M2 ✅（`9160d8e` … `40c5321`；里程碑报告 [`docs/MILESTONE-M2.md`](docs/MILESTONE-M2.md)）· M3 ✅ 动力时程（M3-01 Newmark 核心 · M3-02 单元质量 · M3-03 地震动激励 · M3-04 诊断 / recorder / 矩阵导出 / 性能；里程碑报告 [`docs/MILESTONE-M3.md`](docs/MILESTONE-M3.md)）· M4 🔄 连续体与壳（M4-01 2D 连续体 ✅ · M4-02 3D 实体 + SSP + Example 8.1 ✅ 已审查修订 · M4-03 壳 `ShellMITC4` + `ElasticMembranePlateSection` + `rigidDiaphragm` + Example 7.1/剪力墙 实现完成待审查）；进度见 [`docs/00-开发路径.md`](docs/00-开发路径.md) §3g。
+> **状态：M4 完成（2026-12-21）** —— M1 ✅ · M2 ✅（`9160d8e` … `40c5321`；里程碑报告 [`docs/MILESTONE-M2.md`](docs/MILESTONE-M2.md)）· M3 ✅ 动力时程（里程碑报告 [`docs/MILESTONE-M3.md`](docs/MILESTONE-M3.md)）· **M4 ✅ 连续体与壳**（M4-01 2D 连续体 · M4-02 3D 实体 + SSP · M4-03 壳 `ShellMITC4` + `ElasticMembranePlateSection` + `rigidDiaphragm` + Example 7.1/壳剪力墙 · M4-04 收尾；里程碑报告 [`docs/MILESTONE-M4.md`](docs/MILESTONE-M4.md)）；下一步 M5（WASM 绑定 + 前端模拟器 v0.1）。进度见 [`docs/00-开发路径.md`](docs/00-开发路径.md) §3g。
 > **产品名：`fea.js`**（npm 包 `fea.js`，Rust crate 前缀 `feajs-`；内部代号 `OpenSeesRust` 已弃用）。
 > **商业路线**：目标商用 → 内核 **clean-room 独立实现**（不复制、不逐行翻译 OpenSees 源码）。
 > **只做 JS 直调类 API**：不做 OpenSeesPy 兼容层、不做命令解析器、不做 Python 绑定。
