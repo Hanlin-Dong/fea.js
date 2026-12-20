@@ -12,6 +12,10 @@ members = [
     "crates/feajs-cli",
     "crates/feajs-plugin-abi",
     "crates/feajs-plugin-sdk",
+    "crates/feajs-plugin-sdk-macros",
+    "crates/feajs-plugin-host",
+    "plugins/my-damper",
+    "plugins/bad-abi",
 ]
 
 [workspace.package]
@@ -29,6 +33,8 @@ feajs-elements = { path = "crates/feajs-elements" }
 feajs-analysis = { path = "crates/feajs-analysis" }
 feajs-api = { path = "crates/feajs-api" }
 feajs-numerics = { path = "crates/feajs-numerics" }
+feajs-plugin-abi = { path = "crates/feajs-plugin-abi" }
+feajs-plugin-sdk = { path = "crates/feajs-plugin-sdk" }
 faer = { version = "=0.24.4", default-features = false, features = ["std", "linalg", "sparse", "sparse-linalg"] }
 
 [profile.release]

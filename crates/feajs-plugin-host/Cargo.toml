@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[package]
+name = "feajs-plugin-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+feajs-core.workspace = true
+feajs-plugin-abi.workspace = true
+libloading = "=0.8.5"
+# 固定 0.8.5：0.8.6+ 在 Windows 经 windows-targets / windows-link 引入 raw-dylib 导入库，
+# 本机 x86_64-pc-windows-gnu 工具链没有 as.exe/binutils → dlltool: CreateProcess 失败
+# （见 docs/00 §4）。0.8.5 使用 windows-sys 0.52 预编译导入库，可正常链接。
+
+[dev-dependencies]
+feajs-api.workspace = true
+feajs-materials.workspace = true
+feajs-numerics.workspace = true
+# float_roundtrip：解析 golden JSON 时逐位往返（与 JS JSON.parse 一致，避免 1 ULP 误差）。
+serde_json = { version = "1", features = ["float_roundtrip"] }

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[package]
+name = "bad-abi"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.84"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "fea.js 测试插件：abi_version = 999（用于 ABI 不匹配错误测试）"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+feajs-plugin-abi.workspace = true

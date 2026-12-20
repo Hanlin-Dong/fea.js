@@ -1,0 +1,8 @@
+{
+  "name": "my-damper",
+  "version": "0.1.0",
+  "abi_version": 1,
+  "materials": [
+    { "name": "MyDamper", "kind": "uniaxial" }
+  ]
+}

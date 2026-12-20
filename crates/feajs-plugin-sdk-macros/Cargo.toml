@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[package]
+name = "feajs-plugin-sdk-macros"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+proc-macro = true
+# 无单测：proc-macro crate 的测试目标在 Windows-gnu（无 binutils/dlltool）无法链接；
+# 宏行为由 plugins/my-damper 与 `feajs plugin new` 模板的构建/宿主测试验证。
+test = false
+doctest = false
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }

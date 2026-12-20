@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[package]
+name = "my-damper"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.84"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "fea.js 示例原生动态库插件（MyDamper 单轴材料，C ABI v1）"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+feajs-plugin-abi.workspace = true
+feajs-plugin-sdk.workspace = true
