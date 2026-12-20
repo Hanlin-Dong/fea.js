@@ -82,7 +82,7 @@ m.massMatrix();                                 // { n, values, rowIndices, colI
 ## 7. 已知缺口 / 推迟（诚实清单）
 
 - 积分器：`HHT`、`TRBDF2`（`HHT` 传入 → `unimplemented`）；`betaKinit` / `betaKcomm` → `unimplemented`。
-- 单元质量：3D 梁 / 纤维梁 / ZeroLengthSection 无质量；`Truss`/`ElasticBeamColumn2D` 之外单元不接受 `rho`（白名单）。
+- 单元质量：M3 收尾时仅 `Truss`/`ElasticBeamColumn2D` 支持 `rho`/`consistent`；M3-07 补齐 `ElasticBeamColumn3D` / `DispBeamColumn2D` / `ForceBeamColumn2D`（`ZeroLengthSection` 零长度单元无分布质量，设计如此）。
 - `recorder`：仅节点标量响应 + 单元 `axialForce`；无 `EnvelopeRecorder`、无多 dof / 自定义采样、无文件/二进制 sink。
 - 诊断历史语义：按**成功步**累积；`run(n)` 中途失败时已成功步保留、失败步不计（与 recorder 一致；`res` 不返回）。
 - 矩阵导出：COO 对象（K/M）；无二进制 ArrayBuffer / 文件写。
@@ -115,9 +115,11 @@ m.massMatrix();                                 // { n, values, rowIndices, colI
 |---|---|---|---|---|
 | M3-05 | `8990f7b`（修订 `a3013e3`） | HHT-α / TRBDF2 积分器 · Rayleigh 4 项（`betaKinit` / `betaKcomm`）· golden `L3_integrators.json`（13 case）· `examples/hht_trbdf2_rayleigh.js` | `docs/specs/M3-05-integrators-and-damping.md` | `docs/reviews/codex-independent-review-M3-05-2026-12-20.md` |
 | M3-06 | `3168917`（修订 `230ddf7`） | `EnvelopeRecorder`（`max/min/absMax` + 首次时刻）· `systemMatrix`/`massMatrix` 二进制 COO 导出（`ArrayBuffer`）· `examples/envelope_export.js` | `docs/specs/M3-06-diagnostics-completion.md` | `docs/reviews/codex-independent-review-M3-06-2026-12-20.md` |
+| M3-07 | `<待提交>` | 单元质量补全：`ElasticBeamColumn3D` / `DispBeamColumn2D` / `ForceBeamColumn2D` 的 `rho` / `consistent`（集中 / 一致；`m = rho·A·L`，纤维梁 `A = Σ 纤维 A`）· `Section2D::area()` · golden `L3_element_mass_completion.json`（7 case）· `examples/element_mass_3d_fiber.js` | `docs/specs/M3-07-element-mass-completion.md` | 待父代理安排 |
 
 - **M3-05 审查与修订**：独立 codex 审查结论「有明显问题（高置信）」：0 blocker · 2 major（仅 `alphaM` 时最终反力漏 `αM·M·v`；`K_c` 在提交并推进 `time` 后才刷新 / 缓存 `take` 失败丢失）+ 4 minor（HHT `alpha=1` 仍装配 `f_n`；`new TRBDF2(null)` 被接受；JS 链重置测试弱；`getting-started` 旧状态与 spec 验证记录）→ 全部修于 `a3013e3`，修订后复验：Rust **195** · vitest **19 files / 108** · examples **17/17** · `pnpm docs:build` ✓。
 - 对拍结论：`HHT(alpha=1)` ≡ `Newmark()`（逐位）；TRBDF2 梯形/BDF2 交替与 OpenSees 3.8 逐值一致（线性无阻尼）；Rayleigh 4 项在弹性梁（Newmark/HHT）与屈服 Steel01 悬臂上与 OpenSees 一致（`betaKinit` 与 `betaKcomm` 在屈服后分离：`steel_bKi` 末步 `u_ux = 0.05130` vs `steel_bKc = 0.40684`）。
 - 语义要点：`K_0`/`K_c` 缓存跨 `a.run(1)` 调用（`a.run(1)` 循环 ≡ `a.run(n)`），`m.rayleigh(...)` 重置；`K_c` 懒刷新（失败不推进状态）；`a.run(0)` no-op；TRBDF2 失败步不推进奇偶/历史，非 TRBDF2 步打断链。
 - **M3-06 审查与修订**：独立 codex 审查结论「基本正确，有小问题（高置信）」：1 major（d.ts 重载把 `{}`/`{binary:false}` 推成 `MatrixCOO | ArrayBuffer`）+ 2 minor（`{binary:null}` 被 `get_prop` 当缺键、顶层 `null` 未定义；`docs/guide/README.md` 旧状态）+ 1 nit（恒真断言）→ 全部修于 `230ddf7`。修订后复验：Rust **200** · vitest **20 files / 112** · examples **18/18** · `pnpm docs:build` ✓。
 - 语义要点（M3-06）：包络每个成功步更新（失败步不计）；`NaN` 样本计入 `length` 不参与极值；并列保留首次；空包络 → `NaN`。二进制 COO：`u32 n | u32 nnz | f64 values[nnz] | u32 rows[nnz] | u32 cols[nnz]`（little-endian，总长 `8+16·nnz`，`values` 偏移 8）；`opts` 省略/`null`/`undefined` → COO 对象，`{binary:true}` → `ArrayBuffer`，`{binary:null}`/未知键/非布尔 → `badArgs`。
+- **M3-07（单元质量补全）**：`ElasticBeamColumn3D`（`m = rho·A·L`；一致 = 轴向 + xy / xz 两平面 `m/420·[…]`，xz 平面 `w↔θy` 耦合反号、扭转 0）· `DispBeamColumn2D` / `ForceBeamColumn2D`（`Section2D::area()`；`FiberSection2D` = `Σ 纤维 A`；`m = rho·area·L`；局部 6×6 同 EB2D）均支持 `rho` / `consistent` 与 `Tᵀ M T`；`ZeroLengthSection` 零长度 → 无分布质量（设计如此，惯性由节点质量 / 相邻单元质量提供）。探针对拍：EB3D 集中/一致、Disp 集中/一致、Force 集中与 OpenSees 3.8 逐位一致（golden 7 case）；**不跟随**：OpenSees 3.8 `forceBeamColumn -cMass` 被忽略（仍集中）→ fea.js 按统一约定支持一致质量。`rho > 0` 且截面未知面积 → `badArgs`；`rho = 0` 始终允许。验证：Rust **217** · vitest **21 files / 118** · examples **19/19** · goldens **17** · `pnpm docs:build` ✓。

@@ -139,7 +139,19 @@ impl Model {
         let tag = self
             .inner
             .borrow_mut()
-            .add_beam3d(el.i, el.j, el.a, el.e, el.g, el.jt, el.iy, el.iz, el.vecxz)
+            .add_beam3d_with_mass(
+                el.i,
+                el.j,
+                el.a,
+                el.e,
+                el.g,
+                el.jt,
+                el.iy,
+                el.iz,
+                el.vecxz,
+                el.rho,
+                el.consistent,
+            )
             .map_err(to_js_err)?;
         Ok(ElementRef {
             model: Rc::clone(&self.inner),
@@ -169,10 +181,10 @@ impl Model {
         })
     }
 
-    /// `m.addDispBeam2D(iNode, jNode, section, integration) → ElementRef`（M2-04；facade `addElement` 分派）
+    /// `m.addDispBeam2D(iNode, jNode, section, integration, transform, mass?) → ElementRef`（M2-04；facade 分派）
     ///
     /// `section`：`FiberSection` 数据对象；`integration`：`Legendre`/`Lobatto`（wasm 类）或 `null`（默认
-    /// `Legendre{points:3}`）。
+    /// `Legendre{points:3}`）；`mass`（M3-07，可选）：`{ rho?, consistent? }`，缺省/`null` → 无质量。
     #[wasm_bindgen(js_name = addDispBeam2D)]
     pub fn add_disp_beam2d_el(
         &self,
@@ -181,14 +193,19 @@ impl Model {
         section: JsValue,
         integration: JsValue,
         transform: JsValue,
+        mass: Option<JsValue>,
     ) -> Result<ElementRef, JsValue> {
         let sec = parse_fiber_section(&section).map_err(to_js_err)?;
         let rule = parse_integration(&integration).map_err(to_js_err)?;
         let pdelta = parse_pdelta(&transform).map_err(to_js_err)?;
+        let (rho, consistent) = match &mass {
+            None => (0.0, false),
+            Some(m) => parse_mass_options(m, "DispBeamColumn2D").map_err(to_js_err)?,
+        };
         let tag = self
             .inner
             .borrow_mut()
-            .add_disp_beam2d_with(i.tag, j.tag, Box::new(sec), rule, pdelta)
+            .add_disp_beam2d_with_mass(i.tag, j.tag, Box::new(sec), rule, pdelta, rho, consistent)
             .map_err(to_js_err)?;
         Ok(ElementRef {
             model: Rc::clone(&self.inner),
@@ -196,10 +213,10 @@ impl Model {
         })
     }
 
-    /// `m.addForceBeam2D(iNode, jNode, section, integration, transform) → ElementRef`（M2-05b；facade 分派）
+    /// `m.addForceBeam2D(iNode, jNode, section, integration, transform, mass?) → ElementRef`（M2-05b；facade 分派）
     ///
     /// `section`：`FiberSection`；`integration`：`Legendre`/`Lobatto` 或 `null`（默认 `Lobatto{points:3}`）；
-    /// `transform`：`null`/`Linear2D`/`PDelta2D`。
+    /// `transform`：`null`/`Linear2D`/`PDelta2D`；`mass`（M3-07，可选）：`{ rho?, consistent? }`。
     #[wasm_bindgen(js_name = addForceBeam2D)]
     pub fn add_force_beam2d_el(
         &self,
@@ -208,6 +225,7 @@ impl Model {
         section: JsValue,
         integration: JsValue,
         transform: JsValue,
+        mass: Option<JsValue>,
     ) -> Result<ElementRef, JsValue> {
         let sec = parse_fiber_section(&section).map_err(to_js_err)?;
         let rule = if integration.is_undefined() || integration.is_null() {
@@ -216,10 +234,14 @@ impl Model {
             parse_integration(&integration).map_err(to_js_err)?
         };
         let pdelta = parse_pdelta(&transform).map_err(to_js_err)?;
+        let (rho, consistent) = match &mass {
+            None => (0.0, false),
+            Some(m) => parse_mass_options(m, "ForceBeamColumn2D").map_err(to_js_err)?,
+        };
         let tag = self
             .inner
             .borrow_mut()
-            .add_force_beam2d(i.tag, j.tag, Box::new(sec), rule, pdelta)
+            .add_force_beam2d_with_mass(i.tag, j.tag, Box::new(sec), rule, pdelta, rho, consistent)
             .map_err(to_js_err)?;
         Ok(ElementRef {
             model: Rc::clone(&self.inner),
@@ -1387,6 +1409,19 @@ fn opt_rho(opts: &JsValue, what: &str) -> Result<f64, FeaError> {
     Ok(rho)
 }
 
+/// 解析单元质量选项对象（M3-07）：`{ rho?, consistent? }`；`undefined`/`null` → 缺省（`rho = 0`、
+/// `consistent = false`）；非对象 / 未知键 / `consistent` 非布尔 / `rho` 非数 → `badArgs`；
+/// `rho` NaN/Inf → `nonFinite`；`rho < 0` → `badArgs`。
+fn parse_mass_options(v: &JsValue, what: &str) -> Result<(f64, bool), FeaError> {
+    if v.is_undefined() || v.is_null() {
+        return Ok((0.0, false));
+    }
+    check_opts_keys(v, what, &["rho", "consistent"])?;
+    let rho = opt_rho(v, what)?;
+    let consistent = opt_bool(v, what, "consistent", false)?;
+    Ok((rho, consistent))
+}
+
 fn element_tag_from(v: &JsValue, what: &str) -> Result<i32, FeaError> {
     // 必须是 wasm `ElementRef` 实例（带 `__wbg_ptr` 与整数 `tag`）；拒绝裸对象
     let is_instance = js_sys::Reflect::get(v, &JsValue::from_str("__wbg_ptr"))
@@ -1569,7 +1604,7 @@ impl Linear3D {
 // ElasticBeamColumn3D
 // ---------------------------------------------------------------------------
 
-/// `new ElasticBeamColumn3D({ i, j, A, E, G, J, Iy, Iz, transform? })` — 3D 弹性梁柱单元规格对象（M2-06）。
+/// `new ElasticBeamColumn3D({ i, j, A, E, G, J, Iy, Iz, transform?, rho?, consistent? })` — 3D 弹性梁柱单元规格对象（M2-06；`rho`/`consistent`：M3-07）。
 #[wasm_bindgen]
 pub struct ElasticBeamColumn3D {
     i: i32,
@@ -1581,6 +1616,8 @@ pub struct ElasticBeamColumn3D {
     iy: f64,
     iz: f64,
     vecxz: [f64; 3],
+    rho: f64,
+    consistent: bool,
 }
 
 #[wasm_bindgen]
@@ -1590,7 +1627,19 @@ impl ElasticBeamColumn3D {
         check_opts_keys(
             &opts,
             "ElasticBeamColumn3D",
-            &["i", "j", "A", "E", "G", "J", "Iy", "Iz", "transform"],
+            &[
+                "i",
+                "j",
+                "A",
+                "E",
+                "G",
+                "J",
+                "Iy",
+                "Iz",
+                "transform",
+                "rho",
+                "consistent",
+            ],
         )
         .map_err(to_js_err)?;
         let i_js = get_prop(&opts, "i").ok_or_else(|| {
@@ -1648,6 +1697,9 @@ impl ElasticBeamColumn3D {
                 CoreLinear3D::new(vecxz).map_err(to_js_err)?;
             }
         }
+        let rho = opt_rho(&opts, "ElasticBeamColumn3D").map_err(to_js_err)?;
+        let consistent =
+            opt_bool(&opts, "ElasticBeamColumn3D", "consistent", false).map_err(to_js_err)?;
         Ok(ElasticBeamColumn3D {
             i,
             j,
@@ -1658,12 +1710,26 @@ impl ElasticBeamColumn3D {
             iy: vals[4],
             iz: vals[5],
             vecxz,
+            rho,
+            consistent,
         })
     }
 
     #[wasm_bindgen(getter)]
     pub fn kind(&self) -> String {
         "ElasticBeamColumn3D".to_string()
+    }
+
+    /// 质量密度（M3-07；0 = 无质量）。
+    #[wasm_bindgen(getter)]
+    pub fn rho(&self) -> f64 {
+        self.rho
+    }
+
+    /// 是否一致质量（false = 集中，默认）。
+    #[wasm_bindgen(getter)]
+    pub fn consistent(&self) -> bool {
+        self.consistent
     }
 }
 

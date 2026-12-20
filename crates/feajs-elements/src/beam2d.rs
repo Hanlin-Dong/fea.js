@@ -423,51 +423,11 @@ impl Element for ElasticBeamColumn2D {
         self.require_frame(ctx)?;
         let (l, c, s) = self.geometry(ctx)?;
         let m = self.rho * self.a * l;
-        let mut ml = [[0.0f64; NDOF]; NDOF];
-        if self.consistent {
-            // 轴向一致质量
-            ml[0][0] = m / 3.0;
-            ml[3][3] = m / 3.0;
-            ml[0][3] = m / 6.0;
-            ml[3][0] = m / 6.0;
-            // 弯曲一致质量（Euler–Bernoulli，无转动惯量项；m/420·[…]；局部 dof [v1,θ1,v2,θ2] = [1,2,4,5]）
-            let coef = [
-                [156.0, 22.0 * l, 54.0, -13.0 * l],
-                [22.0 * l, 4.0 * l * l, 13.0 * l, -3.0 * l * l],
-                [54.0, 13.0 * l, 156.0, -22.0 * l],
-                [-13.0 * l, -3.0 * l * l, -22.0 * l, 4.0 * l * l],
-            ];
-            let idx = [1usize, 2, 4, 5];
-            for a in 0..4 {
-                for b in 0..4 {
-                    ml[idx[a]][idx[b]] = m / 420.0 * coef[a][b];
-                }
-            }
-        } else {
-            // 集中质量：每节点平动 dof m/2、转动 0
-            for d in [0usize, 1, 3, 4] {
-                ml[d][d] = m / 2.0;
-            }
-        }
-        // 全局：M_g = Tᵀ M_l T（局部方向 c,s 由几何给出）
-        let t = transform_matrix(c, s);
-        let mut tmp = [[0.0f64; NDOF]; NDOF];
+        let ml = crate::mass2d::local_mass_2d(l, m, self.consistent);
+        let mg = crate::mass2d::global_mass_2d(c, s, &ml);
         for r in 0..NDOF {
             for k in 0..NDOF {
-                let mut sum = 0.0;
-                for p in 0..NDOF {
-                    sum += ml[r][p] * t[p][k];
-                }
-                tmp[r][k] = sum;
-            }
-        }
-        for r in 0..NDOF {
-            for k in 0..NDOF {
-                let mut sum = 0.0;
-                for p in 0..NDOF {
-                    sum += t[p][r] * tmp[p][k];
-                }
-                out[r][k] += sum;
+                out[r][k] = mg[r][k];
             }
         }
         Ok(())

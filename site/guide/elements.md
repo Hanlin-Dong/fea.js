@@ -69,8 +69,12 @@ new ElasticBeamColumn3D({
 |---|---|
 | `A`, `E`, `G`, `J`, `Iy`, `Iz` | 面积、弹性模量、剪切模量、扭转常数、绕局部 y / z 轴惯性矩（均 `> 0`） |
 | `transform` | `new Linear3D({ vecxz? })`：`vecxz` 定义截面局部 x–z 平面的参考向量（默认 `[0, 0, 1]`）；必须非零、且不与杆轴平行，否则 `badArgs` |
+| `rho` | 可选：质量密度（质量/体积，`≥ 0`，缺省 0）；总质量 `m = rho·A·L` |
+| `consistent` | 可选：`true` = Euler–Bernoulli 一致质量（轴向 + xy / xz 两弯曲平面，无扭转/转动惯量项）；缺省 `false` = 集中（每节点平动 `m/2`、转动 0） |
 
 12×12 局部刚度：轴向 `EA/L`、扭转 `GJ/L`、绕 z 轴弯曲（`EIz`）与绕 y 轴弯曲（`EIy`）；dof 顺序 `[ux, uy, uz, rx, ry, rz]` × 2 端。
+带 `rho` 时局部集中/一致质量矩阵按 `T = diag(R, R, R, R)` 变换到全局（`Tᵀ M_l T`），进入时程分析的 `M`。
+一致质量中 xz 平面弯曲（`uz ↔ ry`）的耦合项符号与 xy 平面（`uy ↔ rz`）相反（因 `ry = −duz/dx`）。
 
 ---
 
@@ -129,6 +133,8 @@ const el = m.addElement(new ZeroLengthSection({ i: n1, j: n2, section: sec }));
 两个节点通常重合（几何长度 0）。基本变形 = 节点位移差在 `(ux, rz)` 上：`[Δux, Δrz]` → 截面变形 `[ε0, κ]`；截面力 `[N, M]` 即 `basicForce()`。
 `require ndm = 2, ndf = 3`；`i` 全固、`j` 只留 `rz`/`ux` 的常见布置就是「截面受轴力 + 弯矩」试验（如 moment–curvature）。
 
+> 零长度单元**没有分布质量**（不接受 `rho` / `consistent` 选项）：惯性由节点质量 `node.mass(...)` 与相邻单元的质量提供。
+
 ## `DispBeamColumn2D` — 位移法纤维梁柱
 
 ```js
@@ -141,6 +147,15 @@ const el = m.addElement(new DispBeamColumn2D({
 
 沿杆长 `n` 个积分点，每点一份独立纤维截面。默认积分 `Legendre({ points: 3 })`。
 
+| 选项 | 说明 |
+|---|---|
+| `integration` | `Legendre` / `Lobatto`（省略 = `Legendre({ points: 3 })`） |
+| `transform` | `Linear2D`（省略时默认）或 `PDelta2D` |
+| `rho` | 可选：质量密度（缺省 0）；总质量 `m = rho·area·L`，`area = Σ 纤维 A` |
+| `consistent` | 可选：`true` = Euler–Bernoulli 一致质量；缺省 `false` = 集中（平动 `m/2`、转动 0） |
+
+带 `rho` 时局部 6×6 质量矩阵与 `ElasticBeamColumn2D` 相同，全局 `Tᵀ M T`。`rho > 0` 需要截面面积已知（纤维截面自动取 `Σ 纤维 A`）。
+
 ## `ForceBeamColumn2D` — 力法纤维梁柱
 
 ```js
@@ -148,10 +163,13 @@ const el = m.addElement(new ForceBeamColumn2D({
   i: n1, j: n2, section: sec,
   integration: new Lobatto({ points: 5 }),   // 可省略：默认 Lobatto 3 点
   transform: new Linear2D(),                 // 可省略；或 new PDelta2D()
+  rho: 0.02,                                 // 可选：质量密度；m = rho·area·L
+  consistent: false,                         // 可选：false = 集中（缺省），true = 一致
 }));
 ```
 
 基于柔度（力插值）的纤维梁：单元内部对基本力 `[N, M_i, M_j]` 做状态确定迭代，天然满足杆内平衡。默认积分 `Lobatto({ points: 3 })`（力法惯例）。
+质量选项与 `DispBeamColumn2D` 相同（局部 6×6 集中 / 一致矩阵同 `ElasticBeamColumn2D`，`m = rho·area·L`）。
 
 ## 积分规则：`Legendre` / `Lobatto`
 

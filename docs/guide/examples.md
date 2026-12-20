@@ -20,6 +20,9 @@ node examples/sdof_newmark.js
 node examples/beam2d_mass_newmark.js
 node examples/uniform_excitation.js
 node examples/diagnostics_recorder.js
+node examples/hht_trbdf2_rayleigh.js
+node examples/envelope_export.js
+node examples/element_mass_3d_fiber.js
 ```
 
 | 示例 | 内容 | 测试（读同一个 golden） | golden |
@@ -42,6 +45,7 @@ node examples/diagnostics_recorder.js
 | [`diagnostics_recorder.js`](../../examples/diagnostics_recorder.js) | **M3-04** · 诊断（`a.iterations()` / `a.testNorms()` / `a.time`）· `recorder`（disp / vel / axialForce + `toCSV()`）· `massMatrix()` | `tests/js/l3_diagnostics.test.ts` | —（解析值） |
 | [`hht_trbdf2_rayleigh.js`](../../examples/hht_trbdf2_rayleigh.js) | **M3-05** · `HHT({ alpha })` / `TRBDF2()` 积分器对比 + `rayleigh` 4 项（αM / βK / βKinit / βKcomm） | `tests/js/l3_integrators.test.ts` | `tests/golden/L3_integrators.json` |
 | [`envelope_export.js`](../../examples/envelope_export.js) | **M3-06** · `envelopeRecorder`（包络极值 + 首次时刻）· 二进制矩阵导出 `systemMatrix/massMatrix({ binary: true })` | `tests/js/l3_envelope_export.test.ts` | —（字节布局自洽） |
+| [`element_mass_3d_fiber.js`](../../examples/element_mass_3d_fiber.js) | **M3-07** · 单元质量补全：`ElasticBeamColumn3D`（`rho` 集中 / 一致）+ 纤维梁 `DispBeamColumn2D` / `ForceBeamColumn2D`（`rho` 集中 / 一致） | `tests/js/l3_element_mass_completion.test.ts` | `tests/golden/L3_element_mass_completion.json` |
 
 ## 1. `example1_1.js` · 2D 三杆桁架
 

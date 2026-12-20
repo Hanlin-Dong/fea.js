@@ -9,6 +9,7 @@ pub mod beam3d;
 pub mod disp_beam2d;
 pub mod force_beam2d;
 pub mod integration;
+mod mass2d;
 pub mod truss;
 pub mod zero_length_section;
 

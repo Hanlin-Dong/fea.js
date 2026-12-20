@@ -125,10 +125,10 @@ const r = a.run(1);      // 1 步：t += dt
 - 每步：Newmark 递推 → 解 `K_eff = K_t + a0·M + a1·C`（`a0 = 1/(β·dt²)`，`a1 = γ/(β·dt)`）→ 收敛后写回 `vel` / `accel` 并提交。
   `Linear` 算法一步求解（线性问题精确）；`NewtonRaphson` / `ModifiedNewton` 迭代到 `‖Δu‖₂ < tol`。
 - 任何失败（不收敛 / 奇异 / 状态错误）→ 抛 `FeaError` 并回滚：节点位移/速度/加速度、材料与截面状态、单元查询结果、时间全部回到上一收敛步。
-- 质量矩阵 `M` = 节点对角质量（`node.mass`）+ 单元质量（`Truss` / `ElasticBeamColumn2D` 的 `rho` 与 `consistent`，`m = rho·A·L`）。Rayleigh 阻尼 `C = αM·M + βK·K` 作用于总 `M`。
+- 质量矩阵 `M` = 节点对角质量（`node.mass`）+ 单元质量（`Truss` / `ElasticBeamColumn2D` / `ElasticBeamColumn3D` / `DispBeamColumn2D` / `ForceBeamColumn2D` 的 `rho` 与 `consistent`，`m = rho·A·L`，纤维梁 `A = Σ 纤维 A`）。Rayleigh 阻尼 `C = αM·M + βK·K` 作用于总 `M`。
 - HHT-α：`M a_{n+1} + [alpha·C v_{n+1} + (1−alpha)·C v_n] + [alpha·f_{n+1} + (1−alpha)·f_n] = alpha·P_{n+1} + (1−alpha)·P_n`（`f_n` 步首装配；反力按最终状态 `f_int + M a + C v − P_{n+1}`）。
 - TRBDF2：第 1 步（及 `dt` 变化 / `time = 0` 后）做梯形整步；下一步做 BDF2：`u_{n+1} = (4/3)u_n − (1/3)u_{n−1} + (2/3)dt·v_{n+1}`、`v_{n+1} = (4/3)v_n − (1/3)v_{n−1} + (2/3)dt·a_{n+1}`（`k_h = 3/(2dt)`，`K_eff = K_t + k_h² M + k_h C`），之后交替。奇偶/历史跨 `a.run` 调用持续；失败步不推进；中间插入其它积分器的步后从梯形重开。
-- 未实现（后续）：3D 梁 / 纤维梁 / `ZeroLengthSection` 的单元质量。
+- 单元质量已支持：`Truss`、`ElasticBeamColumn2D`、`ElasticBeamColumn3D`、`DispBeamColumn2D`、`ForceBeamColumn2D`（`rho` + `consistent`）；`ZeroLengthSection` 零长度单元无分布质量（惯性由节点质量与相邻单元质量提供）。
 
 ## 地震动激励与时程序列
 

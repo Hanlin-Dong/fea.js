@@ -61,6 +61,9 @@ pub struct ElasticBeamColumn3D {
     iy: f64,
     iz: f64,
     transf: Linear3D,
+    // 质量参数（M3-07）：rho = 质量密度（0 = 无质量），consistent = 一致质量（false = 集中，默认）
+    rho: f64,
+    consistent: bool,
     // update() 缓存
     basic_deformation: [f64; NDOF],
     basic_force: [f64; NDOF],
@@ -121,6 +124,8 @@ impl ElasticBeamColumn3D {
             iy,
             iz,
             transf,
+            rho: 0.0,
+            consistent: false,
             basic_deformation: [0.0; NDOF],
             basic_force: [0.0; NDOF],
             force_global: [0.0; NDOF],
@@ -251,6 +256,37 @@ impl ElasticBeamColumn3D {
         t
     }
 
+    /// 质量参数（M3-07）：`rho` = **质量密度**（每单位体积，有限、`≥ 0`；`0` = 无质量；`m = rho·A·L`），
+    /// `consistent` = 一致质量（`false` = 集中，默认）。与 `ElasticBeamColumn2D`（M3-02）同一语义；
+    /// OpenSees 的 `-mass` 是单位长度质量 → 等价换算 `rho_os = rho·A`。
+    pub fn with_mass(mut self, rho: f64, consistent: bool) -> Result<Self, FeaError> {
+        if !rho.is_finite() {
+            return Err(FeaError::NonFinite(format!(
+                "ElasticBeamColumn3D {}: rho = {rho}",
+                self.tag
+            )));
+        }
+        if rho < 0.0 {
+            return Err(FeaError::bad_args(format!(
+                "ElasticBeamColumn3D {}: rho must be >= 0, got {rho}",
+                self.tag
+            )));
+        }
+        self.rho = rho;
+        self.consistent = consistent;
+        Ok(self)
+    }
+
+    /// 质量密度（M3-07；0 = 无质量）。
+    pub fn rho(&self) -> f64 {
+        self.rho
+    }
+
+    /// 是否一致质量（false = 集中）。
+    pub fn consistent(&self) -> bool {
+        self.consistent
+    }
+
     /// 当前局部（基本）变形 `[u, v, w, θx, θy, θz] × 2`（最近一次 `update()` 之后有效）。
     pub fn basic_deformation(&self) -> [f64; NDOF] {
         self.basic_deformation
@@ -281,6 +317,8 @@ impl Clone for ElasticBeamColumn3D {
             iy: self.iy,
             iz: self.iz,
             transf: self.transf,
+            rho: self.rho,
+            consistent: self.consistent,
             basic_deformation: self.basic_deformation,
             basic_force: self.basic_force,
             force_global: self.force_global,
@@ -434,6 +472,100 @@ impl Element for ElasticBeamColumn3D {
 
     fn basic_deformation(&self) -> Option<Vec<f64>> {
         Some(self.basic_deformation.to_vec())
+    }
+
+    fn has_mass(&self) -> bool {
+        self.rho > 0.0
+    }
+
+    /// 局部 12×12 质量矩阵（dof 序 `[u1,v1,w1,θx1,θy1,θz1,u2,v2,w2,θx2,θy2,θz2]`）：
+    /// - 集中：每节点平动 `(u,v,w)` 各 `m/2`，转动 `(θx,θy,θz)` 0；
+    /// - 一致（Euler–Bernoulli，无转动惯量项）：轴向 `(u1,u2)` = `m/6·[[2,1],[1,2]]`；
+    ///   xy 平面弯曲 `(v,θz)` = `m/420·[[156,22L,54,−13L],[22L,4L²,13L,−3L²],[54,13L,156,−22L],[−13L,−3L²,−22L,4L²]]`；
+    ///   xz 平面弯曲 `(w,θy)` 同系数但 `w↔θy` 耦合项反号（`θy = −dw/dx` 约定）：
+    ///   `m/420·[[156,−22L,54,13L],[−22L,4L²,−13L,−3L²],[54,−13L,156,22L],[13L,−3L²,22L,4L²]]`；
+    ///   扭转 `(θx1,θx2)` 全 0（无转动惯量）。
+    ///
+    /// 全局 `M_g = Tᵀ M_l T`（`T = transform(R)`，同刚度变换）。
+    #[allow(clippy::needless_range_loop)]
+    fn mass_matrix(&mut self, ctx: &mut ElemCtx, out: &mut Matrix) -> Result<(), FeaError> {
+        if out.rows() != NDOF || out.cols() != NDOF {
+            return Err(FeaError::bad_args(format!(
+                "ElasticBeamColumn3D {}: mass_matrix expects a {NDOF}x{NDOF} matrix, got {}x{}",
+                self.tag,
+                out.rows(),
+                out.cols()
+            )));
+        }
+        out.zero();
+        if self.rho <= 0.0 {
+            return Ok(());
+        }
+        self.require_frame(ctx)?;
+        let (l, r) = self.geometry(ctx)?;
+        let m = self.rho * self.a * l;
+        let mut ml = [[0.0f64; NDOF]; NDOF];
+        if self.consistent {
+            // 轴向一致质量（u1, u2 = dof 0, 6）
+            ml[0][0] = m / 3.0;
+            ml[6][6] = m / 3.0;
+            ml[0][6] = m / 6.0;
+            ml[6][0] = m / 6.0;
+            // xy 平面弯曲一致质量（v, θz = dof 1, 5, 7, 11）
+            let coef_xy = [
+                [156.0, 22.0 * l, 54.0, -13.0 * l],
+                [22.0 * l, 4.0 * l * l, 13.0 * l, -3.0 * l * l],
+                [54.0, 13.0 * l, 156.0, -22.0 * l],
+                [-13.0 * l, -3.0 * l * l, -22.0 * l, 4.0 * l * l],
+            ];
+            let idx_xy = [1usize, 5, 7, 11];
+            for a in 0..4 {
+                for b in 0..4 {
+                    ml[idx_xy[a]][idx_xy[b]] = m / 420.0 * coef_xy[a][b];
+                }
+            }
+            // xz 平面弯曲一致质量（w, θy = dof 2, 4, 8, 10）：θy = −dw/dx → w↔θy 耦合项反号
+            let coef_xz = [
+                [156.0, -22.0 * l, 54.0, 13.0 * l],
+                [-22.0 * l, 4.0 * l * l, -13.0 * l, -3.0 * l * l],
+                [54.0, -13.0 * l, 156.0, 22.0 * l],
+                [13.0 * l, -3.0 * l * l, 22.0 * l, 4.0 * l * l],
+            ];
+            let idx_xz = [2usize, 4, 8, 10];
+            for a in 0..4 {
+                for b in 0..4 {
+                    ml[idx_xz[a]][idx_xz[b]] = m / 420.0 * coef_xz[a][b];
+                }
+            }
+            // 扭转 (θx1, θx2 = 3, 9)：无转动惯量项 → 0
+        } else {
+            // 集中质量：每节点平动 dof m/2、转动 0
+            for d in [0usize, 1, 2, 6, 7, 8] {
+                ml[d][d] = m / 2.0;
+            }
+        }
+        let t = Self::transform(&r);
+        // out = Tᵀ M_l T
+        let mut mt = [[0.0f64; NDOF]; NDOF];
+        for a in 0..NDOF {
+            for b in 0..NDOF {
+                let mut sum = 0.0;
+                for p in 0..NDOF {
+                    sum += ml[a][p] * t[p][b];
+                }
+                mt[a][b] = sum;
+            }
+        }
+        for a in 0..NDOF {
+            for b in 0..NDOF {
+                let mut sum = 0.0;
+                for p in 0..NDOF {
+                    sum += t[p][a] * mt[p][b];
+                }
+                out[a][b] = sum;
+            }
+        }
+        Ok(())
     }
 
     fn clone_box(&self) -> Box<dyn Element> {
@@ -718,5 +850,69 @@ mod tests {
         el.revert_to_last_commit().unwrap();
         assert_eq!(el.basic_force(), [0.0; NDOF]);
         assert!(other.basic_force().unwrap()[1] != 0.0);
+    }
+
+    #[test]
+    fn mass_lumped_consistent_formula_clone_and_validation() {
+        // M3-07：m = rho·A·L；集中每节点平动 m/2、转动 0；一致轴向 / 两平面弯曲（无扭转项）
+        let l = 100.0f64;
+        let rho = 0.02;
+        let m = rho * A * l;
+        let mut ns = nodes([l, 0.0, 0.0]);
+        let mut ctx = ctx_of(&mut ns);
+        // 集中
+        let mut el = beam([0.0, 0.0, 1.0]).with_mass(rho, false).unwrap();
+        assert!(el.has_mass());
+        let mut ml = Matrix::zeros(NDOF, NDOF);
+        el.mass_matrix(&mut ctx, &mut ml).unwrap();
+        for a in 0..NDOF {
+            for b in 0..NDOF {
+                let want = if a == b && [0usize, 1, 2, 6, 7, 8].contains(&a) {
+                    m / 2.0
+                } else {
+                    0.0
+                };
+                assert!((ml[a][b] - want).abs() < 1e-12, "lumped [{a}][{b}]");
+            }
+        }
+        // 一致（直梁沿 x、vecxz=[0,0,1] → 局部 = 全局）
+        let mut el = beam([0.0, 0.0, 1.0]).with_mass(rho, true).unwrap();
+        let mut mc = Matrix::zeros(NDOF, NDOF);
+        el.mass_matrix(&mut ctx, &mut mc).unwrap();
+        let mm = m / 420.0;
+        assert!((mc[0][0] - m / 3.0).abs() < 1e-12);
+        assert!((mc[0][6] - m / 6.0).abs() < 1e-12);
+        // xy 弯曲 (v,θz) = dof 1,5,7,11
+        assert!((mc[1][1] - mm * 156.0).abs() < 1e-12);
+        assert!((mc[1][5] - mm * 22.0 * l).abs() < 1e-12);
+        assert!((mc[1][7] - mm * 54.0).abs() < 1e-12);
+        assert!((mc[1][11] + mm * 13.0 * l).abs() < 1e-12);
+        // xz 弯曲 (w,θy) = dof 2,4,8,10：w↔θy 耦合项反号
+        assert!((mc[2][2] - mm * 156.0).abs() < 1e-12);
+        assert!((mc[2][4] + mm * 22.0 * l).abs() < 1e-12);
+        assert!((mc[2][8] - mm * 54.0).abs() < 1e-12);
+        assert!((mc[2][10] - mm * 13.0 * l).abs() < 1e-12);
+        // 扭转（θx = 3, 9）全 0
+        for k in 0..NDOF {
+            assert_eq!(mc[3][k], 0.0);
+            assert_eq!(mc[9][k], 0.0);
+        }
+        // 校验与克隆保留
+        assert!(matches!(
+            beam([0.0, 0.0, 1.0]).with_mass(f64::NAN, false),
+            Err(FeaError::NonFinite(_))
+        ));
+        assert!(matches!(
+            beam([0.0, 0.0, 1.0]).with_mass(-1.0, false),
+            Err(FeaError::BadArgs(_))
+        ));
+        let mut c = el.clone_box();
+        let mut cc = Matrix::zeros(NDOF, NDOF);
+        c.mass_matrix(&mut ctx, &mut cc).unwrap();
+        for a in 0..NDOF {
+            for b in 0..NDOF {
+                assert_eq!(mc[a][b], cc[a][b]);
+            }
+        }
     }
 }

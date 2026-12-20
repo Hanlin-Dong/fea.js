@@ -5,6 +5,7 @@
 // M2-02: Steel01 + NewtonRaphson + ModifiedNewton.
 // M2-03: Concrete01 + FiberSection (RectPatch/StraightLayer) + ZeroLengthSection + DisplacementControl.
 // M2-04: DispBeamColumn2D (fiber beam) + Legendre/Lobatto integration + CircPatch.
+// M3-07: 单元质量补全：ElasticBeamColumn3D / DispBeamColumn2D / ForceBeamColumn2D 的 rho/consistent。
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -83,13 +84,13 @@ class ZeroLengthSection {
 }
 class DispBeamColumn2D {
   constructor(opts) {
-    __checkSpecKeys("DispBeamColumn2D", opts, ["i", "j", "section", "integration", "transform"]);
+    __checkSpecKeys("DispBeamColumn2D", opts, ["i", "j", "section", "integration", "transform", "rho", "consistent"]);
     this.opts = opts; this.kind = "DispBeamColumn2D";
   }
 }
 class ForceBeamColumn2D {
   constructor(opts) {
-    __checkSpecKeys("ForceBeamColumn2D", opts, ["i", "j", "section", "integration", "transform"]);
+    __checkSpecKeys("ForceBeamColumn2D", opts, ["i", "j", "section", "integration", "transform", "rho", "consistent"]);
     this.opts = opts; this.kind = "ForceBeamColumn2D";
   }
 }
@@ -130,7 +131,7 @@ Model_.prototype.addElement = function (el) {
       te.code = "badArgs";
       throw te;
     }
-    return __addDispBeam2D.call(this, o.i, o.j, o.section, o.integration === undefined ? null : o.integration, o.transform === undefined ? null : o.transform);
+    return __addDispBeam2D.call(this, o.i, o.j, o.section, o.integration === undefined ? null : o.integration, o.transform === undefined ? null : o.transform, o.rho === undefined && o.consistent === undefined ? null : { rho: o.rho, consistent: o.consistent });
   }
   if (kind === "ForceBeamColumn2D") {
     const o = el.opts || {};
@@ -147,7 +148,7 @@ Model_.prototype.addElement = function (el) {
       te.code = "badArgs";
       throw te;
     }
-    return __addForceBeam2D.call(this, o.i, o.j, o.section, o.integration === undefined ? null : o.integration, o.transform === undefined ? null : o.transform);
+    return __addForceBeam2D.call(this, o.i, o.j, o.section, o.integration === undefined ? null : o.integration, o.transform === undefined ? null : o.transform, o.rho === undefined && o.consistent === undefined ? null : { rho: o.rho, consistent: o.consistent });
   }
   const err = new Error("addElement: unsupported element spec" + (kind ? ' (kind="' + kind + '")' : ""));
   err.name = "FeaError";
@@ -301,11 +302,11 @@ export declare class Lobatto {
   readonly kind: "Lobatto";
 }
 export declare class DispBeamColumn2D {
-  constructor(opts: { i: Node; j: Node; section: FiberSection; integration?: Legendre | Lobatto; transform?: Linear2D | PDelta2D });
+  constructor(opts: { i: Node; j: Node; section: FiberSection; integration?: Legendre | Lobatto; transform?: Linear2D | PDelta2D; rho?: number; consistent?: boolean });
   readonly kind: "DispBeamColumn2D";
 }
 export declare class ForceBeamColumn2D {
-  constructor(opts: { i: Node; j: Node; section: FiberSection; integration?: Legendre | Lobatto; transform?: Linear2D | PDelta2D });
+  constructor(opts: { i: Node; j: Node; section: FiberSection; integration?: Legendre | Lobatto; transform?: Linear2D | PDelta2D; rho?: number; consistent?: boolean });
   readonly kind: "ForceBeamColumn2D";
 }
 export declare class PDelta2D {
@@ -334,7 +335,9 @@ export declare class Linear3D {
   readonly kind: "Linear3D";
 }
 export declare class ElasticBeamColumn3D {
-  constructor(opts: { i: Node; j: Node; A: number; E: number; G: number; J: number; Iy: number; Iz: number; transform?: Linear3D });
+  constructor(opts: { i: Node; j: Node; A: number; E: number; G: number; J: number; Iy: number; Iz: number; transform?: Linear3D; rho?: number; consistent?: boolean });
+  readonly rho: number;
+  readonly consistent: boolean;
   readonly kind: "ElasticBeamColumn3D";
 }
 export declare class LinearSeries {

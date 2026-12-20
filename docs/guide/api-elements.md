@@ -165,8 +165,12 @@ const el = m.addElement(new DispBeamColumn2D({
 | `section` | `FiberSection` | 纤维截面原型：**按积分点数克隆**，每个积分点独立状态 |
 | `integration` | `Legendre` \| `Lobatto` | 沿杆长积分规则；省略 = `Legendre({ points: 3 })` |
 | `transform` | `Linear2D` \| `PDelta2D` | 可省略（= `Linear2D`）；其他 kind → `badArgs` |
+| `rho` | `number` | 可选（**M3-07**）：**质量密度**，缺省 `0`（无质量）；总质量 `m = rho·area·L`，`area = Σ 纤维 A` |
+| `consistent` | `boolean` | 可选（**M3-07**），缺省 `false` = 集中（平动 `m/2`、转动 0）；`true` = Euler–Bernoulli 一致质量 `m/420·[…]` |
 
-**要求模型 `ndm = 2, ndf = 3`**；节点不存在 → `notFound`；零长度 / `i === j` → `badArgs`。
+**要求模型 `ndm = 2, ndf = 3`**；节点不存在 → `notFound`；零长度 / `i === j` → `badArgs`。`rho < 0` / `consistent` 非布尔 / 未知选项键（构造器）→ `badArgs`；`rho` NaN/Inf → `nonFinite`。
+`rho > 0` 且截面未知面积（`Section2D::area() == None`）→ `badArgs`（`FiberSection` 面积已知 = `Σ 纤维 A`）；`rho = 0` 始终允许。
+质量矩阵局部 6×6 与 `ElasticBeamColumn2D` 相同（`m = rho·area·L`），全局 `Tᵀ M T`；golden：`tests/golden/L3_element_mass_completion.json`（`disp_beam2d_lumped` / `disp_beam2d_consistent`）。
 
 - 位移法 Euler–Bernoulli 纤维梁：基本变形 `q = [δ, θ_i', θ_j']`（同 `ElasticBeamColumn2D` 的基本系统）；
   积分点 `ξ` 处截面变形 `ε0 = δ/L`、`κ = [(6ξ−4)θ_i' + (6ξ−2)θ_j']/L`；
@@ -196,8 +200,11 @@ const el = m.addElement(new ForceBeamColumn2D({
 | `section` | `FiberSection` | 纤维截面原型：按积分点数克隆，每点独立状态 |
 | `integration` | `Legendre` \| `Lobatto` | 省略 = **`Lobatto({ points: 3 })`**（与 `DispBeamColumn2D` 的 `Legendre 3` 缺省不同） |
 | `transform` | `Linear2D` \| `PDelta2D` | 可省略（= `Linear2D`） |
+| `rho` | `number` | 可选（**M3-07**）：**质量密度**，缺省 `0`（无质量）；`m = rho·area·L`，`area = Σ 纤维 A` |
+| `consistent` | `boolean` | 可选（**M3-07**），缺省 `false` = 集中；`true` = Euler–Bernoulli 一致质量（与 `DispBeamColumn2D` / `ElasticBeamColumn2D` 同矩阵；OpenSees 3.8 的 `forceBeamColumn -cMass` 被忽略 → fea.js 不跟随，按统一约定支持） |
 
-**要求 `ndm = 2, ndf = 3`**；`i === j` / 零长度 / 点数越界 → `badArgs`；缺节点 → `notFound`。
+**要求 `ndm = 2, ndf = 3`**；`i === j` / 零长度 / 点数越界 → `badArgs`；缺节点 → `notFound`；`rho < 0` / `consistent` 非布尔 / 未知选项键 → `badArgs`；`rho` NaN/Inf → `nonFinite`；`rho > 0` 且截面未知面积 → `badArgs`。
+golden：`tests/golden/L3_element_mass_completion.json`（`force_beam2d_lumped`）。
 
 - **力法**：基本未知量 = 基本力 `Q = [N, M_i, M_j]`；截面力由**平衡插值**严格给出
   `N_s(ξ) = N`、`M_s(ξ) = −(1−ξ)·M_i + ξ·M_j`（`s(ξ) = b(ξ)·Q`，`b = [[1,0,0],[0,−(1−ξ),ξ]]`）；
@@ -245,18 +252,22 @@ const col = m.addElement(new ElasticBeamColumn3D({
 
 | 选项 | 类型 | 说明 |
 |---|---|---|
-| `i` / `j` | `Node` | 端节点（不能重合） |
+| `i` / `j` | `Node` | 端节点（不能重合；非 `Node` → `badArgs`） |
 | `A, E, G, J, Iy, Iz` | `number` | 面积 · 弹性模量 · 剪切模量 · 扭转常数 · 绕局部 y / z 惯性矩（`> 0`） |
 | `transform` | `Linear3D` | 可省略；其他 kind → `badArgs` |
+| `rho` | `number` | 可选（**M3-07**）：**质量密度**，缺省 `0`（无质量）；总质量 `m = rho·A·L`（OpenSees `-mass` 是单位长度质量 → `rho_OpenSees = rho·A`） |
+| `consistent` | `boolean` | 可选（**M3-07**），缺省 `false` = 集中（每节点平动 `m/2`、转动 0）；`true` = Euler–Bernoulli 一致质量（轴向 + xy / xz 两平面 `m/420·[…]`，无扭转/转动惯量项；xz 平面 `w↔θy` 耦合反号） |
 
 **要求模型 `ndm = 3, ndf = 6`**（否则 `addElement` → `badArgs`）；零长度 / `i === j` / 参数 `≤ 0` / `vecxz` 平行杆轴 → `badArgs`；
-NaN/Inf → `nonFinite`；节点不存在 → `notFound`。
+NaN/Inf → `nonFinite`；节点不存在 → `notFound`；`rho < 0` / `consistent` 非布尔 / 未知选项键 → `badArgs`；`rho` NaN/Inf → `nonFinite`。
 
 - 局部 dof 序 `[u1,v1,w1,θx1,θy1,θz1,u2,v2,w2,θx2,θy2,θz2]`；`EA/L`（轴向）· `GJ/L`（扭转）· 绕 z 弯曲 `EIz` 的
   4×4 块（v,θz）· 绕 y 弯曲 `EIy` 的 4×4 块（w,θy，交叉项符号与前者相反）；标准 3D Euler–Bernoulli 刚度。
+- 质量（**M3-07**）：`rho > 0` 时贡献单元质量矩阵 `M_e`；局部集中/一致矩阵按同一套 `T = diag(R,R,R,R)` 做 `Tᵀ M_l T` 到全局；详见
+  [`docs/specs/M3-07-element-mass-completion.md`](../specs/M3-07-element-mass-completion.md)。getters：`rho`、`consistent`。
 - 查询：`el.basicForce()` = 局部杆端力 12 元（= OpenSees `localForce`，`[0] = −N`）；`el.basicDeformation()` = 局部变形 12 元；
   `el.force()` = 全局杆端力 12 元；`el.axialForce()` = −`basicForce()[0]`（拉正）。
-- golden：`tests/golden/L2_beam3d.json`（`cantilever` / `inclined`(vecxz=[1,2,3]) / `frame3d` 三杆刚架，rtol 1e-9）。
+- golden：`tests/golden/L2_beam3d.json`（`cantilever` / `inclined`(vecxz=[1,2,3]) / `frame3d` 三杆刚架，rtol 1e-9）；质量：`tests/golden/L3_element_mass_completion.json`（`beam3d_lumped` / `beam3d_consistent` / `beam3d_consistent_fz` / `beam3d_consistent_inclined`）。
 - 示例：`examples/beam3d_frame.js`；公式/验证见 [`docs/specs/M2-06-elastic-beam-3d.md`](../specs/M2-06-elastic-beam-3d.md)。
 - **未做（backlog）**：3D `PDelta` 变换、纤维 3D 梁（`DispBeamColumn3D` 等）。
 - `ElementRef`：`basicForce/basicDeformation/force/axialForce` 对 3D 单元返回 12 元（同 2D 梁的接口）。
@@ -280,6 +291,8 @@ const el = m.addElement(new ZeroLengthSection({ i: n1, j: n2, section: sec }));
 
 - `el.basicForce()` = `[N, M]`；`el.basicDeformation()` = `[Δux, Δrz]`；
   `el.axialForce()` → `unimplemented`（用 `basicForce()[0]`）；`el.force()` = 6 维全局节点力。
+- **无分布质量**（零长度单元，设计如此）：不接受 `rho` / `consistent` 选项（白名单 → `badArgs`）；惯性由节点质量
+  （`Node.mass`）与相邻单元质量提供。
 - 通常与 `ConstantSeries` 轴压步 + `DisplacementControl`（见 api-analysis.md）一起做弯矩–曲率分析：
   `examples/moment_curvature.js`。
 

@@ -163,4 +163,4 @@ C = alphaM·M + betaK·K_t + betaKinit·K_0 + betaKcomm·K_c
 
 - TRBDF2 的 OpenSees `Old` 近似不跟随（TRBDF2 + 阻尼/非线性的 oracle 差异只在文档声明，无 golden）。
 - `K_0`/`K_c` 缓存不感知模型修改（改材料/固定 dof/质量/增删单元后须重新 `m.rayleigh(...)`）。
-- 其它 M3 遗留：`EnvelopeRecorder`、二进制矩阵导出、性能 2–3×、3D 梁 / 纤维梁 / ZeroLengthSection 单元质量。
+- 其它 M3 遗留：`EnvelopeRecorder`、二进制矩阵导出、性能 2–3×、3D 梁 / 纤维梁 / ZeroLengthSection 单元质量（其中 `EnvelopeRecorder` / 二进制导出由 M3-06 完成；3D 梁与纤维梁单元质量由 M3-07 补齐；`ZeroLengthSection` 零长度单元设计为无分布质量，惯性由节点质量与相邻单元质量提供）。

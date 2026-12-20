@@ -23,6 +23,7 @@
 | `diagnostics_recorder.js` | 诊断与记录：`a.iterations()` / `a.testNorms()` / `a.time` · `m.recorder(...)`（`toCSV()`）· `m.massMatrix()` |
 | `hht_trbdf2_rayleigh.js` | 积分器对比：`HHT({ alpha })` / `TRBDF2()` + `rayleigh` 4 项（αM / βK / βKinit / βKcomm） |
 | `envelope_export.js` | `envelopeRecorder`（包络极值 + 首次时刻）与二进制矩阵导出（`systemMatrix/massMatrix({ binary: true })`） |
+| `element_mass_3d_fiber.js` | 单元质量补全：`ElasticBeamColumn3D` 悬臂（`rho` 集中 / 一致）+ 纤维梁 `DispBeamColumn2D` / `ForceBeamColumn2D`（`rho` 集中 / 一致） |
 
 ## 示例 A：`Steel01` 单杆拉伸 + Newton 迭代
 

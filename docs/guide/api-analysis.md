@@ -181,11 +181,11 @@ K_eff = K_t + a0 M + a1 C ，  R = P − (M a + C v + f_int(u))
 - 收敛后写回 `vel`/`accel`；`reaction = f_int + M a + C v − P`（固定 dof 上是支座反力）。
 - 任何失败 → `FeaError`（`convergence` / `singular` / `nonFinite` …），节点 disp/vel/accel、材料/截面状态、单元查询缓存、`time` 全部回滚到上一收敛步；可继续 `run`。
 - `ConstantSeries`：荷载恒定；`LinearSeries`：按 `t_new` 线性增长。
-- 质量矩阵 `M` = 节点对角质量（`Node.mass`）+ 单元质量（M3-02：`Truss` / `ElasticBeamColumn2D` 的 `rho` + `consistent`，`m = rho·A·L`）；`C = αM·M + βK·K` 统一作用于总 `M`（含 Truss 单元质量；OpenSees 的 Truss 单元质量不吃 αM/βK，属其特有行为，未跟随）。
+- 质量矩阵 `M` = 节点对角质量（`Node.mass`）+ 单元质量（`Truss` / `ElasticBeamColumn2D` / `ElasticBeamColumn3D` / `DispBeamColumn2D` / `ForceBeamColumn2D` 的 `rho` + `consistent`，`m = rho·A·L`，纤维梁 `A = Σ 纤维 A`；M3-02 / M3-07）；`C = αM·M + βK·K` 统一作用于总 `M`（含 Truss 单元质量；OpenSees 的 Truss 单元质量不吃 αM/βK，属其特有行为，未跟随）。
 - **HHT-α**（M3-05）：`γ = 1.5 − alpha`、`β = (2 − alpha)²/4`；平衡 `M a + [alpha·C v + (1−alpha)·C v_n] + [alpha·f_{n+1} + (1−alpha)·f_n] = alpha·P_{n+1} + (1−alpha)·P_n`（`f_n` 步首装配；`alpha = 1` 与 Newmark 平均加速度法等价）；反力按最终状态 `f_int + M a + C v − P_{n+1}`。
 - **TRBDF2**（M3-05）：不做子步，交替整步「梯形」（= Newmark(0.5, 0.25)；第 1 步、`dt` 变化或 `time = 0` 后）与「BDF2」：`u_{n+1} = (4/3)u_n − (1/3)u_{n−1} + (2/3)dt·v_{n+1}`、`v_{n+1} = (4/3)v_n − (1/3)v_{n−1} + (2/3)dt·a_{n+1}`（`k_h = 3/(2dt)`，`K_eff = K_t + k_h² M + k_h C`）。奇偶与历史跨 `a.run(...)` 调用持续（`a.run(1)` 循环 ≡ `a.run(n)`）；失败步不推进；插入非 TRBDF2 步 / 新 `Model` 后从梯形重开。
 - **Rayleigh 4 项**（M3-05）：`K_t` = 每次迭代的当前切线；`K_0` = 段首切线（装配一次后保持）；`K_c` = 上一收敛步切线（每成功步后刷新）；均缓存在 `Session` 上、`m.rayleigh(...)` 重置；只有对应系数非 0 时才装配。
-- 未实现（M3 遗留后续）：3D 梁 / 纤维梁 / `ZeroLengthSection` 的单元质量。
+- 单元质量：`Truss`、`ElasticBeamColumn2D`、`ElasticBeamColumn3D`、`DispBeamColumn2D`、`ForceBeamColumn2D` 均已支持 `rho` / `consistent`（M3-02 / M3-07）；`ZeroLengthSection` 零长度单元**无分布质量**（设计如此；惯性由节点质量与相邻单元质量提供，不接受 `rho`/`consistent`）。
 
 ## 地震动激励与时程序列（M3-03）
 
@@ -312,7 +312,6 @@ res.iterations;   // 本步实际迭代次数（数组，长度 = steps）
 
 ## 还没做的（后续）
 
-- 3D 梁 / 纤维梁 / `ZeroLengthSection` 的单元质量
 - `recorder` 更多类型：位移/速度/加速度以外的单元字段（`basicForce` / `sectionForce`…）、多 dof 记录、采样定时器、文件 sink（写盘由调用方处理）
 - 矩阵导出的其它稀疏格式（CSR / dense）
 - `numberer: "rcm"` 真正重编号 → **暂缓**（现在固定按 tag 升序 = plain）

@@ -155,6 +155,11 @@ impl Section2D for FiberSection2D {
         self.tangent
     }
 
+    /// 截面面积 `Σ 纤维 A`（M3-07：纤维梁单元质量 `m = rho·area·L` 用）。
+    fn area(&self) -> Option<f64> {
+        Some(self.fibers.iter().map(|f| f.area).sum())
+    }
+
     fn commit_state(&mut self) -> Result<(), FeaError> {
         for f in self.fibers.iter_mut() {
             f.material.commit_state()?;
@@ -554,5 +559,17 @@ mod tests {
             circ_patch_fibers(8, 4, f64::NAN, 0.0, 0.0, 6.0, mk()),
             Err(FeaError::NonFinite(_))
         ));
+    }
+
+    #[test]
+    fn area_is_sum_of_fiber_areas() {
+        // M3-07：截面面积 = Σ 纤维 A（克隆后相同）
+        let s = FiberSection2D::new(vec![
+            (1.0, 0.0, 1.0, Box::new(Elastic::new(1000.0).unwrap())),
+            (-2.0, 0.0, 2.5, Box::new(Elastic::new(300.0).unwrap())),
+        ])
+        .unwrap();
+        assert_eq!(s.area(), Some(3.5));
+        assert_eq!(s.clone_box().area(), Some(3.5));
     }
 }

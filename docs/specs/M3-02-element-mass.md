@@ -103,7 +103,7 @@ reaction = f_int + M a + C v − P                     （固定 dof 即支座�
 
 ## 7. 已知边界（诚实）
 
-- 3D 梁（`ElasticBeamColumn3D`）、纤维梁（`DispBeamColumn2D` / `ForceBeamColumn2D`）、`ZeroLengthSection` 的单元质量**未实现**（这些构造器白名单拒绝 `rho` → `badArgs`；后续切片再加）。
+- 3D 梁（`ElasticBeamColumn3D`）、纤维梁（`DispBeamColumn2D` / `ForceBeamColumn2D`）的单元质量在 M3-07 补齐（同一 `rho` / `consistent` 约定、`m = rho·A·L`）；`ZeroLengthSection` 零长度单元**无分布质量**（设计如此；惯性由节点质量与相邻单元质量提供，不接受 `rho`）。M3-02 收尾时这些构造器白名单拒绝 `rho` → `badArgs`。
 - **Rayleigh 与 Truss 单元质量**：fea.js 对总 `M`（节点 + 单元）统一施加 `C = αM·M + βK·K`；OpenSees 3.8 的 Truss 单元自身质量不吃 `αM`/`βK`（节点质量照常吃 `αM`；梁单元质量与 fea.js 一致，对拍到 ~1e-13）——该 OpenSees 特有行为**未跟随**（保留统一 Rayleigh 数学语义）。
 - 一致质量不加转动惯量项（与 OpenSees `elasticBeamColumn -cMass` 一致）。
 - `Truss` 质量各向同性（与 OpenSees 3.8 实测一致，非「仅沿杆轴」）。

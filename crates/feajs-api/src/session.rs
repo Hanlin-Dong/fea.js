@@ -395,6 +395,26 @@ impl Session {
         iz: f64,
         vecxz: [f64; 3],
     ) -> Result<Tag, FeaError> {
+        self.add_beam3d_with_mass(i, j, a, e, g, jt, iy, iz, vecxz, 0.0, false)
+    }
+
+    /// 带质量的 `ElasticBeamColumn3D`（M3-07）：`rho` = 质量密度（质量/体积，`m = rho·A·L`），
+    /// `consistent` = 一致质量（`false` = 集中：每节点平动 `m/2`、转动 0）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_beam3d_with_mass(
+        &mut self,
+        i: Tag,
+        j: Tag,
+        a: f64,
+        e: f64,
+        g: f64,
+        jt: f64,
+        iy: f64,
+        iz: f64,
+        vecxz: [f64; 3],
+        rho: f64,
+        consistent: bool,
+    ) -> Result<Tag, FeaError> {
         if self.domain.ndm != 3 || self.domain.ndf != 6 {
             return Err(FeaError::bad_args(format!(
                 "ElasticBeamColumn3D requires ndm=3, ndf=6 (model has ndm={}, ndf={})",
@@ -403,7 +423,8 @@ impl Session {
         }
         let tag = self.next_elem_tag;
         let transf = Linear3D::new(vecxz)?;
-        let el = ElasticBeamColumn3D::new(tag, i, j, a, e, g, jt, iy, iz, transf)?;
+        let el = ElasticBeamColumn3D::new(tag, i, j, a, e, g, jt, iy, iz, transf)?
+            .with_mass(rho, consistent)?;
         // 提前校验：节点存在 + 非零长度 + vecxz 不平行于杆轴
         let ci = self.domain.node(i)?.coords.clone();
         let cj = self.domain.node(j)?.coords.clone();
@@ -455,6 +476,22 @@ impl Session {
         rule: IntegrationRule,
         pdelta: bool,
     ) -> Result<Tag, FeaError> {
+        self.add_disp_beam2d_with_mass(i, j, section, rule, pdelta, 0.0, false)
+    }
+
+    /// 带质量的 `DispBeamColumn2D`（M3-07）：`rho` = 质量密度（`m = rho·area·L`，
+    /// `area = Σ 纤维 A`），`consistent` = 一致质量（`false` = 集中）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_disp_beam2d_with_mass(
+        &mut self,
+        i: Tag,
+        j: Tag,
+        section: Box<dyn Section2D>,
+        rule: IntegrationRule,
+        pdelta: bool,
+        rho: f64,
+        consistent: bool,
+    ) -> Result<Tag, FeaError> {
         if self.domain.ndm != 2 || self.domain.ndf != 3 {
             return Err(FeaError::bad_args(format!(
                 "DispBeamColumn2D requires ndm=2, ndf=3 (model has ndm={}, ndf={})",
@@ -462,7 +499,9 @@ impl Session {
             )));
         }
         let tag = self.next_elem_tag;
-        let el = DispBeamColumn2D::new(tag, i, j, section, rule)?.with_pdelta(pdelta);
+        let el = DispBeamColumn2D::new(tag, i, j, section, rule)?
+            .with_pdelta(pdelta)
+            .with_mass(rho, consistent)?;
         let ci = self.domain.node(i)?.coords.clone();
         let cj = self.domain.node(j)?.coords.clone();
         let (dx, dy) = (cj[0] - ci[0], cj[1] - ci[1]);
@@ -488,6 +527,22 @@ impl Session {
         rule: IntegrationRule,
         pdelta: bool,
     ) -> Result<Tag, FeaError> {
+        self.add_force_beam2d_with_mass(i, j, section, rule, pdelta, 0.0, false)
+    }
+
+    /// 带质量的 `ForceBeamColumn2D`（M3-07）：`rho` = 质量密度（`m = rho·area·L`，
+    /// `area = Σ 纤维 A`），`consistent` = 一致质量（`false` = 集中）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_force_beam2d_with_mass(
+        &mut self,
+        i: Tag,
+        j: Tag,
+        section: Box<dyn Section2D>,
+        rule: IntegrationRule,
+        pdelta: bool,
+        rho: f64,
+        consistent: bool,
+    ) -> Result<Tag, FeaError> {
         if self.domain.ndm != 2 || self.domain.ndf != 3 {
             return Err(FeaError::bad_args(format!(
                 "ForceBeamColumn2D requires ndm=2, ndf=3 (model has ndm={}, ndf={})",
@@ -495,7 +550,9 @@ impl Session {
             )));
         }
         let tag = self.next_elem_tag;
-        let el = ForceBeamColumn2D::new(tag, i, j, section, rule)?.with_pdelta(pdelta);
+        let el = ForceBeamColumn2D::new(tag, i, j, section, rule)?
+            .with_pdelta(pdelta)
+            .with_mass(rho, consistent)?;
         let ci = self.domain.node(i)?.coords.clone();
         let cj = self.domain.node(j)?.coords.clone();
         let (dx, dy) = (cj[0] - ci[0], cj[1] - ci[1]);

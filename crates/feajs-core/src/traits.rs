@@ -67,14 +67,21 @@ pub trait Element: Send {
     fn section_deformation(&self) -> Option<Vec<f64>> {
         None
     }
-    /// 是否带单元质量（M3-02：`rho > 0` 的 `Truss` / `ElasticBeamColumn2D`）。
+    /// 是否带单元质量（M3-02 / M3-07：`rho > 0` 的 `Truss` / `ElasticBeamColumn2D` /
+    /// `ElasticBeamColumn3D` / `DispBeamColumn2D` / `ForceBeamColumn2D`）。默认 `false`。
     fn has_mass(&self) -> bool {
         false
     }
-    /// 单元质量矩阵（全局坐标，`num_dof × num_dof`，行主序，先清零 `out` 再写）——M3-02：
-    /// `Truss`：`rho`（集中 = 每节点每平动 dof `m/2`；一致 = 各向同性 `m/6·[[2I, I],[I, 2I]]`）；
-    /// `ElasticBeamColumn2D`：`rho`（集中 = 平动 `m/2`、转动 0；一致 = Euler–Bernoulli 一致质量
-    /// `m/420·[…]`，`Tᵀ m T` 到全局）。默认无质量（不动 `out`）。
+    /// 单元质量矩阵（全局坐标，`num_dof × num_dof`，行主序，先清零 `out` 再写）：
+    /// - `Truss`（M3-02）：`rho`（集中 = 每节点每平动 dof `m/2`；一致 = 各向同性 `m/6·[[2I, I],[I, 2I]]`）；
+    /// - `ElasticBeamColumn2D`（M3-02）：`rho`（集中 = 平动 `m/2`、转动 0；一致 = Euler–Bernoulli 一致质量
+    ///   `m/420·[…]`，`Tᵀ m T` 到全局）；
+    /// - `ElasticBeamColumn3D`（M3-07）：`rho`（集中 = 每节点平动 `m/2`、转动 0；一致 = 轴向 + xy / xz 两平面
+    ///   Euler–Bernoulli 一致质量，无扭转/转动惯量项，`Tᵀ m T` 到全局）；
+    /// - `DispBeamColumn2D` / `ForceBeamColumn2D`（M3-07）：截面面积 `Σ 纤维 A`（`Section2D::area()`），
+    ///   `m = rho·area·L`，局部 6×6 与 `ElasticBeamColumn2D` 相同。
+    ///
+    /// 默认无质量（不动 `out`）。
     fn mass_matrix(&mut self, ctx: &mut ElemCtx, out: &mut Matrix) -> Result<(), FeaError> {
         let _ = (ctx, out);
         Ok(())
@@ -97,6 +104,11 @@ pub trait Section2D: Send {
     fn force(&self) -> [f64; 2];
     /// 2×2 切线 `[[dN/dε0, dN/dκ], [dM/dε0, dM/dκ]]`。
     fn tangent(&self) -> [[f64; 2]; 2];
+    /// 截面面积（M3-07：纤维截面 = `Σ 纤维面积`；用于单元质量 `m = rho·area·L`）。
+    /// 未知面积的截面实现返回 `None`（默认）——此时 `rho > 0` 会被拒绝（`badArgs`）。
+    fn area(&self) -> Option<f64> {
+        None
+    }
     fn commit_state(&mut self) -> Result<(), FeaError>;
     fn revert_to_last_commit(&mut self) -> Result<(), FeaError>;
     fn revert_to_start(&mut self) -> Result<(), FeaError>;

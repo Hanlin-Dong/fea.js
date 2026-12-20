@@ -26,6 +26,12 @@ pub struct DispBeamColumn2D {
     rule: IntegrationRule,
     pdelta: bool,
     sections: Vec<Box<dyn Section2D>>,
+    // 质量参数（M3-07）：rho = 质量密度（0 = 无质量），consistent = 一致质量（false = 集中，默认），
+    // area = 截面面积（new() 时取 `section.area()`；各积分点截面由同一原型克隆 → 取原型一次即可；
+    // 未知面积 → None，此时仅允许 rho = 0）
+    rho: f64,
+    consistent: bool,
+    area: Option<f64>,
     /// 积分点位置 `ξ_k ∈ [0,1]`（升序）。
     points: Vec<f64>,
     /// 权重 `w_k`（`Σ w = 1`；`∫_0^L f dx = L Σ w_k f(ξ_k)`）。
@@ -80,6 +86,7 @@ impl DispBeamColumn2D {
         let n = pw.len();
         let points: Vec<f64> = pw.iter().map(|x| x.0).collect();
         let weights: Vec<f64> = pw.iter().map(|x| x.1).collect();
+        let area = section.area();
         let sections: Vec<Box<dyn Section2D>> = (0..n).map(|_| section.clone_box()).collect();
         Ok(Self {
             tag,
@@ -88,6 +95,9 @@ impl DispBeamColumn2D {
             rule,
             pdelta: false,
             sections,
+            rho: 0.0,
+            consistent: false,
+            area,
             points,
             weights,
             basic_deformation: [0.0; 3],
@@ -151,6 +161,49 @@ impl DispBeamColumn2D {
         self
     }
 
+    /// 质量参数（M3-07）：`rho` = **质量密度**（有限、`≥ 0`；`0` = 无质量），`consistent` = 一致质量
+    /// （`false` = 集中，默认）。总质量 `m = rho·area·L`，`area = Σ 纤维 A`（`Section2D::area()`）。
+    /// `rho > 0` 且截面面积未知（`area() == None` 或 `≤ 0`）→ `badArgs`；`rho = 0` 总是允许。
+    /// 局部 6×6 集中/一致质量矩阵与 `ElasticBeamColumn2D` 相同（Euler–Bernoulli，无转动惯量项）。
+    pub fn with_mass(mut self, rho: f64, consistent: bool) -> Result<Self, FeaError> {
+        if !rho.is_finite() {
+            return Err(FeaError::NonFinite(format!(
+                "DispBeamColumn2D {}: rho = {rho}",
+                self.tag
+            )));
+        }
+        if rho < 0.0 {
+            return Err(FeaError::bad_args(format!(
+                "DispBeamColumn2D {}: rho must be >= 0, got {rho}",
+                self.tag
+            )));
+        }
+        if rho > 0.0 && !matches!(self.area, Some(a) if a.is_finite() && a > 0.0) {
+            return Err(FeaError::bad_args(format!(
+                "DispBeamColumn2D {}: rho requires a section with known area",
+                self.tag
+            )));
+        }
+        self.rho = rho;
+        self.consistent = consistent;
+        Ok(self)
+    }
+
+    /// 质量密度（M3-07；0 = 无质量）。
+    pub fn rho(&self) -> f64 {
+        self.rho
+    }
+
+    /// 是否一致质量（false = 集中）。
+    pub fn consistent(&self) -> bool {
+        self.consistent
+    }
+
+    /// 截面面积（M3-07：`new()` 时取自截面原型 `area()`；未知 → `None`）。
+    pub fn area(&self) -> Option<f64> {
+        self.area
+    }
+
     /// 积分点数。
     pub fn num_integration_points(&self) -> usize {
         self.sections.len()
@@ -204,6 +257,9 @@ impl Clone for DispBeamColumn2D {
             rule: self.rule,
             pdelta: self.pdelta,
             sections: self.sections.iter().map(|s| s.clone_box()).collect(),
+            rho: self.rho,
+            consistent: self.consistent,
+            area: self.area,
             points: self.points.clone(),
             weights: self.weights.clone(),
             basic_deformation: self.basic_deformation,
@@ -469,6 +525,46 @@ impl Element for DispBeamColumn2D {
                 .copied()
                 .collect(),
         )
+    }
+
+    fn has_mass(&self) -> bool {
+        self.rho > 0.0
+    }
+
+    #[allow(clippy::needless_range_loop)]
+    fn mass_matrix(&mut self, ctx: &mut ElemCtx, out: &mut Matrix) -> Result<(), FeaError> {
+        if out.rows() != NDOF || out.cols() != NDOF {
+            return Err(FeaError::bad_args(format!(
+                "DispBeamColumn2D {}: mass_matrix expects a {NDOF}x{NDOF} matrix, got {}x{}",
+                self.tag,
+                out.rows(),
+                out.cols()
+            )));
+        }
+        out.zero();
+        if self.rho <= 0.0 {
+            return Ok(());
+        }
+        self.require_frame(ctx)?;
+        let area = match self.area {
+            Some(a) if a.is_finite() && a > 0.0 => a,
+            _ => {
+                return Err(FeaError::bad_args(format!(
+                    "DispBeamColumn2D {}: rho requires a section with known area",
+                    self.tag
+                )))
+            }
+        };
+        let (l, c, s) = self.geometry(ctx)?;
+        let m = self.rho * area * l;
+        let ml = crate::mass2d::local_mass_2d(l, m, self.consistent);
+        let mg = crate::mass2d::global_mass_2d(c, s, &ml);
+        for r in 0..NDOF {
+            for k in 0..NDOF {
+                out[r][k] = mg[r][k];
+            }
+        }
+        Ok(())
     }
 
     fn clone_box(&self) -> Box<dyn Element> {
@@ -770,5 +866,116 @@ mod tests {
         let s_before = el.section_deformation().unwrap();
         other.commit_state().unwrap();
         assert_eq!(el.section_deformation().unwrap(), s_before);
+    }
+
+    /// 未覆盖 `area()` 的截面（默认 `None`）：未知面积。
+    struct NoAreaSection;
+    impl Section2D for NoAreaSection {
+        fn type_name(&self) -> &'static str {
+            "NoAreaSection"
+        }
+        fn set_trial_deformation(&mut self, _e: [f64; 2]) -> Result<(), FeaError> {
+            Ok(())
+        }
+        fn deformation(&self) -> [f64; 2] {
+            [0.0, 0.0]
+        }
+        fn force(&self) -> [f64; 2] {
+            [0.0, 0.0]
+        }
+        fn tangent(&self) -> [[f64; 2]; 2] {
+            [[2000.0, 0.0], [0.0, 2000.0]]
+        }
+        fn commit_state(&mut self) -> Result<(), FeaError> {
+            Ok(())
+        }
+        fn revert_to_last_commit(&mut self) -> Result<(), FeaError> {
+            Ok(())
+        }
+        fn revert_to_start(&mut self) -> Result<(), FeaError> {
+            Ok(())
+        }
+        fn clone_box(&self) -> Box<dyn Section2D> {
+            Box::new(NoAreaSection)
+        }
+    }
+
+    #[test]
+    fn mass_matrix_matches_eb2d_unknown_area_rejected_and_clone_preserves() {
+        // M3-07：纤维截面 ΣA=2（EA=EI=2000）↔ EB2D(A=2,E=1000,I=2)；m = rho·area·L
+        let rho = 0.02;
+        for consistent in [false, true] {
+            let mut ns = nodes(3.0, 4.0);
+            let mut ctx = ctx_of(&mut ns);
+            let mut eb = crate::beam2d::ElasticBeamColumn2D::new(1, 1, 2, 2.0, 1000.0, 2.0)
+                .unwrap()
+                .with_mass(rho, consistent)
+                .unwrap();
+            let mut m_eb = Matrix::zeros(6, 6);
+            eb.mass_matrix(&mut ctx, &mut m_eb).unwrap();
+            let mut el = DispBeamColumn2D::new(
+                1,
+                1,
+                2,
+                elastic_section(),
+                IntegrationRule::Legendre { points: 3 },
+            )
+            .unwrap()
+            .with_mass(rho, consistent)
+            .unwrap();
+            assert!(el.has_mass());
+            assert_eq!(el.area(), Some(2.0));
+            let mut m = Matrix::zeros(6, 6);
+            el.mass_matrix(&mut ctx, &mut m).unwrap();
+            for r in 0..6 {
+                for c in 0..6 {
+                    assert!(
+                        (m[r][c] - m_eb[r][c]).abs() < 1e-12,
+                        "consistent={consistent} M[{r}][{c}]: {} vs {}",
+                        m[r][c],
+                        m_eb[r][c]
+                    );
+                }
+            }
+            // clone_box 保留质量参数（矩阵一致）
+            let mut c = el.clone_box();
+            assert!(c.has_mass());
+            let mut mc = Matrix::zeros(6, 6);
+            c.mass_matrix(&mut ctx, &mut mc).unwrap();
+            for r in 0..6 {
+                for k in 0..6 {
+                    assert_eq!(m[r][k], mc[r][k]);
+                }
+            }
+        }
+        // rho = 0：无质量（has_mass false，矩阵全 0）
+        let mut ns = nodes(3.0, 4.0);
+        let mut ctx = ctx_of(&mut ns);
+        let mut el = beam(IntegrationRule::Legendre { points: 3 })
+            .with_mass(0.0, true)
+            .unwrap();
+        assert!(!el.has_mass());
+        let mut m0 = Matrix::zeros(6, 6);
+        el.mass_matrix(&mut ctx, &mut m0).unwrap();
+        assert!((0..6).all(|r| (0..6).all(|c| m0[r][c] == 0.0)));
+        // 未知面积截面：rho > 0 → badArgs；rho = 0 允许
+        let mut na = DispBeamColumn2D::new(
+            1,
+            1,
+            2,
+            Box::new(NoAreaSection),
+            IntegrationRule::Legendre { points: 2 },
+        )
+        .unwrap();
+        assert_eq!(na.area(), None);
+        let e = na.clone().with_mass(rho, false).err().unwrap();
+        assert_eq!(e.code(), "badArgs");
+        assert!(e.to_string().contains("known area"), "{e}");
+        let e = na.clone().with_mass(f64::NAN, false).err().unwrap();
+        assert_eq!(e.code(), "nonFinite");
+        let e = na.clone().with_mass(-1.0, false).err().unwrap();
+        assert_eq!(e.code(), "badArgs");
+        na = na.with_mass(0.0, false).unwrap();
+        assert!(!na.has_mass());
     }
 }
