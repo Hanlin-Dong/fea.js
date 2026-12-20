@@ -29,6 +29,7 @@ export default defineConfig({
           { text: "材料（Materials）", link: "/guide/materials" },
           { text: "单元与截面（Elements）", link: "/guide/elements" },
           { text: "分析（Analysis）", link: "/guide/analysis" },
+          { text: "插件与自定义材料", link: "/guide/plugins" },
         ],
       },
       {

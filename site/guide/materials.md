@@ -221,3 +221,9 @@ console.log(el.axialForce());   // 屈服后 ≈ 10
   不收敛）；`clone()` 抛异常或返回非法对象时退化为浅拷贝，不 panic。
 - 性能：每次材料调用跨越 wasm↔JS 边界，教学/原型适用；性能敏感模型请用内置材料。仅支持单轴材料。
 - 完整示例见仓库 `examples/js_material_damper.js`（`Truss` 循环 + 纤维悬臂梁 pushover）。
+
+## 自定义单元与 WASM 插件
+
+除了 JS class 单轴材料，fea.js 还支持在浏览器 / Node 运行时加载 `.wasm` 插件：单轴材料
+（`loadWasmPlugin(..., { manifest })`，如 `MyDamper`）与 2 节点 2D 自定义单元（`Truss2`，
+`m.addElement({ kind: "Truss2", nodes: [i, j], ka, kt })`）。详见 [插件与自定义材料](/guide/plugins)。

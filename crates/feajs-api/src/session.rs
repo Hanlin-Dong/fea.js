@@ -10,7 +10,7 @@ use feajs_analysis::{
     TransientIntegrator, Trbdf2State,
 };
 use feajs_core::{
-    Domain, ElemCtx, FeaError, FxHashMap, Linear, NDMaterial, Params, Registry, Section2D,
+    Domain, ElemCtx, Element, FeaError, FxHashMap, Linear, NDMaterial, Params, Registry, Section2D,
     StressForm, Tag, TimeSeries, UniaxialMaterial, Vector,
 };
 use feajs_elements::{
@@ -396,6 +396,30 @@ impl Session {
         let ndf = self.domain.ndf;
         let truss = Truss::new(tag, i, j, a, ndm, ndf, material)?.with_mass(rho, consistent)?;
         self.domain.add_element(Box::new(truss))?;
+        self.next_elem_tag += 1;
+        Ok(tag)
+    }
+
+    /// 下一个自动分配的单元 tag（不修改计数器；M6-03：外部/插件单元构造时写入
+    /// `Element::tag()`，随后交 [`Session::add_boxed_element`]）。
+    pub fn next_elem_tag(&self) -> Tag {
+        self.next_elem_tag
+    }
+
+    /// 添加已装箱的外部（插件）单元（M6-03）。
+    ///
+    /// 约定：`el.tag()` 必须等于 [`Session::next_elem_tag`]（由调用方在构造单元时取得）；
+    /// 成功时经 `Domain::add_element` 校验（重复 tag / 节点不存在）并令 `next_elem_tag += 1`；
+    /// 任何失败都不推进计数器。`el` 的节点/材料所有权随单元，drop 时释放。
+    pub fn add_boxed_element(&mut self, el: Box<dyn Element>) -> Result<Tag, FeaError> {
+        let tag = el.tag();
+        if tag != self.next_elem_tag {
+            return Err(FeaError::bad_args(format!(
+                "add_boxed_element: element tag {tag} must equal the next element tag {}",
+                self.next_elem_tag
+            )));
+        }
+        self.domain.add_element(el)?;
         self.next_elem_tag += 1;
         Ok(tag)
     }

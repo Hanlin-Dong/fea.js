@@ -184,6 +184,17 @@ impl Model {
         })
     }
 
+    /// `m.addElement({ kind: "<插件单元名>", nodes: [Node, Node], ...参数 })`（M6-03；facade
+    /// `addElement` 仅对已注册 WASM 插件单元 kind 分派到本方法）。
+    #[wasm_bindgen(js_name = "__addPluginElement")]
+    pub fn add_plugin_element(&self, spec: JsValue) -> Result<ElementRef, JsValue> {
+        let tag = self.add_plugin_element_inner(&spec).map_err(to_js_err)?;
+        Ok(ElementRef {
+            model: Rc::clone(&self.inner),
+            tag,
+        })
+    }
+
     /// `m.addDispBeam2D(iNode, jNode, section, integration, transform, mass?) → ElementRef`（M2-04；facade 分派）
     ///
     /// `section`：`FiberSection` 数据对象；`integration`：`Legendre`/`Lobatto`（wasm 类）或 `null`（默认
@@ -896,6 +907,81 @@ impl Model {
 }
 
 impl Model {
+    /// 解析并添加 WASM 插件单元（M6-03；由 facade `addElement` 对已注册插件元素 kind 分派）。
+    ///
+    /// 规格 `{ kind, nodes: [Node, Node], ka, kt, ... }`：`kind` 须已注册（`loadWasmPlugin`）；
+    /// 模型须 `ndm = 2, ndf = 2`；`nodes` 为两个**不同**节点句柄；`ka` / `kt` 必须存在且有限
+    /// （缺省 / 非数 / 非有限 → `badArgs`）。在不持有 `RefCell` 借用时调用插件 JS factory 得
+    /// bridge，再经 `Session::add_boxed_element` 以 `next_elem_tag()` 加入模型。
+    fn add_plugin_element_inner(&self, spec: &JsValue) -> Result<i32, FeaError> {
+        if spec.is_null() || !spec.is_object() || js_sys::Array::is_array(spec) {
+            return Err(FeaError::bad_args(
+                "addElement: plugin element spec must be a plain object (e.g. { kind, nodes: [i, j], ka, kt })",
+            ));
+        }
+        let kind = get_prop(spec, "kind")
+            .and_then(|v| v.as_string())
+            .ok_or_else(|| {
+                FeaError::bad_args("addElement: plugin element spec requires string \"kind\"")
+            })?;
+        if !crate::js_element::has_plugin_element(&kind) {
+            return Err(FeaError::bad_args(format!(
+                "addElement: unknown plugin element kind {kind:?} (load a wasm element plugin with loadWasmPlugin first)"
+            )));
+        }
+        let (ndm, ndf, next_tag) = {
+            let b = self.inner.borrow();
+            (b.domain.ndm, b.domain.ndf, b.next_elem_tag())
+        };
+        if ndm != 2 || ndf != 2 {
+            return Err(FeaError::bad_args(format!(
+                "plugin element {kind:?} requires ndm=2, ndf=2 (model has ndm={ndm}, ndf={ndf})"
+            )));
+        }
+        let nodes_js = get_prop(spec, "nodes").ok_or_else(|| {
+            FeaError::bad_args(format!(
+                "addElement: plugin element {kind:?} requires \"nodes\": [Node, Node]"
+            ))
+        })?;
+        if !js_sys::Array::is_array(&nodes_js) {
+            return Err(FeaError::bad_args(format!(
+                "addElement: plugin element {kind:?}: \"nodes\" must be an array of two Node handles"
+            )));
+        }
+        let arr = js_sys::Array::from(&nodes_js);
+        if arr.length() != 2 {
+            return Err(FeaError::bad_args(format!(
+                "addElement: plugin element {kind:?} requires exactly 2 nodes, got {}",
+                arr.length()
+            )));
+        }
+        let i = node_tag_from(
+            &arr.get(0),
+            &format!("addElement: plugin element {kind:?} nodes[0]"),
+        )?;
+        let j = node_tag_from(
+            &arr.get(1),
+            &format!("addElement: plugin element {kind:?} nodes[1]"),
+        )?;
+        if i == j {
+            return Err(FeaError::bad_args(format!(
+                "addElement: plugin element {kind:?} requires two distinct nodes (got {i} twice)"
+            )));
+        }
+        let _ = plugin_finite_opt(spec, &kind, "ka")?;
+        let _ = plugin_finite_opt(spec, &kind, "kt")?;
+        // 节点须存在于当前模型（不持借用调用 JS factory）
+        {
+            let b = self.inner.borrow();
+            b.domain.node(i)?;
+            b.domain.node(j)?;
+        }
+        // 调 JS factory(spec)（可能在 JS 层以 badArgs 拒绝零长度坐标等）
+        let el = crate::js_element::JsElement::create(&kind, next_tag, i, j, spec)?;
+        let tag = self.inner.borrow_mut().add_boxed_element(Box::new(el))?;
+        Ok(tag)
+    }
+
     /// 解析 `recorder` / `envelopeRecorder` 共用选项 → `RecorderSpec`（M3-04/M3-06）。
     fn parse_recorder_spec(&self, opts: &JsValue, label: &str) -> Result<RecorderSpec, JsValue> {
         check_opts_keys(
@@ -1615,6 +1701,26 @@ fn class_getter_value(v: &JsValue, name: &'static str, prop: &str) -> Option<JsV
     let desc = js_sys::Object::get_own_property_descriptor_str::<JsValue>(proto_obj, &key).ok()?;
     let getter = desc.get_get()?;
     getter.call0(v).ok()
+}
+
+/// 读插件单元规格的必需有限数值选项（`ka` / `kt` 等）；缺省 / 非数 / 非有限 → `badArgs`。
+fn plugin_finite_opt(spec: &JsValue, kind: &str, key: &str) -> Result<f64, FeaError> {
+    let v = get_prop(spec, key).ok_or_else(|| {
+        FeaError::bad_args(format!(
+            "addElement: plugin element {kind:?}: missing numeric option {key:?}"
+        ))
+    })?;
+    let f = v.as_f64().ok_or_else(|| {
+        FeaError::bad_args(format!(
+            "addElement: plugin element {kind:?}: option {key:?} must be a finite number"
+        ))
+    })?;
+    if !f.is_finite() {
+        return Err(FeaError::bad_args(format!(
+            "addElement: plugin element {kind:?}: option {key:?} must be a finite number, got {f}"
+        )));
+    }
+    Ok(f)
 }
 
 fn node_tag_from(v: &JsValue, what: &str) -> Result<i32, FeaError> {

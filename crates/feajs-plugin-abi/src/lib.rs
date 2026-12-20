@@ -58,6 +58,13 @@ pub const FEAJS_WASM_EXPORT_CALL: &str = "feajs_call";
 pub const FEAJS_WASM_EXPORT_CLONE: &str = "feajs_clone";
 /// WASM 导出：`fn feajs_destroy(handle)`（释放句柄；null 安全）。
 pub const FEAJS_WASM_EXPORT_DESTROY: &str = "feajs_destroy";
+/// WASM 导出：`fn feajs_out_ptr() -> *mut f64`（静态可写 `f64` 输出单元地址；M6-03）。
+///
+/// JS 宿主无法直接取得插件内存中的可写 `f64` 地址，故由插件导出该静态单元指针，
+/// 调用 `feajs_call(h, op, arg0, arg1, out_ptr)` 后以 **重新取得的** `memory.buffer`
+/// 构造 `DataView` 读取（wasm little-endian）。每次调用后必须重新取 `memory.buffer`，
+/// 防 `memory.grow` 使旧视图失效。
+pub const FEAJS_WASM_EXPORT_OUT_PTR: &str = "feajs_out_ptr";
 
 /// WASM `feajs_call` op：`set_trial_strain(arg0 = strain, arg1 = rate)`；`out` 忽略。
 pub const FEAJS_WASM_OP_SET_TRIAL_STRAIN: u32 = 1;
@@ -248,6 +255,7 @@ mod tests {
         assert_eq!(FEAJS_WASM_EXPORT_CALL, "feajs_call");
         assert_eq!(FEAJS_WASM_EXPORT_CLONE, "feajs_clone");
         assert_eq!(FEAJS_WASM_EXPORT_DESTROY, "feajs_destroy");
+        assert_eq!(FEAJS_WASM_EXPORT_OUT_PTR, "feajs_out_ptr");
     }
 
     #[test]

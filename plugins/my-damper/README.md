@@ -41,8 +41,8 @@ cargo build -p my-damper
 #       target/debug/libmy_damper.dylib（macOS）
 cargo build -p my-damper --release
 
-# WASM 插件（M6-03 运行时；导出 feajs_abi_version / feajs_material_name_ptr /
-# feajs_material_name_len / feajs_create / feajs_call / feajs_clone / feajs_destroy）
+# WASM 插件（导出 feajs_abi_version / feajs_material_name_ptr /
+# feajs_material_name_len / feajs_create / feajs_call / feajs_clone / feajs_destroy / feajs_out_ptr）
 cargo build -p my-damper --target wasm32-unknown-unknown --release
 # 产物：target/wasm32-unknown-unknown/release/my_damper.wasm
 ```
@@ -70,7 +70,7 @@ let sigma = mat.stress();
 let et = mat.tangent();
 ```
 
-`manifest.json`（供 M6-03 的 WASM 插件加载与文档/示例库使用）：
+`manifest.json`（供 WASM 插件运行时 `fea.loadWasmPlugin` 使用）：
 
 ```json
 {
@@ -80,6 +80,10 @@ let et = mat.tangent();
   "materials": [{ "name": "MyDamper", "kind": "uniaxial" }]
 }
 ```
+
+产品化产物：`pnpm build:plugins`（仓库根）把 release `.wasm` 与 manifest 复制到
+`apps/web/public/plugins/my-damper/{plugin.wasm,manifest.json}` 供浏览器模拟器第 5 个示例运行时
+`fetch("/plugins/my-damper/plugin.wasm")` 加载；Node 测试同样读取该路径。
 
 ## 限制
 

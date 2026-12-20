@@ -10,6 +10,8 @@
 // M4-02: 3D 实体：Brick / SSPbrick + SSPquad + 3D eleLoad + stress/strain。
 // M4-03: 壳：ElasticMembranePlateSection + ShellMITC4 + rigidDiaphragm。
 // M5: 绑定复核 — node 入口补同构 `init()`（异步 no-op），d.ts 补 `init` 声明（浏览器入口加载 wasm）。
+// M6-03: WASM 插件运行时 `loadWasmPlugin(source, opts)`（uniaxial + element）、`addElement` 插件分派、
+//        d.ts `PluginElement` / `WasmPluginInfo`。
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -113,6 +115,7 @@ const __addSSPbrick = Model_.prototype.addSSPbrick;
 const __addShellMITC4 = Model_.prototype.addShellMITC4;
 Model_.prototype.addElement = function (el) {
   const kind = el && el.kind;
+  if (typeof kind === "string" && wasm.__feajsHasPluginElement(kind)) return this.__addPluginElement(el);
   if (kind === "Truss") return __addTruss.call(this, el);
   if (kind === "ElasticBeamColumn2D") return __addBeam2D.call(this, el);
   if (kind === "ElasticBeamColumn3D") return __addBeam3D.call(this, el);
@@ -184,6 +187,524 @@ const __registerFacadeClasses = () => {
   wasm.__feajsRegisterClass("Node", wasm.Node);
   wasm.__feajsRegisterClass("ElasticMembranePlateSection", wasm.ElasticMembranePlateSection);
 };
+// facade: M6-03 WASM 插件运行时（loadWasmPlugin；Node / 浏览器 / Worker 通用）
+//   - uniaxial：校验 feajs_abi_version() === 1 → 构造 proto（__h 惰性 feajs_create；取值类 op 用
+//     feajs_out_ptr() + 每次重新取 memory.buffer 的 DataView 小端读取）→ registerUniaxialMaterial；
+//   - element：校验 abi 与 feajs_elem_nnodes/ndm/ndf（2/2/2）→ 工厂 bridge（stiffness/force）→
+//     registerPluginElement；随后 m.addElement({ kind, nodes: [i, j], ka, kt }) 可用。
+function __pluginError(message, code) {
+  const e = new Error(message);
+  e.name = "FeaError";
+  e.code = code;
+  return e;
+}
+function __pluginAbiMismatch(got, want) {
+  return __pluginError("plugin ABI mismatch: got " + got + ", want " + want, "abiMismatch");
+}
+function __pluginCheckOpts(opts) {
+  if (opts === undefined || opts === null) return {};
+  if (typeof opts !== "object" || Array.isArray(opts)) {
+    throw __pluginError("loadWasmPlugin: options must be an object (e.g. { manifest, name, kind })", "badArgs");
+  }
+  const allowed = ["manifest", "manifestUrl", "name", "kind"];
+  for (const k of Object.keys(opts)) {
+    if (allowed.indexOf(k) < 0) {
+      throw __pluginError('loadWasmPlugin: unknown option "' + k + '" (supported: manifest, manifestUrl, name, kind)', "badArgs");
+    }
+  }
+  if (opts.manifest !== undefined && opts.manifest !== null && (typeof opts.manifest !== "object" || Array.isArray(opts.manifest))) {
+    throw __pluginError('loadWasmPlugin: option "manifest" must be an object', "badArgs");
+  }
+  if (opts.manifestUrl !== undefined && typeof opts.manifestUrl !== "string") {
+    throw __pluginError('loadWasmPlugin: option "manifestUrl" must be a string URL', "badArgs");
+  }
+  if (opts.name !== undefined && (typeof opts.name !== "string" || opts.name.trim() === "")) {
+    throw __pluginError('loadWasmPlugin: option "name" must be a non-empty string', "badArgs");
+  }
+  if (opts.kind !== undefined && opts.kind !== "uniaxial" && opts.kind !== "element") {
+    throw __pluginError('loadWasmPlugin: option "kind" must be "uniaxial" or "element"', "badArgs");
+  }
+  return opts;
+}
+async function __pluginFetch(url, what) {
+  let resp;
+  try {
+    resp = await fetch(url);
+  } catch (e) {
+    throw __pluginError("loadWasmPlugin: failed to fetch " + what + " (" + url + "): " + (e && e.message ? e.message : e), "io");
+  }
+  if (!resp || resp.ok === false) {
+    throw __pluginError("loadWasmPlugin: failed to fetch " + what + " (" + url + "): HTTP " + (resp ? resp.status : "?"), "io");
+  }
+  return resp;
+}
+function __pluginIsArrayBuffer(src) {
+  return src instanceof ArrayBuffer || Object.prototype.toString.call(src) === "[object ArrayBuffer]";
+}
+function __pluginIsBytes(src) {
+  return __pluginIsArrayBuffer(src) || ArrayBuffer.isView(src);
+}
+async function __pluginCompile(source) {
+  if (typeof WebAssembly === "undefined") {
+    throw __pluginError("loadWasmPlugin: WebAssembly is not available in this environment", "abiMismatch");
+  }
+  const isUrl = typeof source === "string" || (typeof URL !== "undefined" && source instanceof URL);
+  if (typeof WebAssembly.Module !== "undefined" && source instanceof WebAssembly.Module) return source;
+  if (isUrl) {
+    const url = String(source);
+    const resp = await __pluginFetch(url, "plugin wasm");
+    let mod = null;
+    let streamErr = null;
+    if (typeof WebAssembly.compileStreaming === "function" && typeof resp.clone === "function") {
+      try {
+        mod = await WebAssembly.compileStreaming(Promise.resolve(resp.clone()));
+      } catch (e) {
+        streamErr = e;
+        mod = null;
+      }
+    }
+    if (!mod) {
+      let bytes;
+      try {
+        bytes = await resp.arrayBuffer();
+      } catch (e) {
+        throw __pluginError("loadWasmPlugin: failed to read wasm response (" + url + "): " + (e && e.message ? e.message : e), "io");
+      }
+      try {
+        mod = await WebAssembly.compile(bytes);
+      } catch (e) {
+        throw __pluginError(
+          "loadWasmPlugin: invalid wasm plugin (" + url + "): " + (e && e.message ? e.message : e) +
+            (streamErr ? " [streaming: " + (streamErr.message || streamErr) + "]" : ""),
+          "abiMismatch",
+        );
+      }
+    }
+    return mod;
+  }
+  if (typeof Response !== "undefined" && source instanceof Response) {
+    let bytes;
+    try {
+      bytes = await source.arrayBuffer();
+    } catch (e) {
+      throw __pluginError("loadWasmPlugin: failed to read wasm response: " + (e && e.message ? e.message : e), "io");
+    }
+    try {
+      return await WebAssembly.compile(bytes);
+    } catch (e) {
+      throw __pluginError("loadWasmPlugin: invalid wasm plugin: " + (e && e.message ? e.message : e), "abiMismatch");
+    }
+  }
+  if (__pluginIsBytes(source)) {
+    const bytes = __pluginIsArrayBuffer(source)
+      ? new Uint8Array(source)
+      : new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
+    try {
+      return await WebAssembly.compile(bytes);
+    } catch (e) {
+      throw __pluginError("loadWasmPlugin: invalid wasm plugin bytes: " + (e && e.message ? e.message : e), "abiMismatch");
+    }
+  }
+  throw __pluginError(
+    "loadWasmPlugin: source must be a URL string, Response, WebAssembly.Module, ArrayBuffer or ArrayBufferView",
+    "badArgs",
+  );
+}
+async function __pluginInstantiate(mod) {
+  let imports = 0;
+  try {
+    imports = WebAssembly.Module.imports(mod).length;
+  } catch (e) {
+    imports = 0;
+  }
+  if (imports > 0) {
+    throw __pluginError(
+      "plugin ABI mismatch: wasm plugin declares " + imports + " import(s); only self-contained plugins (0 imports) are supported",
+      "abiMismatch",
+    );
+  }
+  try {
+    const inst = await WebAssembly.instantiate(mod, {});
+    return inst && inst.instance ? inst.instance.exports : inst.exports;
+  } catch (e) {
+    throw __pluginError("plugin ABI mismatch: failed to instantiate wasm plugin: " + (e && e.message ? e.message : e), "abiMismatch");
+  }
+}
+function __pluginRequireFn(exp, name) {
+  const f = exp[name];
+  if (typeof f !== "function") {
+    throw __pluginError('plugin ABI mismatch: missing required wasm export "' + name + '"', "abiMismatch");
+  }
+  return f;
+}
+function __pluginCheckAbi(exp) {
+  const f = __pluginRequireFn(exp, "feajs_abi_version");
+  const got = f();
+  if (got !== 1) throw __pluginAbiMismatch(got, 1);
+  return got;
+}
+function __pluginReadUtf8(exp, ptrFn, lenFn, what) {
+  const ptr = ptrFn() >>> 0;
+  const len = lenFn() >>> 0;
+  if (len === 0) return "";
+  const mem = exp.memory;
+  if (!mem || !mem.buffer) {
+    throw __pluginError("plugin ABI mismatch: plugin does not export wasm memory", "abiMismatch");
+  }
+  try {
+    const bytes = new Uint8Array(mem.buffer, ptr, len);
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch (e) {
+    throw __pluginError(
+      "plugin ABI mismatch: " + what + " is not valid UTF-8 or lies outside wasm memory: " + (e && e.message ? e.message : e),
+      "abiMismatch",
+    );
+  }
+}
+function __pluginCheckManifestAbi(manifest) {
+  if (!manifest || manifest.abi_version === undefined) return;
+  if (typeof manifest.abi_version !== "number") {
+    throw __pluginError("loadWasmPlugin: manifest abi_version must be a number", "badArgs");
+  }
+  if (manifest.abi_version !== 1) throw __pluginAbiMismatch(manifest.abi_version, 1);
+}
+function __pluginMergeKind(opts, manifest) {
+  let kind = opts.kind;
+  if (manifest && manifest.kind !== undefined) {
+    if (manifest.kind !== "uniaxial" && manifest.kind !== "element") {
+      throw __pluginError('loadWasmPlugin: manifest.kind must be "uniaxial" or "element"', "badArgs");
+    }
+    if (kind !== undefined && kind !== manifest.kind) {
+      throw __pluginError(
+        "loadWasmPlugin: option kind " + JSON.stringify(kind) + " conflicts with manifest.kind " + JSON.stringify(manifest.kind),
+        "badArgs",
+      );
+    }
+    kind = manifest.kind;
+  }
+  return kind === undefined ? "uniaxial" : kind;
+}
+function __pluginLoadUniaxial(exp, opts, manifest, abiVersion) {
+  __pluginRequireFn(exp, "feajs_create");
+  __pluginRequireFn(exp, "feajs_call");
+  __pluginRequireFn(exp, "feajs_clone");
+  __pluginRequireFn(exp, "feajs_destroy");
+  const namePtr = __pluginRequireFn(exp, "feajs_material_name_ptr");
+  const nameLen = __pluginRequireFn(exp, "feajs_material_name_len");
+  const outPtrFn = __pluginRequireFn(exp, "feajs_out_ptr");
+  const exportedName = __pluginReadUtf8(exp, namePtr, nameLen, "material name");
+  if (!exportedName || exportedName.trim() === "") {
+    throw __pluginError("plugin ABI mismatch: plugin exports an empty material name", "abiMismatch");
+  }
+  __pluginCheckManifestAbi(manifest);
+  let requested;
+  if (manifest && manifest.materials !== undefined) {
+    if (!Array.isArray(manifest.materials)) {
+      throw __pluginError("loadWasmPlugin: manifest materials must be an array", "badArgs");
+    }
+    if (manifest.materials.length > 1) {
+      throw __pluginError(
+        "plugin ABI v1 exports one uniaxial material per .wasm (manifest lists " + manifest.materials.length + ")",
+        "badArgs",
+      );
+    }
+    if (manifest.materials.length === 1) {
+      const m = manifest.materials[0];
+      if (!m || typeof m !== "object" || Array.isArray(m)) {
+        throw __pluginError("loadWasmPlugin: manifest materials[0] must be an object", "badArgs");
+      }
+      if (m.kind !== undefined && m.kind !== "uniaxial") {
+        throw __pluginError('loadWasmPlugin: manifest materials[0].kind must be "uniaxial"', "badArgs");
+      }
+      if (m.name !== undefined) {
+        if (typeof m.name !== "string" || m.name.trim() === "") {
+          throw __pluginError("loadWasmPlugin: manifest materials[0].name must be a non-empty string", "badArgs");
+        }
+        requested = m.name;
+      }
+    }
+  }
+  if (opts.name !== undefined) {
+    if (requested !== undefined && requested !== opts.name) {
+      throw __pluginError(
+        "loadWasmPlugin: option name " + JSON.stringify(opts.name) + " conflicts with manifest material name " + JSON.stringify(requested),
+        "badArgs",
+      );
+    }
+    requested = opts.name;
+  }
+  if (requested !== undefined && requested !== exportedName) {
+    throw __pluginError(
+      "plugin ABI mismatch: exported material name " + JSON.stringify(exportedName) + " does not match requested name " + JSON.stringify(requested),
+      "abiMismatch",
+    );
+  }
+  const name = requested !== undefined ? requested : exportedName;
+  const OP_SET = 1, OP_STRESS = 2, OP_TANGENT = 3, OP_COMMIT = 4, OP_REVERT = 5, OP_STRAIN = 6, OP_INITIAL_TANGENT = 7, OP_REVERT_TO_START = 8;
+  function ensureH(self) {
+    if (self.__h === undefined || self.__h === null) {
+      const h = exp.feajs_create();
+      if (!h) throw __pluginError("plugin material " + JSON.stringify(name) + ": feajs_create returned null", "other");
+      self.__h = h;
+    }
+    return self.__h;
+  }
+  function callStatus(self, op, a0, a1) {
+    const h = ensureH(self);
+    const st = exp.feajs_call(h, op, a0, a1, 0);
+    if (st !== 0) {
+      throw __pluginError("plugin material " + JSON.stringify(name) + ": feajs_call(op=" + op + ") failed with status " + st, "other");
+    }
+  }
+  function callValue(self, op, a0, a1) {
+    const h = ensureH(self);
+    const outPtr = outPtrFn() >>> 0;
+    const st = exp.feajs_call(h, op, a0, a1, outPtr);
+    if (st !== 0) {
+      throw __pluginError("plugin material " + JSON.stringify(name) + ": feajs_call(op=" + op + ") failed with status " + st, "other");
+    }
+    // 每次调用后重新取 memory.buffer（feajs_call 可能触发 memory.grow，旧视图会失效）
+    const dv = new DataView(exp.memory.buffer);
+    return dv.getFloat64(outPtr, true);
+  }
+  const proto = {
+    setTrialStrain(strain, rate) {
+      callStatus(this, OP_SET, strain, rate === undefined ? 0 : rate);
+    },
+    getStrain() {
+      return callValue(this, OP_STRAIN, 0, 0);
+    },
+    stress() {
+      return callValue(this, OP_STRESS, 0, 0);
+    },
+    tangent() {
+      return callValue(this, OP_TANGENT, 0, 0);
+    },
+    initialTangent() {
+      return callValue(this, OP_INITIAL_TANGENT, 0, 0);
+    },
+    commit() {
+      callStatus(this, OP_COMMIT, 0, 0);
+    },
+    revert() {
+      callStatus(this, OP_REVERT, 0, 0);
+    },
+    revertToStart() {
+      callStatus(this, OP_REVERT_TO_START, 0, 0);
+    },
+    clone() {
+      const h = ensureH(this);
+      const nh = exp.feajs_clone(h);
+      if (!nh) throw __pluginError("plugin material " + JSON.stringify(name) + ": feajs_clone returned null", "other");
+      const o = Object.create(proto);
+      o.__h = nh;
+      return o;
+    },
+  };
+  wasm.registerUniaxialMaterial(name, proto);
+  return { name: name, kind: "uniaxial", materials: [name], abiVersion: abiVersion };
+}
+function __pluginLoadElement(exp, opts, manifest, abiVersion) {
+  const nnodes = __pluginRequireFn(exp, "feajs_elem_nnodes")();
+  const ndm = __pluginRequireFn(exp, "feajs_elem_ndm")();
+  const ndf = __pluginRequireFn(exp, "feajs_elem_ndf")();
+  __pluginRequireFn(exp, "feajs_elem_stiffness");
+  __pluginRequireFn(exp, "feajs_elem_force");
+  if (nnodes !== 2 || ndm !== 2 || ndf !== 2) {
+    throw __pluginError(
+      "plugin ABI mismatch: element wasm plugin must export 2 nodes / ndm=2 / ndf=2 (got " + nnodes + " / " + ndm + " / " + ndf + ")",
+      "abiMismatch",
+    );
+  }
+  __pluginCheckManifestAbi(manifest);
+  let exportedName = "";
+  if (typeof exp.feajs_elem_name_ptr === "function" && typeof exp.feajs_elem_name_len === "function") {
+    exportedName = __pluginReadUtf8(exp, exp.feajs_elem_name_ptr, exp.feajs_elem_name_len, "element name");
+  }
+  let requested;
+  if (manifest && manifest.elements !== undefined) {
+    if (!Array.isArray(manifest.elements)) {
+      throw __pluginError("loadWasmPlugin: manifest elements must be an array", "badArgs");
+    }
+    if (manifest.elements.length > 1) {
+      throw __pluginError(
+        "plugin ABI v1 exports one element per .wasm (manifest lists " + manifest.elements.length + ")",
+        "badArgs",
+      );
+    }
+    if (manifest.elements.length === 1) {
+      const e = manifest.elements[0];
+      if (!e || typeof e !== "object" || Array.isArray(e)) {
+        throw __pluginError("loadWasmPlugin: manifest elements[0] must be an object", "badArgs");
+      }
+      if (e.kind !== undefined && e.kind !== "element") {
+        throw __pluginError('loadWasmPlugin: manifest elements[0].kind must be "element"', "badArgs");
+      }
+      for (const key of ["nnodes", "ndm", "ndf"]) {
+        if (e[key] !== undefined && e[key] !== 2) {
+          throw __pluginError(
+            "plugin ABI mismatch: manifest elements[0]." + key + " must be 2 for this runtime (got " + e[key] + ")",
+            "abiMismatch",
+          );
+        }
+      }
+      if (e.name !== undefined) {
+        if (typeof e.name !== "string" || e.name.trim() === "") {
+          throw __pluginError("loadWasmPlugin: manifest elements[0].name must be a non-empty string", "badArgs");
+        }
+        requested = e.name;
+      }
+    }
+  }
+  if (opts.name !== undefined) {
+    if (requested !== undefined && requested !== opts.name) {
+      throw __pluginError(
+        "loadWasmPlugin: option name " + JSON.stringify(opts.name) + " conflicts with manifest element name " + JSON.stringify(requested),
+        "badArgs",
+      );
+    }
+    requested = opts.name;
+  }
+  if (exportedName && exportedName.trim() !== "") {
+    if (requested !== undefined && requested !== exportedName) {
+      throw __pluginError(
+        "plugin ABI mismatch: exported element name " + JSON.stringify(exportedName) + " does not match requested name " + JSON.stringify(requested),
+        "abiMismatch",
+      );
+    }
+  }
+  if (requested === undefined) requested = exportedName;
+  if (requested === undefined || requested.trim() === "") {
+    throw __pluginError(
+      "loadWasmPlugin: element plugin requires a name (opts.name, manifest.elements[0].name or feajs_elem_name_ptr/len)",
+      "badArgs",
+    );
+  }
+  const name = requested;
+  function checkCoords(coords) {
+    if (!coords || typeof coords.length !== "number" || coords.length !== 4) {
+      throw __pluginError("plugin element " + JSON.stringify(name) + ": expected coords Float64Array [x1, y1, x2, y2]", "badArgs");
+    }
+    for (let i = 0; i < 4; i++) {
+      if (typeof coords[i] !== "number" || !Number.isFinite(coords[i])) {
+        throw __pluginError("plugin element " + JSON.stringify(name) + ": coords must be 4 finite numbers", "badArgs");
+      }
+    }
+    const dx = coords[2] - coords[0];
+    const dy = coords[3] - coords[1];
+    const L = Math.sqrt(dx * dx + dy * dy);
+    if (!(L > 1e-12)) {
+      throw __pluginError("plugin element " + JSON.stringify(name) + ": zero-length element (L = " + L + " <= 1e-12)", "badArgs");
+    }
+    return L;
+  }
+  function checkDisp(disp) {
+    if (!disp || typeof disp.length !== "number" || disp.length !== 4) {
+      throw __pluginError("plugin element " + JSON.stringify(name) + ": expected disp Float64Array(4)", "badArgs");
+    }
+    for (let i = 0; i < 4; i++) {
+      if (typeof disp[i] !== "number" || !Number.isFinite(disp[i])) {
+        throw __pluginError("plugin element " + JSON.stringify(name) + ": disp must be 4 finite numbers", "badArgs");
+      }
+    }
+  }
+  function readSpecCoords(spec) {
+    const nodes = spec && spec.nodes;
+    if (!Array.isArray(nodes) || nodes.length !== 2) {
+      throw __pluginError("plugin element " + JSON.stringify(name) + ': spec requires "nodes": [Node, Node]', "badArgs");
+    }
+    const one = (n, label) => {
+      if (!n || typeof n.coords !== "function") {
+        throw __pluginError("plugin element " + JSON.stringify(name) + ": nodes" + label + " must be a Node handle", "badArgs");
+      }
+      let c;
+      try {
+        c = n.coords();
+      } catch (e) {
+        throw __pluginError(
+          "plugin element " + JSON.stringify(name) + ": failed to read node coords: " + (e && e.message ? e.message : e),
+          "badArgs",
+        );
+      }
+      if (!c || c.length < 2 || !Number.isFinite(c[0]) || !Number.isFinite(c[1])) {
+        throw __pluginError("plugin element " + JSON.stringify(name) + ": node coords must be finite", "badArgs");
+      }
+      return [c[0], c[1]];
+    };
+    const a = one(nodes[0], "[0]");
+    const b = one(nodes[1], "[1]");
+    return [a[0], a[1], b[0], b[1]];
+  }
+  function makeBridge(spec) {
+    if (!spec || typeof spec !== "object" || Array.isArray(spec)) {
+      throw __pluginError("plugin element " + JSON.stringify(name) + ": spec must be an object", "badArgs");
+    }
+    const ka = spec.ka;
+    const kt = spec.kt;
+    if (typeof ka !== "number" || !Number.isFinite(ka)) {
+      throw __pluginError("plugin element " + JSON.stringify(name) + ': option "ka" must be a finite number', "badArgs");
+    }
+    if (typeof kt !== "number" || !Number.isFinite(kt)) {
+      throw __pluginError("plugin element " + JSON.stringify(name) + ': option "kt" must be a finite number', "badArgs");
+    }
+    // 建元（addElement）时即校验节点存在性由 Rust 侧完成；此处校验坐标有限且 L > 1e-12
+    checkCoords(readSpecCoords(spec));
+    return {
+      stiffness(coords) {
+        checkCoords(coords);
+        const ptr = exp.feajs_elem_stiffness(coords[0], coords[1], coords[2], coords[3], ka, kt) >>> 0;
+        if (!ptr) {
+          throw __pluginError("plugin element " + JSON.stringify(name) + ": feajs_elem_stiffness returned null", "abiMismatch");
+        }
+        return new Float64Array(exp.memory.buffer, ptr, 16).slice();
+      },
+      force(coords, disp) {
+        checkCoords(coords);
+        checkDisp(disp);
+        const ptr = exp.feajs_elem_force(
+          coords[0], coords[1], coords[2], coords[3], ka, kt, disp[0], disp[1], disp[2], disp[3],
+        ) >>> 0;
+        if (!ptr) {
+          throw __pluginError("plugin element " + JSON.stringify(name) + ": feajs_elem_force returned null", "abiMismatch");
+        }
+        return new Float64Array(exp.memory.buffer, ptr, 4).slice();
+      },
+      update(coords, disp) {
+        checkCoords(coords);
+        checkDisp(disp);
+      },
+      commit() {},
+      revert() {},
+      revertToStart() {},
+      clone() {
+        return makeBridge(spec);
+      },
+    };
+  }
+  wasm.registerPluginElement(name, (spec) => makeBridge(spec));
+  return { name: name, kind: "element", elements: [name], abiVersion: abiVersion };
+}
+export async function loadWasmPlugin(source, opts) {
+  const o = __pluginCheckOpts(opts);
+  let manifest = o.manifest !== undefined && o.manifest !== null ? o.manifest : null;
+  if (!manifest && o.manifestUrl !== undefined) {
+    const resp = await __pluginFetch(o.manifestUrl, "manifest");
+    try {
+      manifest = await resp.json();
+    } catch (e) {
+      throw __pluginError("loadWasmPlugin: invalid manifest JSON (" + o.manifestUrl + "): " + (e && e.message ? e.message : e), "badArgs");
+    }
+  }
+  if (manifest !== null && (typeof manifest !== "object" || Array.isArray(manifest))) {
+    throw __pluginError("loadWasmPlugin: manifest must be an object", "badArgs");
+  }
+  const kind = __pluginMergeKind(o, manifest);
+  const mod = await __pluginCompile(source);
+  const exp = await __pluginInstantiate(mod);
+  const abiVersion = __pluginCheckAbi(exp);
+  if (kind === "element") return __pluginLoadElement(exp, o, manifest, abiVersion);
+  return __pluginLoadUniaxial(exp, o, manifest, abiVersion);
+}
 `;
 
 writeFileSync(
@@ -237,10 +758,55 @@ export declare function version(): string;
  * name 非空且不得与内置材料或已注册名称重名；缺失必需方法 / 非法 proto → FeaError("badArgs")。
  */
 export declare function registerUniaxialMaterial(name: string, proto: Record<string, any>): void;
+/**
+ * 运行时加载 fea.js WASM 插件（ABI v1；自包含 wasm 模块，0 imports）。
+ *
+ * - source：URL 字符串（fetch + WebAssembly.compileStreaming，流式失败回退
+ *   arrayBuffer + compile）、Response、WebAssembly.Module、ArrayBuffer 或
+ *   ArrayBufferView（Node 传 fs.readFileSync 的 Buffer）；错误 → FeaError（name="FeaError"）。
+ * - opts.manifest / opts.manifestUrl：{ name, abi_version?, kind?: "uniaxial"|"element",
+ *   materials?: [{ name, kind? }], elements?: [{ name, kind?, nnodes?, ndm?, ndf? }] }；
+ *   也可用 opts.name / opts.kind 直接指定。
+ * - uniaxial：校验 feajs_abi_version() === 1（否则 FeaError("abiMismatch")）、读取
+ *   feajs_material_name_ptr/len 与 manifest 名一致（不一致 → abiMismatch），构造共享原型
+ *   并调用 registerUniaxialMaterial(name, proto)；返回 { name, kind: "uniaxial",
+ *   materials: [name], abiVersion: 1 }。之后模型材料规格 { kind: "<name>" } 可用。
+ *   句柄（feajs_create / feajs_clone）不自动 feajs_destroy（实例生命周期内保留，页面卸载回收）。
+ * - element：校验 feajs_elem_nnodes/ndm/ndf 为 2/2/2 并注册插件单元；
+ *   m.addElement({ kind: "<name>", nodes: [Node, Node], ka, kt }) 可用。返回
+ *   { name, kind: "element", elements: [name], abiVersion: 1 }。
+ */
+export declare function loadWasmPlugin(
+  source: string | URL | Response | WebAssembly.Module | ArrayBuffer | ArrayBufferView,
+  opts?: {
+    manifest?: WasmPluginManifest;
+    manifestUrl?: string;
+    name?: string;
+    kind?: "uniaxial" | "element";
+  },
+): Promise<WasmPluginInfo>;
+export interface WasmPluginManifest {
+  name?: string;
+  version?: string;
+  abi_version?: number;
+  kind?: "uniaxial" | "element";
+  materials?: Array<{ name?: string; kind?: "uniaxial" }>;
+  elements?: Array<{ name?: string; kind?: "element"; nnodes?: number; ndm?: number; ndf?: number }>;
+  [key: string]: any;
+}
+export type WasmPluginInfo =
+  | { name: string; kind: "uniaxial"; materials: string[]; abiVersion: number; elements?: undefined }
+  | { name: string; kind: "element"; elements: string[]; abiVersion: number; materials?: undefined };
+/** 已通过 loadWasmPlugin 注册的自定义单元规格（kind = 插件单元名，如 "Truss2"）。 */
+export interface PluginElement {
+  kind: string;
+  nodes: Node[];
+  [key: string]: any;
+}
 export declare class Model {
   constructor(opts: { ndm: number; ndf: number });
   addNode(tag: number, ...coords: number[]): Node;
-  addElement(el: Truss | ElasticBeamColumn2D | ElasticBeamColumn3D | ZeroLengthSection | DispBeamColumn2D | ForceBeamColumn2D | FourNodeQuad | Tri31 | SSPquad | Brick | SSPbrick | ShellMITC4): ElementRef;
+  addElement(el: Truss | ElasticBeamColumn2D | ElasticBeamColumn3D | ZeroLengthSection | DispBeamColumn2D | ForceBeamColumn2D | FourNodeQuad | Tri31 | SSPquad | Brick | SSPbrick | ShellMITC4 | PluginElement): ElementRef;
   addShellMITC4(el: ShellMITC4): ElementRef;
   rigidDiaphragm(opts: { direction: 1 | 2 | 3 | "x" | "y" | "z"; master: Node; nodes: Node[] }): void;
   plainPattern(series?: LinearSeries | ConstantSeries | Path | Trig): PlainPattern;

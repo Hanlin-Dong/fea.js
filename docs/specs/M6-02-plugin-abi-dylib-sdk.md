@@ -161,9 +161,15 @@ WASM 导出函数名约定（`FEAJS_WASM_EXPORT_*` 常量与 C 头文件末尾�
 | `feajs_call` | `int32_t feajs_call(void *h, uint32_t op, double arg0, double arg1, double *out)` | 统一调用入口 |
 | `feajs_clone` | `void *feajs_clone(const void *h)` | 克隆句柄（失败 null） |
 | `feajs_destroy` | `void feajs_destroy(void *h)` | 释放句柄（null 安全） |
+| `feajs_out_ptr` | `double *feajs_out_ptr(void)` | 静态可写 `f64` 输出单元地址（**M6-03 追加**；给 `feajs_call` 的取值类 op 当 `out`，JS 调用后重新取 `memory.buffer` 用 `DataView` 小端读取） |
 
 材料名采用「指针 + 长度两函数」方案（不写线性内存固定 buffer；避免长度上限，宿主直接读
 wasm 线性内存 `ptr..ptr+len` 解码 UTF-8）。
+
+> **M6-03 追加说明**：`feajs_out_ptr` 是 ABI v1 的追加导出（`FEAJS_WASM_EXPORT_OUT_PTR`；ABI 版本仍为 1，
+> 向后兼容新增）。`#[feajs_plugin]` wasm32 展开已生成该导出（静态 `f64`，`&raw mut` 取址）；JS 运行时
+> `loadWasmPlugin` 要求它存在（缺失 → `abiMismatch`）。WASM 插件运行时、`plugins/truss2` 元素导出与
+> `loadWasmPlugin` 的完整设计/错误映射见 `docs/specs/M6-03-wasm-plugins-and-gate.md` 与 `docs/plugins.md`。
 
 ## 3. `feajs-plugin-sdk` 与 `#[feajs_plugin]`
 

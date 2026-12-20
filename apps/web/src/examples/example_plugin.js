@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// 示例 · WASM 插件：运行时 fetch `/plugins/my-damper/plugin.wasm`（BoucWen-like 单轴材料 MyDamper），
+// 注册后进入 FiberSection + DispBeamColumn2D 悬臂梁 pushover（10 步位移控制，模型同四形态 Gate）。
+const {
+  Model,
+  FiberSection,
+  RectPatch,
+  DispBeamColumn2D,
+  Lobatto,
+  DisplacementControl,
+  NewtonRaphson,
+} = fea;
+
+// 1) 运行时加载 wasm 插件（浏览器 / Worker 内 fetch 静态资源；manifest 描述材料名）
+const info = await fea.loadWasmPlugin("/plugins/my-damper/plugin.wasm", {
+  manifest: {
+    name: "my-damper",
+    version: "0.1.0",
+    abi_version: 1,
+    kind: "uniaxial",
+    materials: [{ name: "MyDamper", kind: "uniaxial" }],
+  },
+});
+
+// 2) 悬臂梁：节点 1 (0,0) 固支、节点 2 (100,0)；纤维截面 RectPatch 4×1，材料 = 插件材料 MyDamper
+const m = new Model({ ndm: 2, ndf: 3 });
+const n1 = m.addNode(1, 0, 0);
+const n2 = m.addNode(2, 100, 0);
+n1.fix("all");
+
+const section = new FiberSection({
+  patches: [
+    new RectPatch({
+      yI: -1,
+      zI: -0.5,
+      yJ: 1,
+      zJ: 0.5,
+      ny: 4,
+      nz: 1,
+      material: { kind: info.name },
+    }),
+  ],
+});
+const el = m.addElement(
+  new DispBeamColumn2D({ i: n1, j: n2, section, integration: new Lobatto({ points: 5 }) }),
+);
+
+// 3) 参考荷载（节点 2 横向 +1）+ 位移控制：节点 2 uy 每步 +0.5，共 10 步
+m.plainPattern().nodalLoad(n2, { fy: 1 });
+const a = m.analysis("static", {
+  solver: "bandGeneral",
+  integrator: new DisplacementControl({ node: n2, dof: "uy", step: 0.5 }),
+  algorithm: new NewtonRaphson({ tol: 1e-9, maxIter: 30 }),
+});
+
+const nodes = [n1, n2];
+const snap = () => nodes.flatMap((n) => Array.from(n.disp()));
+const frames = [{ label: "t = 0", u: new Array(nodes.length * 3).fill(0) }];
+const iterations = [];
+const steps = 10;
+for (let k = 1; k <= steps; k++) {
+  const res = a.run(1);
+  iterations.push(...Array.from(res.iterations));
+  frames.push({ label: `第 ${k} 步（uy = ${(0.5 * k).toFixed(1)}）`, u: snap() });
+}
+
+const d2 = n2.disp();
+const bf = el.basicForce();
+const tFinal = a.time;
+const fmt = (v) => Array.from(v, (x) => x.toFixed(6)).join(", ");
+
+return {
+  title: "WASM 插件 · MyDamper 悬臂梁 pushover",
+  ndm: 2,
+  ndf: 3,
+  mesh: {
+    nodes: [
+      { tag: 1, x: 0, y: 0, z: 0 },
+      { tag: 2, x: 100, y: 0, z: 0 },
+    ],
+    elements: [{ type: "beam", nodes: [1, 2], group: "悬臂柱" }],
+  },
+  supports: [{ node: 1, fixed: [0, 1, 2] }],
+  loads: [{ node: 2, values: [0, 1, 0] }],
+  frames,
+  summary: {
+    ok: true,
+    steps,
+    iterations,
+    maxDisp: { value: Math.hypot(d2[0], d2[1]), node: 2 },
+    extra: {
+      "插件": `${info.name}（${info.kind}，ABI v${info.abiVersion}）`,
+      "插件来源": "/plugins/my-damper/plugin.wasm",
+      "材料形态": "WASM 插件（MyDamper，BoucWen-like）",
+      "顶点位移 [ux, uy, rz]": `[${fmt(d2)}]`,
+      "端部转角 rz": d2[2].toFixed(8),
+      "杆端弯矩 Mj": bf[2].toFixed(8),
+      "荷载因子 t": tFinal.toExponential(6),
+    },
+  },
+  logs: [
+    `loaded wasm plugin ${info.name} (abi ${info.abiVersion}) from /plugins/my-damper/plugin.wasm`,
+    `kind=${info.kind} materials=[${info.materials.join(", ")}]`,
+    `${steps} 步完成: iterations=[${iterations}] 节点 2 uy=${d2[1].toFixed(6)} rz=${d2[2].toFixed(8)}`,
+  ],
+};

@@ -1,0 +1,9 @@
+{
+  "name": "truss2",
+  "version": "0.1.0",
+  "abi_version": 1,
+  "kind": "element",
+  "elements": [
+    { "name": "Truss2", "kind": "element", "nnodes": 2, "ndm": 2, "ndf": 2 }
+  ]
+}

@@ -16,6 +16,7 @@ members = [
     "crates/feajs-plugin-host",
     "plugins/my-damper",
     "plugins/bad-abi",
+    "plugins/truss2",
 ]
 
 [workspace.package]

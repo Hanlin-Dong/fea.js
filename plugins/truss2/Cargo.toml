@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[package]
+name = "truss2"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.84"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "fea.js 示例自定义单元 WASM 插件（2 节点 2D 线性弹簧 Truss2，轴向 ka + 横向 kt）"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+feajs-plugin-abi.workspace = true

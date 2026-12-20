@@ -339,6 +339,18 @@ console.log(el.axialForce());   // 屈服后 ≈ 10
 - 完整示例见 [`examples/js_material_damper.js`](../../examples/js_material_damper.js)
   （`Truss` 循环 + 纤维悬臂梁 pushover）。
 
+## 自定义材料与插件
+
+除内置材料外，还可以：
+
+- **JS class 单轴材料**：`registerUniaxialMaterial("MyDamper", proto)`，直接以 `{ kind: "MyDamper" }`
+  进入 `Truss` / `FiberSection`；
+- **WASM 插件**：`await loadWasmPlugin(source, { manifest })` 运行时加载 `.wasm` 单轴材料（`MyDamper`）
+  或自定义单元（`Truss2`，`m.addElement({ kind: "Truss2", nodes: [i, j], ka, kt })`）；
+- **原生 dylib（Rust）**：`feajs-plugin-host::LoadedPlugin::load(path).install(&mut registry)`。
+
+详见 [插件与自定义材料（plugins.md）](plugins.md) 与 [`docs/plugins.md`](../plugins.md)。
+
 ## 还没做的（M2 之后）
 
 - `Hysteretic`（三线性骨架 + 捏缩/损伤）→ backlog

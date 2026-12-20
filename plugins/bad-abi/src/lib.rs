@@ -24,6 +24,14 @@ pub extern "C" fn feajs_plugin_entry() -> *const FeajsPluginV1 {
     &BAD_PLUGIN
 }
 
+/// WASM 导出（M6-03）：故意错误的 ABI 版本 999 —— 供 `loadWasmPlugin` 校验抛
+/// `FeaError("abiMismatch", got 999, want 1)` 测试。
+#[cfg(target_arch = "wasm32")]
+#[no_mangle]
+pub extern "C" fn feajs_abi_version() -> u32 {
+    BAD_ABI_VERSION
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -36,6 +36,22 @@ if (missing.length > 0) {
 }
 
 const wasmWeb = path.join(dist, "wasm-web", "feajs_wasm_bg.wasm");
+// M6-03：WASM 插件静态产物（apps/web/public/plugins/...；由 pnpm build:plugins 构建并入库）
+const pluginAssets = [
+  path.join(root, "apps", "web", "public", "plugins", "my-damper", "plugin.wasm"),
+  path.join(root, "apps", "web", "public", "plugins", "my-damper", "manifest.json"),
+  path.join(root, "apps", "web", "public", "plugins", "truss2", "plugin.wasm"),
+  path.join(root, "apps", "web", "public", "plugins", "truss2", "manifest.json"),
+];
+const missingPlugins = pluginAssets.filter((f) => !existsSync(f));
+if (missingPlugins.length > 0) {
+  console.error("[ensure-fea-dist] 缺少 WASM 插件静态产物（apps/web/public/plugins/...）：");
+  for (const f of missingPlugins) console.error(`  - ${path.relative(root, f)}`);
+  console.error("");
+  console.error("请在仓库根目录运行（需要 Rust wasm32-unknown-unknown target）：");
+  console.error("  env -u NODE_OPTIONS pnpm build:plugins");
+  process.exit(1);
+}
 try {
   const raw = readFileSync(wasmWeb).byteLength;
   if (raw > RAW_BUDGET) {

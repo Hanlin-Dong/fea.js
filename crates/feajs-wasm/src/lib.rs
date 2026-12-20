@@ -8,6 +8,7 @@
 
 pub mod classes;
 mod convert;
+pub mod js_element;
 pub mod js_material;
 
 pub use classes::{
@@ -18,6 +19,7 @@ pub use classes::{
     PDelta2D, Path, PlainPattern, Recorder, SSPbrick, SSPquad, ShellMITC4, Steel01, Steel02, Tri31,
     Trig, Truss, HHT, TRBDF2,
 };
+pub use js_element::{has_plugin_element_js, register_plugin_element};
 pub use js_material::register_uniaxial_material;
 use wasm_bindgen::prelude::*;
 

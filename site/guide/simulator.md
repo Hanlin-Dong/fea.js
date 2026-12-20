@@ -21,7 +21,7 @@ pnpm --filter feajs-web preview
 
 ## 界面一览
 
-- **顶栏**：示例库下拉（4 个内置示例）、`运行` 按钮（快捷键 `Ctrl/⌘ + Enter`）、状态胶囊（就绪 / 求解中… / 完成 / 失败）。
+- **顶栏**：示例库下拉（5 个内置示例）、`运行` 按钮（快捷键 `Ctrl/⌘ + Enter`）、状态胶囊（就绪 / 求解中… / 完成 / 失败）。
 - **左侧 Monaco 编辑器**：当前示例脚本可直接编辑，JS 语法高亮、暗色主题、自动换行。
 - **右侧 3D 视口**：节点、单元、支座、荷载箭头、参考网格与坐标轴；拖动旋转、滚轮缩放、右键/双指平移；`重置视角` 回到自动适配的初始视角。
 - **视口底部控件**：`播放 / 暂停` 变形动画、帧计数（`帧 n / N`）、`变形缩放` 滑杆（×0–×3）、`重置视角`。
@@ -37,8 +37,9 @@ pnpm --filter feajs-web preview
 | Example 3.1 · 2D 钢框架 pushover | 两层两跨（9 节点 / 10 单元）；`Steel01` 纤维截面（16×8，10 纤维）+ `DispBeamColumn2D`（Lobatto 5）；先重力 −120/节点，再 `DisplacementControl` 屋顶 ux 每步 +0.1 | 20 步 / 22 帧 | 顶点 ux = `2.000000`、uy = `-0.012176`；末步基底剪力 ≈ `1016.36` |
 | Example 3.3 · 3D 两层空间框架 | 3×3×3 网格（27 节点 / 42 单元：18 柱 + 24 梁）；`ElasticBeamColumn3D` + `Linear3D`；顶层 9 节点 Fx=8、Fz=−12，`LinearSeries` 4 步 | 4 步 / 5 帧 | 顶点节点 27 位移 `[0.284899, 0.000000, -0.032171]`，`|u| = 0.286710` |
 | Example 6.1 · 2D 实体简支梁 | 8×2 `FourNodeQuad`（27 节点 / 16 单元，40×10，E=1000，ν=0.25，`PlaneStrain`，厚度 1）；底中节点 5 与顶中节点 23 各 fy=−1 | 1 步 / 2 帧 | 节点 5 `[1.045290e-2, -3.235626e-2]`；节点 23 `[1.045290e-2, -3.235861e-2]`（与既有 golden 一致） |
+| WASM 插件 · MyDamper 悬臂梁 | 运行时加载 `/plugins/my-damper/plugin.wasm`（WASM 单轴材料 `MyDamper`）→ `FiberSection`（`RectPatch 4×1`）+ `DispBeamColumn2D`（`Lobatto 5`）悬臂梁（节点 1 `(0,0)` 固支、节点 2 `(100,0)`）；参考荷载 `fy=1`，`DisplacementControl` 节点 2 `uy` 每步 +0.5 × 10 步 | 10 步 / 11 帧 | 节点 2 `uy = 5.000000`、`rz = 0.07499829`；`summary.extra` 含插件名 `MyDamper` 与来源 `/plugins/my-damper/plugin.wasm`（模型同四形态基准，误差 0） |
 
-3.1 与 3.3 是为展示非线性多步与 3D 变形自建的演示模型；1.1 与 6.1 与仓库既有 golden 对齐（数值以实际运行输出为准）。
+3.1 与 3.3 是为展示非线性多步与 3D 变形自建的演示模型；1.1 与 6.1 与既有 golden 对齐，插件示例同四形态基准（数值以实际运行输出为准）。插件静态资源 `/plugins/my-damper/plugin.wasm` 由 `pnpm build:plugins` 生成并随仓库提供。
 
 ## 脚本协议
 
@@ -84,7 +85,7 @@ return { /* 场景对象，见下 */ };
 
 - `window.__feajsDebug`：`{ ready, editorReady, workerReady, lastRun, framesRendered, sceneFramesRendered, view3d, playing, frame, frameCount, title, error, workerVersion }`；`ready` 在页面初始化完成后才为 true；`framesRendered` 仅在活动场景渲染时递增，`sceneFramesRendered` 仅在播放多帧动画时递增（暂停冻结、恢复后继续）。
 - `window.__feajsEditor`：`getValue()` / `setValue(code)` / `focus()` / `run()` / `getEditor()`。
-- 自动化测试（E2E）默认使用 Windows 系统 Edge（不下载浏览器；可用 `PLAYWRIGHT_CHANNEL` 覆盖）；干净检出的顺序：`pnpm install` → `pnpm build:js:release` → `pnpm --filter feajs-web test:e2e`。缺少构建产物时脚本会给出明确的前置命令。
+- 自动化测试（E2E）默认使用 Windows 系统 Edge（不下载浏览器；可用 `PLAYWRIGHT_CHANNEL` 覆盖）；干净检出的顺序：`pnpm install` → `pnpm build:js:release` → `pnpm build:plugins`（插件静态资源缺失时）→ `pnpm --filter feajs-web test:e2e`。缺少构建产物时脚本会给出明确的前置命令。E2E 共 11 项（含 WASM 插件示例运行时 fetch 断言）；默认截图写 `apps/web/test-results/`，不纳入版本库。
 - 默认截图写 `apps/web/test-results/m5-simulator.png`；设置 `FEAJS_DOCS_SCREENSHOT=1` 时才更新 `docs/images/m5-simulator.png`。
 
 ## 已知限制

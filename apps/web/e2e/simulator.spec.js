@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // fea.js 模拟器 E2E（默认系统 Edge msedge channel，headless 软件 WebGL；可用 PLAYWRIGHT_CHANNEL 覆盖）：
-// 页面加载 / Example 1.1 / Example 3.3（Gate + 暂停冻结 + 截图）/ 3.1 / 6.1 / 错误处理与场景校验 /
-// 无 WebGL 降级 / Worker 超时重启 / 编辑器改脚本 / 快捷键与缩放滑杆。
-// 截图默认写 apps/web/test-results/m5-simulator.png；仅 FEAJS_DOCS_SCREENSHOT=1 时写 docs/images/m5-simulator.png。
+// 页面加载 / Example 1.1 / Example 3.3（Gate + 暂停冻结 + 截图）/ 3.1 / 6.1 / WASM 插件示例（运行时 fetch
+// 插件 wasm）/ 错误处理与场景校验 / 无 WebGL 降级 / Worker 超时重启 / 编辑器改脚本 / 快捷键与缩放滑杆。
+// 截图默认写 apps/web/test-results/m5-simulator.png（m6-plugin.png 为插件示例截图）；
+// 仅 FEAJS_DOCS_SCREENSHOT=1 时写 docs/images/（可选）。
 import { test, expect } from "@playwright/test";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
@@ -10,6 +11,8 @@ import { fileURLToPath } from "node:url";
 
 const DOCS_SHOT_PATH = fileURLToPath(new URL("../../../docs/images/m5-simulator.png", import.meta.url));
 const DEFAULT_SHOT_PATH = fileURLToPath(new URL("../test-results/m5-simulator.png", import.meta.url));
+const PLUGIN_DOCS_SHOT_PATH = fileURLToPath(new URL("../../../docs/images/m6-plugin.png", import.meta.url));
+const PLUGIN_SHOT_PATH = fileURLToPath(new URL("../test-results/m6-plugin.png", import.meta.url));
 const WRITE_DOCS_SHOT = process.env.FEAJS_DOCS_SCREENSHOT === "1";
 const SHOT_PATH = WRITE_DOCS_SHOT ? DOCS_SHOT_PATH : DEFAULT_SHOT_PATH;
 
@@ -51,14 +54,14 @@ async function runAndWait(page) {
 
 const state = (page) => page.evaluate(() => window.__feajsDebug);
 
-test("页面加载：示例库 4 个示例、Monaco 编辑器就绪、WebGL 视口可见、窄屏控制条不溢出", async ({ page }) => {
+test("页面加载：示例库 5 个示例、Monaco 编辑器就绪、WebGL 视口可见、窄屏控制条不溢出", async ({ page }) => {
   const pageErrors = [];
   page.on("pageerror", (err) => pageErrors.push(err.message));
   await page.goto("/");
   await expect(page).toHaveTitle(/fea\.js 模拟器/);
   const options = await page.getByTestId("example-select").locator("option").allTextContents();
-  expect(options.length).toBeGreaterThanOrEqual(4);
-  for (const key of ["Example 1.1", "Example 3.1", "Example 3.3", "Example 6.1"]) {
+  expect(options.length).toBe(5);
+  for (const key of ["Example 1.1", "Example 3.1", "Example 3.3", "Example 6.1", "WASM 插件"]) {
     expect(options.some((t) => t.includes(key)), `示例下拉缺少 ${key}`).toBe(true);
   }
   await waitReady(page);
@@ -203,6 +206,40 @@ test("Example 6.1：2D 实体简支梁，节点 5 / 23 位移", async ({ page })
   expect(st.lastRun.title).toContain("Example 6.1");
   expect(st.lastRun.frameCount).toBe(2);
   expect(st.view3d).toBe(false);
+});
+
+test("WASM 插件示例：运行时 fetch /plugins/my-damper/plugin.wasm、求解 ok、帧计数增长并截图", async ({ page }) => {
+  const requests = [];
+  page.on("request", (req) => requests.push(req.url()));
+  await page.goto("/");
+  await waitReady(page);
+  await selectExample(page, "example_plugin");
+  await runAndWait(page);
+  await expect(page.getByTestId("status")).toHaveAttribute("data-state", "ok");
+  await expect(page.getByTestId("error")).toBeHidden();
+  const summary = page.getByTestId("summary");
+  await expect(summary).toContainText("MyDamper");
+  await expect(summary).toContainText("plugin.wasm");
+  await expect(summary).toContainText("WASM 插件");
+  const st = await state(page);
+  expect(st.lastRun.ok).toBe(true);
+  expect(st.lastRun.title).toContain("WASM 插件");
+  expect(st.lastRun.frameCount).toBe(11);
+  expect(st.lastRun.summaryText).toContain("MyDamper");
+  expect(st.lastRun.summaryText).toContain("plugin");
+  expect(st.view3d).toBe(false);
+  // 运行时 fetch 插件 wasm（Worker 内 loadWasmPlugin("/plugins/my-damper/plugin.wasm")）
+  expect(requests.some((u) => u.includes("/plugins/my-damper/plugin.wasm"))).toBe(true);
+  const before = st.framesRendered;
+  expect(before).toBeGreaterThan(0);
+  await waitFramesGrow(page, before);
+  const after = await state(page);
+  expect(after.framesRendered).toBeGreaterThan(before);
+  // 截图：默认 apps/web/test-results/m6-plugin.png（不入库）；FEAJS_DOCS_SCREENSHOT=1 时写 docs/images/m6-plugin.png
+  const shotPath = WRITE_DOCS_SHOT ? PLUGIN_DOCS_SHOT_PATH : PLUGIN_SHOT_PATH;
+  mkdirSync(path.dirname(shotPath), { recursive: true });
+  await page.screenshot({ path: shotPath, fullPage: false });
+  expect(existsSync(shotPath)).toBe(true);
 });
 
 test("错误处理：FeaError/badArgs、场景校验、普通 Error 与切换示例恢复", async ({ page }) => {

@@ -18,7 +18,8 @@
 //!
 //! 生成的符号（wasm32，`cfg(target_arch = "wasm32")`，`#[no_mangle] pub`）：
 //! `feajs_abi_version` / `feajs_material_name_ptr` / `feajs_material_name_len` /
-//! `feajs_create` / `feajs_call` / `feajs_clone` / `feajs_destroy`（契约见
+//! `feajs_create` / `feajs_call` / `feajs_clone` / `feajs_destroy` /
+//! `feajs_out_ptr`（静态可写 `f64` 输出单元地址；契约见
 //! `crates/feajs-plugin-abi/include/feajs_plugin.h`）。
 //!
 //! 一个 crate 只能包含一个 `#[feajs_plugin]` 结构体（`feajs_plugin_entry` 等导出符号固定）。
@@ -122,6 +123,7 @@ fn expand(metas: Punctuated<Meta, Token![,]>, item: ItemStruct) -> syn::Result<T
     let f_init = format_ident!("__feajs_{}_init", helper);
     let f_shutdown = format_ident!("__feajs_{}_shutdown", helper);
     let f_write_out = format_ident!("__feajs_{}_write_out", helper);
+    let out_static = format_ident!("__FEAJS_WASM_OUT_{}", ident);
 
     let expanded = quote! {
         #item
@@ -416,6 +418,20 @@ fn expand(metas: Punctuated<Meta, Token![,]>, item: ItemStruct) -> syn::Result<T
             let src = unsafe { &*handle.cast::<#ident>() };
             let cloned = <#ident as ::core::clone::Clone>::clone(src);
             ::std::boxed::Box::into_raw(::std::boxed::Box::new(cloned)).cast::<::core::ffi::c_void>()
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        #[allow(non_upper_case_globals)]
+        static mut #out_static: f64 = 0.0;
+
+        /// WASM 导出：静态可写 `f64` 输出单元地址（供 `feajs_call(..., out)` 的取值类 op 写入）。
+        ///
+        /// JS 宿主每次调用后必须重新取 `exp.memory.buffer` 构造 `DataView` 再读
+        /// `getFloat64(outPtr, true)`（wasm little-endian；防 `memory.grow` 使旧视图失效）。
+        #[cfg(target_arch = "wasm32")]
+        #[no_mangle]
+        pub extern "C" fn feajs_out_ptr() -> *mut f64 {
+            &raw mut #out_static
         }
 
         /// WASM 导出：销毁句柄（null 安全）。

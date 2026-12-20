@@ -15,7 +15,7 @@ pnpm dev:web                           # 打开 Vite 输出的本地地址（默
 
 ## 界面
 
-- **顶栏**：示例库下拉（4 个内置示例）、`运行` 按钮（快捷键 `Ctrl/⌘ + Enter`）、状态胶囊（就绪 / 求解中… / 完成 / 失败）。
+- **顶栏**：示例库下拉（5 个内置示例）、`运行` 按钮（快捷键 `Ctrl/⌘ + Enter`）、状态胶囊（就绪 / 求解中… / 完成 / 失败）。
 - **左侧 Monaco 编辑器**：显示当前示例脚本，可直接修改；JS 语法高亮、暗色主题、自动换行。
 - **右侧 3D 视口**：节点、单元、支座、荷载箭头、参考网格；鼠标拖动旋转、滚轮缩放、平移；`重置视角` 回到自动适配的初始视角。
 - **视口底部控件**：`播放 / 暂停` 变形动画、帧计数（`帧 n / N`）、`变形缩放` 滑杆（×0–×3）、`重置视角`。
@@ -31,8 +31,9 @@ pnpm dev:web                           # 打开 Vite 输出的本地地址（默
 | Example 3.1 · 2D 钢框架 pushover | 两层两跨（9 节点 / 10 单元）；`Steel01` 纤维截面（16×8，10 纤维）+ `DispBeamColumn2D`（Lobatto 5）；先重力 −120/节点，再 `DisplacementControl` 屋顶 ux 每步 +0.1 | 20 步 / 22 帧 | 顶点 ux = `2.000000`、uy = `-0.012176`；末步基底剪力 ≈ `1016.36`；迭代 `[2,1,1,…,3,3,2,2]` |
 | Example 3.3 · 3D 两层空间框架 | 3×3×3 网格（27 节点 / 42 单元：18 柱 + 24 梁）；`ElasticBeamColumn3D` + `Linear3D`；顶层 9 节点 Fx=8、Fz=−12，`LinearSeries` 4 步 | 4 步 / 5 帧 | 顶点节点 27 位移 `[0.284899, 0.000000, -0.032171]`，`|u| = 0.286710` |
 | Example 6.1 · 2D 实体简支梁 | 8×2 `FourNodeQuad`（27 节点 / 16 单元，40×10，E=1000，ν=0.25，`PlaneStrain`，厚度 1）；底中节点 5 与顶中节点 23 各 fy=−1 | 1 步 / 2 帧 | 节点 5 `[1.045290e-2, -3.235626e-2]`；节点 23 `[1.045290e-2, -3.235861e-2]`（与既有 golden 一致） |
+| WASM 插件 · MyDamper 悬臂梁 | Worker 运行时 `await fea.loadWasmPlugin("/plugins/my-damper/plugin.wasm", { manifest })`（WASM 单轴材料 `MyDamper`）→ `FiberSection`（`RectPatch 4×1`）+ `DispBeamColumn2D`（`Lobatto 5`）悬臂梁（节点 1 `(0,0)` 固支、节点 2 `(100,0)`）；参考荷载 `fy=1`，`DisplacementControl` 节点 2 `uy` 每步 +0.5 × 10 步 | 10 步 / 11 帧 | 节点 2 `uy = 5.000000`、`rz = 0.07499829`；`summary.extra` 含 `插件: MyDamper（uniaxial，ABI v1）` 与 `插件来源: /plugins/my-damper/plugin.wasm`（模型同四形态 Gate golden，误差 0） |
 
-> 3.1 与 3.3 是为展示非线性多步与 3D 变形**自建的演示模型**（不是 OpenSees 对拍 golden）；1.1 与 6.1 与仓库既有 golden 对齐（数值以实际运行输出为准）。
+> 3.1 与 3.3 是为展示非线性多步与 3D 变形**自建的演示模型**（不是 OpenSees 对拍 golden）；1.1 与 6.1 与仓库既有 golden 对齐（数值以实际运行输出为准）。插件示例需静态资源 `apps/web/public/plugins/my-damper/plugin.wasm`（`pnpm build:plugins` 生成并入库；`ensure-fea-dist.mjs` 会检查）。
 
 ## 脚本协议
 
@@ -90,7 +91,7 @@ env -u NODE_OPTIONS pnpm --filter feajs-web test:e2e     # = ensure-fea-dist + b
 ```
 
 - 干净检出的完整顺序：`pnpm install` → `pnpm build:js:release` → `pnpm --filter feajs-web test:e2e`；`test:e2e` 先运行 `scripts/ensure-fea-dist.mjs`，缺少 `packages/fea.js/dist` 时打印前置构建命令并退出 1。
-- E2E 默认使用 Windows 系统 Edge 的 `msedge` 通道（不下载浏览器；可用 `PLAYWRIGHT_CHANNEL` 覆盖）；headless 下以 SwiftShader 软件 WebGL 渲染 3D。默认截图写 `apps/web/test-results/m5-simulator.png`，只有 `FEAJS_DOCS_SCREENSHOT=1` 才更新 `docs/images/m5-simulator.png`。详见 [`apps/web/README.md`](../../apps/web/README.md)。
+- E2E 默认使用 Windows 系统 Edge 的 `msedge` 通道（不下载浏览器；可用 `PLAYWRIGHT_CHANNEL` 覆盖）；headless 下以 SwiftShader 软件 WebGL 渲染 3D。共 11 项（含 WASM 插件示例实时 fetch 断言）。默认截图写 `apps/web/test-results/m5-simulator.png` 与 `apps/web/test-results/m6-plugin.png`，只有 `FEAJS_DOCS_SCREENSHOT=1` 才更新 `docs/images/` 下对应图片。详见 [`apps/web/README.md`](../../apps/web/README.md)。
 
 ## 已知限制
 

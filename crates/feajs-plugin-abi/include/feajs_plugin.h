@@ -109,9 +109,12 @@ FEAJS_EXPORT const FeajsPluginV1 *feajs_plugin_entry(void);
  *   void *feajs_create(void);                     // 新句柄（零状态）
  *   void *feajs_clone(const void *handle);        // 克隆句柄（失败 NULL）
  *   void feajs_destroy(void *handle);             // 释放句柄（NULL 安全）
+ *   double *feajs_out_ptr(void);                  // 静态可写 f64 输出单元（M6-03；feajs_call 的 out）
  *   int32_t feajs_call(void *handle, uint32_t op, double arg0, double arg1, double *out);
  *
  * feajs_call 的 op（out 仅对取值类 op 必需，传 NULL 返回 FEAJS_ERR）：
+ *   JS 宿主用 feajs_out_ptr() 取可写 f64 地址作为 out，调用后重新取 wasm 线性内存
+ *   （memory.buffer）以 DataView 小端读取，避免 memory.grow 使旧视图失效。
  */
 #define FEAJS_WASM_OP_SET_TRIAL_STRAIN 1u /* arg0 = strain, arg1 = rate; out 忽略 */
 #define FEAJS_WASM_OP_STRESS           2u /* *out = stress() */
@@ -130,6 +133,7 @@ FEAJS_EXPORT const FeajsPluginV1 *feajs_plugin_entry(void);
 #define FEAJS_WASM_EXPORT_CALL              "feajs_call"
 #define FEAJS_WASM_EXPORT_CLONE             "feajs_clone"
 #define FEAJS_WASM_EXPORT_DESTROY           "feajs_destroy"
+#define FEAJS_WASM_EXPORT_OUT_PTR           "feajs_out_ptr"
 
 #ifdef __cplusplus
 } /* extern "C" */
