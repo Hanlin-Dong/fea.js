@@ -2,7 +2,7 @@
 """L3 · 单元质量补全（M3-07）— ElasticBeamColumn3D / DispBeamColumn2D / ForceBeamColumn2D 的集中 / 一致质量 对拍.
 
 Oracle: OpenSeesPy (dev-only; never shipped).
-Probe 结论（`scratch/probe_m3_07_*.py`，OpenSees 3.8.0.0）：
+Probe 结论（`oracle/probes/probe_force_beam_cmass.py` 可复核 `-cMass` 行为，OpenSees 3.8.0.0；其余一次性探针 `scratch/probe_m3_07_*.py`）：
   - `element('elasticBeamColumn', tag, i, j, A, E, G, J, Iy, Iz, tr, '-mass', rho_os)`（默认）→ 集中：
     每节点平动 `(u,v,w)` 各 `m/2`、转动 `(θx,θy,θz)` 0；`-cMass`（无参 flag）→ Euler–Bernoulli 一致质量
     （轴向 + xy / xz 两平面弯曲，无扭转/转动惯量项，`Tᵀ M_l T` 到全局；xz 平面 `w↔θy` 耦合项与 xy 的 `v↔θz` 反号）。

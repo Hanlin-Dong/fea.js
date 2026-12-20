@@ -76,7 +76,7 @@ Rust 面：
 
 ## 4. Oracle 探针与 Golden
 
-OpenSees 3.8.0.0 探针（`scratch/probe_m3_07_*.py`，dev-only）：
+OpenSees 3.8.0.0 探针（dev-only；`-cMass` 生效性证据已入库为 `oracle/probes/probe_force_beam_cmass.py`，其余一次性探针在 `scratch/probe_m3_07_*.py`）：
 
 | 探针 | 结论 |
 |---|---|
@@ -84,7 +84,7 @@ OpenSees 3.8.0.0 探针（`scratch/probe_m3_07_*.py`，dev-only）：
 | `elasticBeamColumn` 3D `-mass rho_os -cMass`（无参 flag） | 一致：与 §3.1 公式逐位一致（`uy = 0.13534593175101794`、`rz = 0.040689645302784225` @ dt=1）；xz 平面反号由 Fz case 锁定 |
 | `dispBeamColumn ... -mass rho_os` / `-cMass` | 集中 `uy = 0.02066115702479339`、一致 `uy = 0.020751814620745632`（L=5, ΣA=2, E=1000, ρ_os=0.04）：与 fea.js 一致质量公式一致 |
 | `forceBeamColumn ... -mass rho_os` | 集中：同 dispBeamColumn 集中 |
-| `forceBeamColumn ... -mass rho_os -cMass` | **OpenSees 3.8 忽略 `-cMass`**（结果与集中相同）→ fea.js 不跟随：`ForceBeamColumn2D` 按统一约定支持一致质量（测试用 EB2D 逐项一致 + 闭式锁定） |
+| `forceBeamColumn ... -mass rho_os -cMass` | **OpenSees 3.8 忽略 `-cMass`**（结果与集中相同；仓内可复核：`oracle/.venv/Scripts/python.exe oracle/probes/probe_force_beam_cmass.py` → `dispBeamColumn` `-cMass` 首步 `ux` 0.001785714285714 → 0.001973684210526（`max|diff| = 1.697e-03`），`forceBeamColumn` 两者 `ux = 0.001785714285714`、`max|diff| = 0.000e+00`）→ fea.js 不跟随：`ForceBeamColumn2D` 按统一约定支持一致质量（测试用 EB2D 逐项一致 + 闭式锁定） |
 | **`-mass` 语义** | 单位长度质量 `rho_os`（`m_os = rho_os·L`，与截面积无关）→ fea.js `rho`（密度）换算 `rho_os = rho·A`（纤维截面 `A = Σ 纤维 A`）。Golden 统一用 `A=2, rho_os=0.04` ↔ fea.js `rho = 0.02` 锁定换算 |
 
 Golden `tests/golden/L3_element_mass_completion.json`（rtol 1e-9 / atol 1e-12；全部 Constant 序列、单点荷载 `F=1`、`dt=0.05`、10 步、Newmark(0.5, 0.25)、无 Rayleigh、`Linear`、`BandGeneral`；每步记录节点 2 全部 dof 的 `[disp, vel, accel]`）：
@@ -124,7 +124,7 @@ Golden `tests/golden/L3_element_mass_completion.json`（rtol 1e-9 / atol 1e-12�
 
 - `rho` 语义：fea.js = **质量密度**（`m = rho·A·L`；纤维梁 `A = Σ 纤维 A`）；OpenSees `-mass` = **单位长度质量** `rho_os`（`m_os = rho_os·L`）→ 换算 `rho_os = rho·A`（golden 用 `A=2, rho_os=0.04` ↔ `rho=0.02` 锁定）。
 - EB3D 集中/一致、Disp 集中/一致、Force 集中：与 OpenSees 3.8 逐位一致（golden 7 case）。
-- **不跟随**：OpenSees 3.8 的 `forceBeamColumn -cMass` 被忽略（仍给集中质量）；fea.js `ForceBeamColumn2D` 的 `consistent: true` 按统一约定给 Euler–Bernoulli 一致质量（与 `DispBeamColumn2D` / `ElasticBeamColumn2D` 同矩阵，测试逐项比对）。
+- **不跟随**：OpenSees 3.8 的 `forceBeamColumn -cMass` 被忽略（仍给集中质量；证据：`oracle/probes/probe_force_beam_cmass.py`）；fea.js `ForceBeamColumn2D` 的 `consistent: true` 按统一约定给 Euler–Bernoulli 一致质量（与 `DispBeamColumn2D` / `ElasticBeamColumn2D` 同矩阵，测试逐项比对）。
 - `ZeroLengthSection` 两边都无分布质量（OpenSees 该单元本无 `-mass`）。
 
 ## 7. 已知边界（诚实）
