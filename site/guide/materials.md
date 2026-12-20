@@ -11,7 +11,7 @@ import { Elastic, ElasticIsotropic, Steel01, Steel02, ElasticPP, Concrete01, Con
 - 全部参数必须是有限数：`NaN` / `Infinity` → `FeaError("nonFinite")`；越界 → `FeaError("badArgs")`。
 - 每个类都有 `kind` getter（如 `"Steel01"`）与各参数字段的只读 getter。
 - 单轴材料（`Elastic` / `Steel01` / `Steel02` / `ElasticPP` / `Concrete01` / `Concrete02`）可作为 `Truss` 的 `material`，也可作为 `FiberSection` 的 `RectPatch` / `CircPatch` / `StraightLayer` 的 `material`。
-- 连续体材料（`ElasticIsotropic`）作为 `FourNodeQuad` / `Tri31` 的 `material`（见[单元](elements.md)）。
+- 连续体材料（`ElasticIsotropic`）作为 `FourNodeQuad` / `Tri31` / `SSPquad` / `Brick` / `SSPbrick` 的 `material`（见[单元](elements.md)）。
 
 ---
 
@@ -38,9 +38,10 @@ new ElasticIsotropic({ E: 1000, nu: 0.25 });
 | `E` | `> 0` | 弹性模量 |
 | `nu` | `−1 < nu < 0.5` | 泊松比 |
 
-getters：`E` · `nu` · `kind = "ElasticIsotropic"`。用于 2D 连续体单元（`FourNodeQuad` / `Tri31`）：按单元选项
-`type`（`"PlaneStress"` / `"PlaneStrain"`）自动使用对应应力形式（3 分量 `[ε11, ε22, γ12]`，工程剪应变）。
-每个单元/积分点持有一份独立材料状态。
+getters：`E` · `nu` · `kind = "ElasticIsotropic"`。用于 2D 连续体单元（`FourNodeQuad` / `Tri31` / `SSPquad`）
+与 3D 实体单元（`Brick` / `SSPbrick`）：2D 按单元选项 `type`（`"PlaneStress"` / `"PlaneStrain"`）使用对应
+应力形式（3 分量 `[ε11, ε22, γ12]`，工程剪应变）；3D 使用 6 分量形式
+（`[ε11, ε22, ε33, γ12, γ23, γ31]` / `[σ11, σ22, σ33, τ12, τ23, τ31]`）。每个单元/积分点持有一份独立材料状态。
 
 ## `Steel01` — 双线性随动硬化钢
 

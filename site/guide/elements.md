@@ -14,6 +14,9 @@
 | `ForceBeamColumn2D` | `ndm=2, ndf=3` | 力法纤维梁柱（基于柔度的状态确定） |
 | `FourNodeQuad` | `ndm=2, ndf ≥ 2` | 2D 4 节点等参连续体（平面应力 / 平面应变） |
 | `Tri31` | `ndm=2, ndf ≥ 2` | 2D 3 节点常应变三角形连续体（平面应力 / 平面应变） |
+| `SSPquad` | `ndm=2, ndf ≥ 2` | 2D 4 节点单点积分 + 沙漏稳定化连续体（平面应力 / 平面应变） |
+| `Brick` | `ndm=3, ndf ∈ 3..=6` | 3D 8 节点六面体连续体（2×2×2 Gauss 全积分） |
+| `SSPbrick` | `ndm=3, ndf ∈ 3..=6` | 3D 8 节点单点积分 + 稳定化六面体连续体 |
 
 ---
 
@@ -66,6 +69,51 @@ const t = m.addElement(new Tri31({
 - 体荷载 / 边荷载用 `p.eleLoad(el, {...})`（见[分析](analysis.md)）：
   `{ type: "bodyForce", values: [bx, by] }`（单位体积力）；`{ type: "surfaceLoad", edge, values: [tx, ty] }`
   （1-based 边号：quad 1..4 / tri31 1..3，局部节点 k→k+1 循环；全局面力，2D 乘厚度）。
+
+## `SSPquad` — 2D 单点稳定化连续体
+
+```js
+import { ElasticIsotropic, SSPquad } from "fea.js";
+
+const q = m.addElement(new SSPquad({
+  nodes: [n1, n2, n3, n4],      // 逆时针 4 个 Node 句柄
+  material: new ElasticIsotropic({ E: 1000, nu: 0.3 }),
+  thickness: 1,                 // 可选，缺省 1（> 0）
+  type: "PlaneStress",          // 可选，缺省 "PlaneStress"；或 "PlaneStrain"
+}));
+```
+
+- 选项/校验与 `FourNodeQuad` 相同（`thickness` / `type` / 节点 CCW / 凹-翻转-退化校验）。
+- 单点积分（中心）+ 沙漏稳定化（稳定化格式与 OpenSees `SSPquad` 一致）；
+- `el.stress()` / `el.strain()` 各返回 3 元（单积分点 `[σ11, σ22, τ12]` / `[ε11, ε22, γ12]`）；
+- `p.eleLoad` 支持 `bodyForce` 与 `surfaceLoad`（`edge` 1..4，或同义的 `face` 别名）。
+
+## 3D 实体：`Brick` / `SSPbrick`
+
+```js
+import { ElasticIsotropic, Brick, SSPbrick } from "fea.js";
+
+const mat = new ElasticIsotropic({ E: 100, nu: 0.25 });
+const b = m.addElement(new Brick({
+  nodes: [n1, n2, n3, n4, n5, n6, n7, n8],
+  material: mat,
+}));
+const sb = m.addElement(new SSPbrick({ nodes: [n1, n2, n3, n4, n5, n6, n7, n8], material: mat }));
+```
+
+| 选项 | 说明 |
+|---|---|
+| `nodes` | 8 个 `Node` 句柄：底面 1-2-3-4 从 +z 俯视为逆时针、顶面 5-6-7-8 位于正上方 |
+| `material` | `ElasticIsotropic`（3D 形式，6 分量 `[ε11,ε22,ε33,γ12,γ23,γ31]`） |
+
+- 要求模型 `ndm=3, ndf ∈ 3..=6`；节点缺失 → `notFound`；顺时针 / 退化 / 重复节点 / 非凸 → `badArgs`。
+- `Brick`：三线性等参 + 2×2×2 Gauss（8 个积分点，GP 顺序 ξ 外 / η 中 / ζ 内）；
+  `stress()` / `strain()` 返回 48 元（8 GP × 6 分量）。
+- `SSPbrick`：单点积分 + 增强假定应变稳定化；`stress()` / `strain()` 返回 6 元（单 GP）。
+- `p.eleLoad`：`bodyForce`（`values: [bx, by, bz]`）；`surfaceLoad`（`face` 1..6 或同义的 `edge`；
+  `values: [tx, ty, tz]` 全局坐标单位面积力，按面内 2×2 Gauss 积分）。面号：1 = z 底（1-2-3-4）、
+  2 = z 顶（5-6-7-8）、3 = 1-2-6-5、4 = 2-3-7-6、5 = 3-4-8-7、6 = 4-1-5-8。
+- 示例见[示例集合](examples.md)（Example 8.1 悬臂砖梁）。
 
 ## 几何变换对象（2D 梁柱）
 
@@ -234,8 +282,8 @@ el.tag;               // 自动分配的单元 tag
 | `basicDeformation()` | `Float64Array` | 基本变形：2D 梁 `[δ, θ_i′, θ_j′]`（`δ` = 轴向伸长）；`ZeroLengthSection` `[Δux, Δrz]` |
 | `sectionForce()` | `Float64Array` | 纤维梁：各积分点 `[N_k, M_k]` 依次展平 `[N₀, M₀, N₁, M₁, …]`；其他单元 → `unimplemented` |
 | `sectionDeformation()` | `Float64Array` | 纤维梁：各积分点 `[ε0_k, κ_k]` 展平；其他单元 → `unimplemented` |
-| `stress()` | `Float64Array` | `FourNodeQuad` / `Tri31`：各 GP `[σ11, σ22, τ12]` 展平（quad 12 元、tri31 3 元）；其他单元 → `unimplemented` |
-| `strain()` | `Float64Array` | `FourNodeQuad` / `Tri31`：各 GP `[ε11, ε22, γ12]` 展平；其他单元 → `unimplemented` |
+| `stress()` | `Float64Array` | 连续体各 GP 应力展平：2D `[σ11,σ22,τ12]`（quad 12 元、tri31 3 元、SSPquad 3 元）；3D `[σ11,σ22,σ33,τ12,τ23,τ31]`（Brick 48 元、SSPbrick 6 元）；其他单元 → `unimplemented` |
+| `strain()` | `Float64Array` | 连续体各 GP 应变展平：2D `[ε11,ε22,γ12]`；3D `[ε11,ε22,ε33,γ12,γ23,γ31]`（长度同上）；其他单元 → `unimplemented` |
 
 - 所有查询读的是**最近一次成功提交**的状态；`a.run(...)` 失败回滚后查询值也回到上一收敛步。
 - 查询不支持该单元类型时抛 `FeaError`，`code = "unimplemented"`（不返回 `null` / `undefined`）。

@@ -19,6 +19,8 @@ pub use feajs_analysis::{
 // 时间序列（M1 静力用）
 pub use feajs_core::{Constant, Linear, Path, TimeSeries, Trig};
 
-// 梁积分规则（M2-04）与 2D 连续体单元（M4-01）
+// 梁积分规则（M2-04）与 2D/3D 连续体单元（M4）
 pub use feajs_core::{NDMaterial, StressForm};
-pub use feajs_elements::{FourNodeQuad, IntegrationRule, Linear3D, Tri31};
+pub use feajs_elements::{
+    Brick, FourNodeQuad, IntegrationRule, Linear3D, SspBrick, SspQuad, Tri31,
+};

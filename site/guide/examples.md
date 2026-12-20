@@ -26,6 +26,8 @@
 | `element_mass_3d_fiber.js` | 单元质量补全：`ElasticBeamColumn3D` 悬臂（`rho` 集中 / 一致）+ 纤维梁 `DispBeamColumn2D` / `ForceBeamColumn2D`（`rho` 集中 / 一致） |
 | `example6_1_solid_beam.js` | Example 6.1 · 2D 实体简支梁：`FourNodeQuad`（8×2，`PlaneStrain`）+ `ElasticIsotropic` |
 | `continuum_eleload.js` | 2D 连续体 `eleLoad`（quad `bodyForce` + tri31 `surfaceLoad`）与 `stress()` / `strain()` |
+| `example8_1_brick_cantilever.js` | Example 8.1 · 3D 砖悬臂：`Brick`（2×2×6）+ `ElasticIsotropic` + 5 步线性荷载 |
+| `continuum_3d_eleload.js` | 3D 连续体 `eleLoad`（`SSPbrick` 体荷载 / `SSPquad` 边面荷载 / `Brick` 面荷载）与 `stress()` / `strain()` |
 
 ## 示例 A：`Steel01` 单杆拉伸 + Newton 迭代
 
@@ -134,3 +136,44 @@ console.log(m.reactions());               // 总反力 [0, +2]（每个支座 +1
 
 实体单元用 `el.stress()` / `el.strain()` 读取各 Gauss 点应力 / 应变；`p.eleLoad(el, ...)` 可施加体荷载
 （`bodyForce`）或边荷载（`surfaceLoad`，`edge` 为 1-based 边号，`values` 为全局坐标面力，2D 乘厚度）。
+
+## 示例 D：Example 8.1 · 3D 砖悬臂（`Brick`）+ 3D `eleLoad`
+
+```js
+import { Model, ElasticIsotropic, Brick, SSPbrick, SSPquad, LinearSeries, ConstantSeries } from "fea.js";
+
+const m = new Model({ ndm: 3, ndf: 3 });
+const nodes = [];
+for (let k = 0; k <= 6; k++)
+  for (let j = 0; j <= 2; j++)
+    for (let i = 0; i <= 2; i++) {
+      const tag = 1 + k * 9 + j * 3 + i;
+      nodes[tag] = m.addNode(tag, -1 + i, -1 + j, (10 * k) / 6);
+    }
+for (let t = 1; t <= 9; t++) nodes[t].fix("ux", "uy", "uz");   // z=0 面固定
+
+const mat = new ElasticIsotropic({ E: 100, nu: 0.25 });
+for (let k = 0; k < 6; k++)
+  for (let j = 0; j < 2; j++)
+    for (let i = 0; i < 2; i++) {
+      const b = 1 + k * 9 + j * 3 + i;
+      m.addElement(new Brick({
+        nodes: [nodes[b], nodes[b + 1], nodes[b + 4], nodes[b + 3],
+                nodes[b + 9], nodes[b + 10], nodes[b + 13], nodes[b + 12]],
+        material: mat,
+      }));
+    }
+
+const p = m.plainPattern(new LinearSeries());
+p.nodalLoad(nodes[63], { fx: 0.1, fy: 0.1 });                  // 5 步 → 末步总荷载 (0.5, 0.5, 0)
+m.analysis("static", { solver: "bandGeneral" }).run(5);
+console.log(nodes[63].disp());                                 // ≈ [0.980388, 0.980388, -0.291947]
+
+// 3D 实体荷载（bodyForce / surfaceLoad face 1..6）
+const p3 = m.plainPattern(new ConstantSeries());
+p3.eleLoad(elBrick, { type: "bodyForce", values: [0, 0, -1] });
+p3.eleLoad(elBrick, { type: "surfaceLoad", face: 2, values: [0, 0, -2] });
+```
+
+`SSPbrick`（单点稳定化六面体）与 `SSPquad`（2D 单点稳定化四边形）的用法分别同 `Brick` 与
+`FourNodeQuad`；单点单元的 `el.stress()` / `el.strain()` 分别返回 6 元与 3 元（单积分点）。

@@ -1,4 +1,4 @@
-# API · 单元（`Truss` · `ElasticBeamColumn2D` · `ElasticBeamColumn3D` · `DispBeamColumn2D` · `ForceBeamColumn2D` · `ZeroLengthSection` · `FourNodeQuad` · `Tri31` · `ElementRef`）
+# API · 单元（`Truss` · `ElasticBeamColumn2D` · `ElasticBeamColumn3D` · `DispBeamColumn2D` · `ForceBeamColumn2D` · `ZeroLengthSection` · `FourNodeQuad` · `Tri31` · `SSPquad` · `Brick` · `SSPbrick` · `ElementRef`）
 
 ## `Truss` — 2D/3D 线弹性桁架单元
 
@@ -338,6 +338,58 @@ NaN/Inf → `nonFinite`。
   golden `tests/golden/L4_continuum_2d.json`（Example 6.1 + 体/边荷载 + Tri31 共 9 case）；
   示例 `examples/example6_1_solid_beam.js` / `examples/continuum_eleload.js`。
 
+## `SSPquad` — 2D 单点稳定化连续体单元（**M4-02**）
+
+```js
+import { ElasticIsotropic, SSPquad } from "fea.js";
+const q = m.addElement(new SSPquad({
+  nodes: [n1, n2, n3, n4],     // 逆时针 4 个 Node 句柄
+  material: new ElasticIsotropic({ E: 1000, nu: 0.3 }),
+  thickness: 1,                // 可选，缺省 1（> 0）
+  type: "PlaneStress",         // 可选，缺省 "PlaneStress"；或 "PlaneStrain"
+}));
+```
+
+- 选项/校验与 `FourNodeQuad` 相同（`nodes` 4 个、`material`、`thickness`、`type`、几何校验、错误码）；
+  要求 `ndm=2, ndf ∈ 2..=6`。
+- 单点积分（中心）+ 沙漏稳定化（OpenSees `SSPquad` 同款格式；稳定化向量
+  `γ_i = ¼(s_i − h_x ∂N_i/∂x − h_y ∂N_i/∂y)`，`K = K_stab + 4 J₀ t Mmemᵀ D Mmem`）。
+- 查询：`el.stress()` / `el.strain()` 各 3 元（单 GP）；`el.force()` 8 元；`p.eleLoad` 支持
+  `bodyForce`（`[bx,by]`）与 `surfaceLoad`（`edge 1..4` 或 `face` 别名）。
+- 公式与验证见 [`docs/specs/M4-02-3d-solid-ssp.md`](../specs/M4-02-3d-solid-ssp.md)；
+  示例 `examples/continuum_3d_eleload.js`。
+
+## `Brick` / `SSPbrick` — 3D 实体单元（**M4-02**）
+
+```js
+import { ElasticIsotropic, Brick, SSPbrick } from "fea.js";
+const mat = new ElasticIsotropic({ E: 100, nu: 0.25 });
+const b = m.addElement(new Brick({
+  nodes: [n1, n2, n3, n4, n5, n6, n7, n8],   // 底面 1-2-3-4（+z 看逆时针），顶面 5-6-7-8 正上方
+  material: mat,
+}));
+const sb = m.addElement(new SSPbrick({ nodes: [n1, n2, n3, n4, n5, n6, n7, n8], material: mat }));
+```
+
+| 选项 | 类型 | 说明 |
+|---|---|---|
+| `nodes` | `Node[]` | 8 个 `Node` 句柄（标准 hex8 顺序：底面 CCW、顶面对应正上方）；逐项校验 |
+| `material` | `ElasticIsotropic` | 连续体材料（按 `ThreeD` 形式克隆：`Brick` 8 GP / `SSPbrick` 单 GP） |
+
+**要求模型 `ndm = 3, ndf ∈ 3..=6`**；节点不存在 → `notFound`；节点 tag 重复 / 顺时针 / 退化 /
+非凸（27 点规则格 + 8 Gauss 点 `detJ ≤ 0`）→ `badArgs`；未知键 / 材料非 `ElasticIsotropic` → `badArgs`。
+
+- `Brick`：8 节点三线性等参 + 2×2×2 Gauss（与 OpenSees `stdBrick` 一致）；`stress()`/`strain()`
+  各 48 元（8 GP × `[σ11,σ22,σ33,τ12,τ23,τ31]` / `[ε11,ε22,ε33,γ12,γ23,γ31]`，工程剪应变）。
+- `SSPbrick`：单点积分 + 增强假定应变稳定化（与 OpenSees `SSPbrick` 一致）；`stress()`/`strain()`
+  各 6 元；`force()` 24 元。
+- `p.eleLoad` 支持 `bodyForce`（`[bx,by,bz]`）与 `surfaceLoad`（`face 1..6` 或 `edge` 别名）：
+  面号 1 = z 底、2 = z 顶、3/4/5/6 = 各侧面（详见 [api-analysis.md](api-analysis.md)）；
+  面荷载为全局坐标单位面积力，按面内 2×2 Gauss 积分。
+- 公式与验证见 [`docs/specs/M4-02-3d-solid-ssp.md`](../specs/M4-02-3d-solid-ssp.md)；
+  golden `tests/golden/L4_continuum_3d.json`（Example 8.1 + Brick/SSPbrick/SSPquad 共 9 case）；
+  示例 `examples/example8_1_brick_cantilever.js` / `examples/continuum_3d_eleload.js`。
+
 ## `ElementRef` — 单元句柄
 
 ```js
@@ -358,8 +410,8 @@ b.basicDeformation(); // Float64Array(3) = [δ, θ_i', θ_j']
 | `el.basicForce()` | 梁 / `ZeroLengthSection` | 梁 `[N, M_i, M_j]`；`ZeroLengthSection` `[N, M]`；`Truss` → `unimplemented` |
 | `el.sectionForce()` | `DispBeamColumn2D`（M2-04）· `ForceBeamColumn2D`（M2-05b） | 各积分点 `[N, M]` 展平 `[N0, M0, N1, M1, …]`；其他单元 → `unimplemented` |
 | `el.sectionDeformation()` | `DispBeamColumn2D`（M2-04）· `ForceBeamColumn2D`（M2-05b） | 各积分点 `[ε0, κ]` 展平；其他单元 → `unimplemented` |
-| `el.stress()` | `FourNodeQuad` / `Tri31`（M4-01） | 各 GP `[σ11, σ22, τ12]` 展平（quad 12 元、tri31 3 元）；其他单元 → `unimplemented` |
-| `el.strain()` | `FourNodeQuad` / `Tri31`（M4-01） | 各 GP `[ε11, ε22, γ12]` 展平（quad 12 元、tri31 3 元）；其他单元 → `unimplemented` |
+| `el.stress()` | `FourNodeQuad` / `Tri31` / `SSPquad` / `Brick` / `SSPbrick` | 连续体各 GP 应力展平：2D `[σ11,σ22,τ12]`（quad 12 元、tri31 3 元、SSPquad 3 元）；3D `[σ11,σ22,σ33,τ12,τ23,τ31]`（Brick 48 元 = 8 GP、SSPbrick 6 元 = 单 GP）；其他单元 → `unimplemented` |
+| `el.strain()` | `FourNodeQuad` / `Tri31` / `SSPquad` / `Brick` / `SSPbrick` | 连续体各 GP 应变展平：2D `[ε11,ε22,γ12]`；3D `[ε11,ε22,ε33,γ12,γ23,γ31]`（长度同上）；其他单元 → `unimplemented` |
 | `el.basicDeformation()` | 梁 / `ZeroLengthSection` | 梁 `[δ, θ_i', θ_j']`；`ZeroLengthSection` `[Δux, Δrz]`；`Truss` → `unimplemented` |
 
 > 为什么不是返回 `Truss` 本身？wasm 侧 `addElement(spec)` 会把规格 move 进模型，

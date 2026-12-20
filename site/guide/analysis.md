@@ -49,20 +49,26 @@ new LoadControl({ stepSize: 0.25 });  // 每步 t += 0.25
 - `ConstantSeries`：荷载恒定，每步都是同一个平衡解（常用于先加恒载再位移控制）。
 - 每步都不收敛 → 抛 `FeaError("convergence")` 并回滚，`t` 不前进。
 
-### `PlainPattern.eleLoad(el, opts)` — 单元荷载（2D 连续体）
+### `PlainPattern.eleLoad(el, opts)` — 单元荷载
 
 ```js
 const p = m.plainPattern(new ConstantSeries());
 p.nodalLoad(n3, { fx: 1 });
-p.eleLoad(quad, { type: "bodyForce", values: [0, -1] });              // 单位体积力 [bx, by]
-p.eleLoad(quad, { type: "surfaceLoad", edge: 2, values: [0, -2] });   // 1-based 边号；全局面力（乘厚度）
+p.eleLoad(quad, { type: "bodyForce", values: [0, -1] });               // 2D 单位体积力 [bx, by]
+p.eleLoad(quad, { type: "surfaceLoad", edge: 2, values: [0, -2] });    // 2D：1-based 边号；面力（乘厚度）
+p.eleLoad(brick, { type: "bodyForce", values: [0, 0, -1] });           // 3D 单位体积力 [bx, by, bz]
+p.eleLoad(brick, { type: "surfaceLoad", face: 2, values: [0, 0, -2] }); // 3D：1-based 面号 1..6；单位面积力
 ```
 
-- 等价节点荷载由单元换算（体荷载 `∫Nᵀ b dV`；边荷载 `∫Nᵀ t̄ dS`，2D 乘厚度；边 k = 局部节点 k→k+1，循环；
-  quad 1..4、tri31 1..3），追加到该 Plain 模式的节点荷载，因此与 `nodalLoad` 同样参与
-  `load_factor · series.factor_at(t)`、`loadConst`、`setTime`、位移控制。
-- `edge` 越界 / `values` 长度 ≠ `ndm` / `bodyForce` 带 `edge` / `surfaceLoad` 在 2D 带 `face` → `badArgs`；
-  非有限值 → `nonFinite`；不支持 `eleLoad` 的单元（`Truss` / 梁等）→ `unimplemented`。
+- 等价节点荷载由单元换算（体荷载 `∫Nᵀ b dV`；边/面荷载 `∫Nᵀ t̄ dS`，2D 乘厚度；边 k = 局部节点 k→k+1，
+  循环；quad / SSPquad 1..4、tri31 1..3；3D 面号 1 = z 底、2 = z 顶、3..6 = 各侧面），追加到该 Plain 模式的
+  节点荷载，因此与 `nodalLoad` 同样参与 `load_factor · series.factor_at(t)`、`loadConst`、`setTime`、位移控制。
+- **`edge` 与 `face` 同义且互斥**：2D 用 `edge`、3D 用 `face`（也可互换作别名）；同时给或都不给 → `badArgs`。
+  索引非整数 / `< 1` / 单元越界 / `values` 长度 ≠ `ndm` → `badArgs`；非有限值 → `nonFinite`；
+  不支持的单元（`Truss` / 梁等）→ `unimplemented`。
+- 支持单元：`FourNodeQuad` / `Tri31` / `SSPquad`（2D）· `Brick` / `SSPbrick`（3D）。
+  注：`SSPquad` / `SSPbrick` 的体荷载采用与 OpenSees 3.8 相同的节点体积权（矩形/长方体上与 `∫N b dV`
+  一致；畸变单元上可能与 2×2 Gauss 精确积分略有差异）；`Brick` 为 2×2×2 Gauss 精确积分。
 
 ## `DisplacementControl`
 

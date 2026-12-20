@@ -34,8 +34,9 @@ const mat = new ElasticIsotropic({ E: 1000, nu: 0.25 });
 | `nu` | `number` | 泊松比，有限且 `-1 < nu < 0.5` |
 
 getters：`E` · `nu` · `kind = "ElasticIsotropic"`。这是**连续体（多轴）材料**（`NDMaterial`），供
-`FourNodeQuad` / `Tri31` 使用（见 [api-elements.md](api-elements.md)）；按单元选项 `type` 自动生成
-平面应力 / 平面应变形式（3 分量 `[ε11, ε22, γ12]`，工程剪应变）或后续三维形式（6 分量）。
+`FourNodeQuad` / `Tri31` / `SSPquad` / `Brick` / `SSPbrick` 使用（见 [api-elements.md](api-elements.md)）；
+按单元选项 `type` 自动生成平面应力 / 平面应变形式（3 分量 `[ε11, ε22, γ12]`，工程剪应变），
+3D 单元（`Brick` / `SSPbrick`）使用三维形式（6 分量 `[ε11, ε22, ε33, γ12, γ23, γ31]`）。
 
 - 平面应力：`σ = E/(1−ν²)·[[1,ν,0],[ν,1,0],[0,0,(1−ν)/2]]·ε`
 - 平面应变：`σ = E/((1+ν)(1−2ν))·[[1−ν,ν,0],[ν,1−ν,0],[0,0,(1−2ν)/2]]·ε`

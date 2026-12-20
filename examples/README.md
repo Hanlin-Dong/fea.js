@@ -25,6 +25,8 @@
 | [`element_mass_3d_fiber.js`](element_mass_3d_fiber.js) | **M3-07** · 单元质量补全：`ElasticBeamColumn3D` 悬臂（`rho` 集中 / 一致首步表）+ 纤维梁 `DispBeamColumn2D` / `ForceBeamColumn2D`（`rho` 集中 / 一致，响应一致） | `tests/js/l3_element_mass_completion.test.ts` | `tests/golden/L3_element_mass_completion.json` |
 | [`example6_1_solid_beam.js`](example6_1_solid_beam.js) | **M4-01** · Example 6.1 · 2D 实体简支梁：`FourNodeQuad`（8×2，`PlaneStrain`）+ `ElasticIsotropic` + `ConstantSeries` 节点荷载 | `tests/js/l4_continuum_2d.test.ts` | `tests/golden/L4_continuum_2d.json` |
 | [`continuum_eleload.js`](continuum_eleload.js) | **M4-01** · 2D 连续体 `eleLoad`（quad `bodyForce` + tri31 `surfaceLoad`）+ `stress()/strain()` | `tests/js/l4_continuum_2d.test.ts` | `tests/golden/L4_continuum_2d.json` |
+| [`example8_1_brick_cantilever.js`](example8_1_brick_cantilever.js) | **M4-02** · Example 8.1 · 3D 砖悬臂：`Brick`（2×2×6）+ `ElasticIsotropic` + `LinearSeries` 5 步 | `tests/js/l4_continuum_3d.test.ts` | `tests/golden/L4_continuum_3d.json` |
+| [`continuum_3d_eleload.js`](continuum_3d_eleload.js) | **M4-02** · 3D 连续体 `eleLoad`（SSPbrick `bodyForce` + SSPquad `surfaceLoad edge` + Brick `surfaceLoad face`）+ `stress()/strain()` | `tests/js/l4_continuum_3d.test.ts` | `tests/golden/L4_continuum_3d.json` |
 
 ## 运行
 
@@ -54,6 +56,8 @@ node examples/envelope_export.js
 node examples/element_mass_3d_fiber.js
 node examples/example6_1_solid_beam.js
 node examples/continuum_eleload.js
+node examples/example8_1_brick_cantilever.js
+node examples/continuum_3d_eleload.js
 ```
 
 ## 预期输出
@@ -223,4 +227,31 @@ Tri31 surfaceLoad (edge 2 + edge 3):
   node 3 disp      : [-2.220665e-4, 5.234597e-4]
   el.stress()      : [-6.708204e-1, 3.222136e-1, -8.541020e-2]
   el.strain()      : [-7.674845e-4, 5.234597e-4, -2.220665e-4]
+```
+
+```
+$ node examples/example8_1_brick_cantilever.js
+run(5): ok=true steps=5 iterations=[1,1,1,1,1]
+tip (node 63) disp         : [9.803878e-1, 9.803878e-1, -2.919467e-1]
+reaction sum (all nodes)      : [-5.000000e-1, -5.000000e-1, 9.723125e-16]  (total load = [0.5, 0.5, 0])
+element 24 GP0 stress [s11,s22,s33,t12,t23,t31]: [7.339491e-2, 7.339491e-2, -1.093487e-1, -2.019607e-2, 1.915065e-1, 1.915065e-1]
+element 24 GP0 strain [e11,e22,e33,g12,g23,g31]: [8.238335e-4, 8.238335e-4, -1.460461e-3, -5.049017e-4, 4.787662e-3, 4.787662e-3]
+```
+
+```
+$ node examples/continuum_3d_eleload.js
+SSPbrick bodyForce [1,2,-3]:
+  node 7 disp      : [3.233946e-3, 5.994714e-3, -5.007539e-3]
+  el.stress()      : [-1.607143e-1, -1.607143e-1, -1.500000e+0, 4.170008e-17, 1.000000e+0, 5.000000e-1]
+  el.strain()      : [3.375000e-4, 3.375000e-4, -1.403571e-3, 1.084202e-19, 2.600000e-3, 1.300000e-3]
+
+SSPquad surfaceLoad (edge 2):
+  node 3 disp      : [1.080211e-3, -6.539002e-4]
+  el.stress()      : [9.791551e-1, -2.236068e-1, 4.076908e-2]
+  el.strain()      : [4.968272e-4, -2.248299e-4, 4.892290e-5]
+
+Brick surfaceLoad (face 2):
+  node 7 disp      : [7.193396e-4, -1.828919e-3, 8.504042e-4]
+  el.stress() GP0  : [8.960820e-2, 4.026225e-2, 3.170023e-1, 1.174953e-2, -5.543466e-1, 3.138537e-1]
+  el.strain() GP0  : [1.947077e-7, -4.092692e-5, 1.896898e-4, 1.958255e-5, -9.239110e-4, 5.230895e-4]
 ```

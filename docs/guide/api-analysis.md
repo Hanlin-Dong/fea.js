@@ -131,22 +131,32 @@ const r = a.run(1);   // 受控 dof 位移 +2e-5；r.time = 荷载因子（≈ �
 > 示例：`examples/moment_curvature.js`（纤维截面 + `ZeroLengthSection` + 轴压 + 30 步 DC）。
 > 完整公式见 [`docs/specs/M2-03-fiber-section-moment-curvature.md`](../specs/M2-03-fiber-section-moment-curvature.md) §4。
 
-### `PlainPattern.eleLoad(elRef, opts)` — 单元荷载（**M4-01**）
+### `PlainPattern.eleLoad(elRef, opts)` — 单元荷载（**M4-01 / M4-02**）
 
 ```js
 const p = m.plainPattern(new ConstantSeries());
 p.nodalLoad(n3, { fx: 1 });
-p.eleLoad(quad, { type: "bodyForce", values: [0, -1] });              // 单位体积力（2D: [bx, by]）
-p.eleLoad(quad, { type: "surfaceLoad", edge: 2, values: [0, -2] });   // 1-based 边号；全局面力（乘厚度）
+p.eleLoad(quad, { type: "bodyForce", values: [0, -1] });              // 2D 单位体积力 [bx, by]
+p.eleLoad(quad, { type: "surfaceLoad", edge: 2, values: [0, -2] });   // 2D：1-based 边号；面力（乘厚度）
+p.eleLoad(brick, { type: "bodyForce", values: [0, 0, -1] });          // 3D 单位体积力 [bx, by, bz]
+p.eleLoad(brick, { type: "surfaceLoad", face: 2, values: [0, 0, -2] });// 3D：1-based 面号 1..6；单位面积力
 ```
 
-- 等价节点荷载由单元换算：体荷载 `∫Nᵀ b dV`；边荷载 `∫Nᵀ t̄ dS`（2D 乘厚度；边 k = 局部节点 k→k+1，循环；
-  quad 1..4、tri31 1..3）。换算后追加为该模式的节点荷载条目，因此与 `nodalLoad` 完全同路：
-  `P(t) = pattern_factor · series.factor_at(t) · (p_nodal + p_eleLoad)`，`loadConst` 冻结 / `setTime` /
-  `loadAndRate` / `load_p_into` / `DisplacementControl` 全部一致。
-- `edge` 越界 / `values` 长度 ≠ `ndm` / `bodyForce` 带 `edge` / `surfaceLoad` 在 2D 带 `face` → `badArgs`；
-  非有限值 → `nonFinite`；不支持的单元（`Truss` / 梁等）→ `unimplemented`；`elRef` 非 `ElementRef` → `badArgs`。
-- 目前仅 `FourNodeQuad` / `Tri31`（2D）支持；3D 实体 / 壳在后续里程碑扩展 `edge/face`。
+- 等价节点荷载由单元换算：体荷载 `∫Nᵀ b dV`；边/面荷载 `∫Nᵀ t̄ dS`（2D 乘厚度；边 k = 局部节点 k→k+1，
+  循环；quad/SSPquad 1..4、tri31 1..3；3D 面号见下方），换算后追加为该模式的节点荷载条目，因此与
+  `nodalLoad` 完全同路：`P(t) = pattern_factor · series.factor_at(t) · (p_nodal + p_eleLoad)`，
+  `loadConst` 冻结 / `setTime` / `loadAndRate` / `load_p_into` / `DisplacementControl` 全部一致。
+- **`edge` 与 `face` 同义且互斥**：2D 用 `edge`（1-based 边号），3D 用 `face`（1-based 面号）；
+  两者也可互换（`face` 在 2D、`edge` 在 3D 视作同义别名），但同时给或都不给 → `badArgs`。
+- 3D 面号（`Brick` / `SSPbrick`，底面 1-2-3-4 从 +z 看 CCW、顶面 5-6-7-8 正上方）：
+  1 = 1-2-3-4（z 底）、2 = 5-6-7-8（z 顶）、3 = 1-2-6-5、4 = 2-3-7-6、5 = 3-4-8-7、6 = 4-1-5-8。
+  数值为**全局坐标单位面积力**（`[tx, ty, tz]`），由 2×2 Gauss 面内积分 `∫Nᵀ t dA` 得到等价节点力。
+- 校验：索引非整数 / `< 1` / 单元越界 → `badArgs`；`values` 长度 ≠ `ndm` → `badArgs`；非有限值 →
+  `nonFinite`；`bodyForce` 带 `edge`/`face` → `badArgs`；不支持的单元（`Truss` / 梁等）→ `unimplemented`；
+  `elRef` 非 `ElementRef` → `badArgs`。
+- 支持单元：`FourNodeQuad` / `Tri31`（2D，M4-01）· `SSPquad`（2D 单点稳定化）· `Brick` / `SSPbrick`（3D，M4-02）。
+- 注意：`SSPquad` / `SSPbrick` 的体荷载节点权与 OpenSees 3.8 同款（矩形/长方体上与 `∫N b dV` 一致；
+  畸变单元上可能与 2×2 Gauss 精确积分有差异，详见 spec §3.3/§7）；`Brick` 为 2×2×2 Gauss 精确积分。
 
 ## 读结果（成功 `run` 之后）
 
@@ -155,8 +165,9 @@ n4.disp();              // Float64Array(ndf)   节点位移
 m.reactions();          // Float64Array(n·ndf) 支座反力（节点 tag 升序）
 e1.axialForce();        // number             杆轴力（受拉为正）
 e1.force();             // Float64Array(2·ndf) 单元杆端力
-e1.stress();            // 连续体：Float64Array(12/3) 各 GP [σ11, σ22, τ12]
-e1.strain();            // 连续体：Float64Array(12/3) 各 GP [ε11, ε22, γ12]
+e1.stress();            // 连续体：2D 各 GP [σ11,σ22,τ12]（quad 12 / tri31 3 / SSPquad 3）；
+                        //         3D Brick 48（8 GP×6）/ SSPbrick 6（单 GP）
+e1.strain();            // 连续体：2D 各 GP [ε11,ε22,γ12]；3D [ε11,ε22,ε33,γ12,γ23,γ31]
 m.systemMatrix();       // { n, values, rowIndices, colIndices } 全局切线刚度 COO
 ```
 

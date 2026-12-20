@@ -14,9 +14,9 @@ use feajs_core::{
     TimeSeries, UniaxialMaterial, Vector,
 };
 use feajs_elements::{
-    check_quad_geometry, check_tri_geometry, DispBeamColumn2D, ElasticBeamColumn2D,
-    ElasticBeamColumn3D, ForceBeamColumn2D, FourNodeQuad, IntegrationRule, Linear3D, Tri31, Truss,
-    ZeroLengthSection,
+    check_brick_geometry, check_quad_geometry, check_ssp_brick_geometry, check_tri_geometry, Brick,
+    DispBeamColumn2D, ElasticBeamColumn2D, ElasticBeamColumn3D, ForceBeamColumn2D, FourNodeQuad,
+    IntegrationRule, Linear3D, SspBrick, SspQuad, Tri31, Truss, ZeroLengthSection,
 };
 use feajs_numerics::SolverKind;
 
@@ -55,13 +55,14 @@ pub struct NodalLoad {
     pub values: Vec<f64>,
 }
 
-/// 单元荷载（M4-01）：`EleLoad` 在调用时换算为等价节点荷载并追加到所属 Plain 模式的 `loads`
+/// 单元荷载（M4）：`EleLoad` 在调用时换算为等价节点荷载并追加到所属 Plain 模式的 `loads`
 /// （因此自动参与 `load_factor · series.factor_at(t)`、`loadConst` 冻结、`load_p_into` 等全部路径）。
 #[derive(Clone, Debug, PartialEq)]
 pub enum EleLoad {
-    /// 体荷载：`values = [bx, by]`（2D；单位体积力）。
+    /// 体荷载：`values = [bx, by]`（2D）或 `[bx, by, bz]`（3D；单位体积力）。
     BodyForce { values: Vec<f64> },
-    /// 边荷载：`edge` = 1-based 边号（2D：1..=4 / 1..=3）；`values = [tx, ty]`（全局面力，2D 乘厚度）。
+    /// 边/面荷载：`edge` = 1-based 边/面号（2D 边 1..=4 / 1..=3；3D 面 1..=6）；
+    /// `values` 为全局面力（2D 乘厚度；3D 单位面积力）。
     SurfaceLoad { edge: usize, values: Vec<f64> },
 }
 
@@ -688,6 +689,113 @@ impl Session {
         }
         check_tri_geometry(tag, &coords)?;
         let el = Tri31::new(tag, nodes, thickness, form, material, ndm, ndf)?;
+        self.domain.add_element(Box::new(el))?;
+        self.next_elem_tag += 1;
+        Ok(tag)
+    }
+
+    /// 添加 `SSPquad` 4 节点单点稳定化平面连续体单元（M4-02；要求 `ndm = 2, ndf ≥ 2`；自动分配 tag）。
+    ///
+    /// `thickness > 0`；`form = PlaneStress | PlaneStrain`（`ThreeD` → `badArgs`）；`material` 为母本
+    /// （如 `ElasticIsotropic`），单积分点一份独立状态。节点须存在且按逆时针（CCW）编号
+    ///（`detJ > 0` 于全部 4 个 Gauss 点与 4 个角点），否则 `badArgs`。稳定化格式与 OpenSees 3.8
+    /// `SSPquad` 一致（见 `docs/specs/M4-02-3d-solid-ssp.md`）。
+    pub fn add_ssp_quad(
+        &mut self,
+        nodes: [Tag; 4],
+        thickness: f64,
+        form: StressForm,
+        material: Box<dyn NDMaterial>,
+    ) -> Result<Tag, FeaError> {
+        let (ndm, ndf) = (self.domain.ndm, self.domain.ndf);
+        if ndm != 2 || !(2..=6).contains(&ndf) {
+            return Err(FeaError::bad_args(format!(
+                "SSPquad requires ndm=2 and ndf in 2..=6 (model has ndm={ndm}, ndf={ndf})"
+            )));
+        }
+        let tag = self.next_elem_tag;
+        let mut coords = [[0.0f64; 2]; 4];
+        for (i, &nt) in nodes.iter().enumerate() {
+            let n = self.domain.node(nt)?;
+            if n.coords.len() < 2 {
+                return Err(FeaError::bad_args(format!(
+                    "SSPquad requires 2D nodes (node {nt} has {} coords)",
+                    n.coords.len()
+                )));
+            }
+            coords[i] = [n.coords[0], n.coords[1]];
+        }
+        check_quad_geometry(tag, &coords)?;
+        let el = SspQuad::new(tag, nodes, thickness, form, material, ndm, ndf)?;
+        self.domain.add_element(Box::new(el))?;
+        self.next_elem_tag += 1;
+        Ok(tag)
+    }
+
+    /// 添加 `Brick` 8 节点全积分六面体单元（M4-02；要求 `ndm = 3, ndf ∈ 3..=6`；自动分配 tag）。
+    ///
+    /// 节点顺序：底面 1-2-3-4 从 +z 俯视为逆时针，顶面 5-6-7-8 位于正上方（标准 hex8）；
+    /// 几何须 27 点规则格 + 8 个 Gauss 点 `detJ > 0`（否则 `badArgs`）；材料按 `ThreeD` 形式
+    /// 克隆为 8 个 GP 各一份独立状态。
+    pub fn add_brick(
+        &mut self,
+        nodes: [Tag; 8],
+        material: Box<dyn NDMaterial>,
+    ) -> Result<Tag, FeaError> {
+        let (ndm, ndf) = (self.domain.ndm, self.domain.ndf);
+        if ndm != 3 || !(3..=6).contains(&ndf) {
+            return Err(FeaError::bad_args(format!(
+                "Brick requires ndm=3 and ndf in 3..=6 (model has ndm={ndm}, ndf={ndf})"
+            )));
+        }
+        let tag = self.next_elem_tag;
+        let mut coords = [[0.0f64; 3]; 8];
+        for (i, &nt) in nodes.iter().enumerate() {
+            let n = self.domain.node(nt)?;
+            if n.coords.len() < 3 {
+                return Err(FeaError::bad_args(format!(
+                    "Brick requires 3D nodes (node {nt} has {} coords)",
+                    n.coords.len()
+                )));
+            }
+            coords[i] = [n.coords[0], n.coords[1], n.coords[2]];
+        }
+        check_brick_geometry(tag, &coords)?;
+        let el = Brick::new(tag, nodes, material, ndm, ndf)?;
+        self.domain.add_element(Box::new(el))?;
+        self.next_elem_tag += 1;
+        Ok(tag)
+    }
+
+    /// 添加 `SSPbrick` 8 节点单点稳定化六面体单元（M4-02；要求 `ndm = 3, ndf ∈ 3..=6`；自动分配 tag）。
+    ///
+    /// 节点顺序与 `Brick` 相同；几何校验同 `Brick`；材料按 `ThreeD` 形式克隆（单积分点一份状态）；
+    /// 稳定化格式与 OpenSees 3.8 `SSPbrick` 一致（见 `docs/specs/M4-02-3d-solid-ssp.md`）。
+    pub fn add_ssp_brick(
+        &mut self,
+        nodes: [Tag; 8],
+        material: Box<dyn NDMaterial>,
+    ) -> Result<Tag, FeaError> {
+        let (ndm, ndf) = (self.domain.ndm, self.domain.ndf);
+        if ndm != 3 || !(3..=6).contains(&ndf) {
+            return Err(FeaError::bad_args(format!(
+                "SSPbrick requires ndm=3 and ndf in 3..=6 (model has ndm={ndm}, ndf={ndf})"
+            )));
+        }
+        let tag = self.next_elem_tag;
+        let mut coords = [[0.0f64; 3]; 8];
+        for (i, &nt) in nodes.iter().enumerate() {
+            let n = self.domain.node(nt)?;
+            if n.coords.len() < 3 {
+                return Err(FeaError::bad_args(format!(
+                    "SSPbrick requires 3D nodes (node {nt} has {} coords)",
+                    n.coords.len()
+                )));
+            }
+            coords[i] = [n.coords[0], n.coords[1], n.coords[2]];
+        }
+        check_ssp_brick_geometry(tag, &coords)?;
+        let el = SspBrick::new(tag, nodes, material, ndm, ndf)?;
         self.domain.add_element(Box::new(el))?;
         self.next_elem_tag += 1;
         Ok(tag)

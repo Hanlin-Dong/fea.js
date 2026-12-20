@@ -7,6 +7,7 @@
 // M2-04: DispBeamColumn2D (fiber beam) + Legendre/Lobatto integration + CircPatch.
 // M3-07: 单元质量补全：ElasticBeamColumn3D / DispBeamColumn2D / ForceBeamColumn2D 的 rho/consistent。
 // M4-01: 2D 连续体：ElasticIsotropic + FourNodeQuad / Tri31 + eleLoad + stress/strain。
+// M4-02: 3D 实体：Brick / SSPbrick + SSPquad + 3D eleLoad + stress/strain。
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -104,6 +105,9 @@ const __addDispBeam2D = Model_.prototype.addDispBeam2D;
 const __addForceBeam2D = Model_.prototype.addForceBeam2D;
 const __addFourNodeQuad = Model_.prototype.addFourNodeQuad;
 const __addTri31 = Model_.prototype.addTri31;
+const __addSSPquad = Model_.prototype.addSSPquad;
+const __addBrick = Model_.prototype.addBrick;
+const __addSSPbrick = Model_.prototype.addSSPbrick;
 Model_.prototype.addElement = function (el) {
   const kind = el && el.kind;
   if (kind === "Truss") return __addTruss.call(this, el);
@@ -111,6 +115,9 @@ Model_.prototype.addElement = function (el) {
   if (kind === "ElasticBeamColumn3D") return __addBeam3D.call(this, el);
   if (kind === "FourNodeQuad") return __addFourNodeQuad.call(this, el);
   if (kind === "Tri31") return __addTri31.call(this, el);
+  if (kind === "SSPquad") return __addSSPquad.call(this, el);
+  if (kind === "Brick") return __addBrick.call(this, el);
+  if (kind === "SSPbrick") return __addSSPbrick.call(this, el);
   if (kind === "ZeroLengthSection") {
     const o = el.opts || {};
     if (!(o.i instanceof Node_) || !(o.j instanceof Node_)) {
@@ -170,7 +177,7 @@ import * as wasm from "./wasm-node/feajs_wasm.js";
 ${fixShim}
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, ElasticIsotropic, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, FourNodeQuad, Tri31, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version } = wasm;
+export const { Elastic, ElasticIsotropic, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
 `,
 );
@@ -184,7 +191,7 @@ ${fixShim}
 export { init };
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, ElasticIsotropic, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, FourNodeQuad, Tri31, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version } = wasm;
+export const { Elastic, ElasticIsotropic, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
 `,
 );
@@ -196,7 +203,7 @@ export declare function version(): string;
 export declare class Model {
   constructor(opts: { ndm: number; ndf: number });
   addNode(tag: number, ...coords: number[]): Node;
-  addElement(el: Truss | ElasticBeamColumn2D | ElasticBeamColumn3D | ZeroLengthSection | DispBeamColumn2D | ForceBeamColumn2D | FourNodeQuad | Tri31): ElementRef;
+  addElement(el: Truss | ElasticBeamColumn2D | ElasticBeamColumn3D | ZeroLengthSection | DispBeamColumn2D | ForceBeamColumn2D | FourNodeQuad | Tri31 | SSPquad | Brick | SSPbrick): ElementRef;
   plainPattern(series?: LinearSeries | ConstantSeries | Path | Trig): PlainPattern;
   analysis(kind: "static", opts?: { solver?: SolverName; integrator?: LoadControl | DisplacementControl; algorithm?: Linear | NewtonRaphson | ModifiedNewton }): Analysis;
   analysis(kind: "transient", opts: { dt: number; solver?: SolverName; integrator?: Newmark | HHT | TRBDF2; algorithm?: Linear | NewtonRaphson | ModifiedNewton }): Analysis;
@@ -340,6 +347,19 @@ export declare class Tri31 {
   readonly thickness: number;
   readonly kind: "Tri31";
 }
+export declare class SSPquad {
+  constructor(opts: { nodes: Node[]; material: ElasticIsotropic; thickness?: number; type?: "PlaneStress" | "PlaneStrain" });
+  readonly thickness: number;
+  readonly kind: "SSPquad";
+}
+export declare class Brick {
+  constructor(opts: { nodes: Node[]; material: ElasticIsotropic });
+  readonly kind: "Brick";
+}
+export declare class SSPbrick {
+  constructor(opts: { nodes: Node[]; material: ElasticIsotropic });
+  readonly kind: "SSPbrick";
+}
 export declare class Linear2D {
   constructor();
   readonly kind: "Linear2D";
@@ -435,7 +455,7 @@ export declare class ModifiedNewton {
 }
 export declare class PlainPattern {
   nodalLoad(node: Node, opts: { fx?: number; fy?: number; fz?: number; mx?: number; my?: number; mz?: number }): void;
-  eleLoad(el: ElementRef, opts: { type: "bodyForce"; values: number[] | Float64Array } | { type: "surfaceLoad"; edge: number; values: number[] | Float64Array }): void;
+  eleLoad(el: ElementRef, opts: { type: "bodyForce"; values: number[] | Float64Array } | { type: "surfaceLoad"; edge?: number; face?: number; values: number[] | Float64Array }): void;
 }
 export declare class Analysis {
   run(steps: number): { ok: true; steps: number; iterations: number[]; norms: number[]; time: number };

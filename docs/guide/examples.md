@@ -25,6 +25,8 @@ node examples/envelope_export.js
 node examples/element_mass_3d_fiber.js
 node examples/example6_1_solid_beam.js
 node examples/continuum_eleload.js
+node examples/example8_1_brick_cantilever.js
+node examples/continuum_3d_eleload.js
 ```
 
 | 示例 | 内容 | 测试（读同一个 golden） | golden |
@@ -50,6 +52,8 @@ node examples/continuum_eleload.js
 | [`element_mass_3d_fiber.js`](../../examples/element_mass_3d_fiber.js) | **M3-07** · 单元质量补全：`ElasticBeamColumn3D`（`rho` 集中 / 一致）+ 纤维梁 `DispBeamColumn2D` / `ForceBeamColumn2D`（`rho` 集中 / 一致） | `tests/js/l3_element_mass_completion.test.ts` | `tests/golden/L3_element_mass_completion.json` |
 | [`example6_1_solid_beam.js`](../../examples/example6_1_solid_beam.js) | **M4-01** · Example 6.1 · 2D 实体简支梁：`FourNodeQuad`（8×2，`PlaneStrain`）+ `ElasticIsotropic` + `ConstantSeries` 节点荷载 | `tests/js/l4_continuum_2d.test.ts` | `tests/golden/L4_continuum_2d.json` |
 | [`continuum_eleload.js`](../../examples/continuum_eleload.js) | **M4-01** · 2D 连续体 `eleLoad`（quad `bodyForce` + tri31 两边 `surfaceLoad`）+ `stress()/strain()` | `tests/js/l4_continuum_2d.test.ts` | `tests/golden/L4_continuum_2d.json` |
+| [`example8_1_brick_cantilever.js`](../../examples/example8_1_brick_cantilever.js) | **M4-02** · Example 8.1 · 3D 砖悬臂：`Brick`（2×2×6）+ `ElasticIsotropic` + `LinearSeries` 5 步 | `tests/js/l4_continuum_3d.test.ts` | `tests/golden/L4_continuum_3d.json` |
+| [`continuum_3d_eleload.js`](../../examples/continuum_3d_eleload.js) | **M4-02** · 3D 连续体 `eleLoad`（SSPbrick `bodyForce` + SSPquad `surfaceLoad edge` + Brick `surfaceLoad face`）+ `stress()/strain()` | `tests/js/l4_continuum_3d.test.ts` | `tests/golden/L4_continuum_3d.json` |
 
 ## 1. `example1_1.js` · 2D 三杆桁架
 
@@ -204,7 +208,19 @@ a.run(1);
 - **`continuum_eleload.js`**：畸变四边形 `bodyForce [1, 0.5]`（`el.stress()`/`strain()` 4 GP）+ 三角形
   `Tri31` 在 edge 2 / edge 3 上 `surfaceLoad`；打印位移、应力、应变。
 
-## 11. 这些数字怎么来的
+## 11. `example8_1_brick_cantilever.js` / `continuum_3d_eleload.js` · 3D 实体与 SSP（M4-02）
+
+- **Example 8.1**：3D 砖悬臂，范围 `[-1,1]×[-1,1]×[0,10]`，`2×2×6` 六面体网格（63 节点 / 24 单元），
+  `ElasticIsotropic(E=100, nu=0.25)`；z=0 面节点 1..9 全固定；节点 63 荷载 `(0.1, 0.1, 0)`，
+  `LinearSeries` 5 步（末步总荷载 `(0.5, 0.5, 0)`）。
+  - 端部节点 63 位移：`[9.803878e−1, 9.803878e−1, −2.919467e−1]`
+  - 反力总和：`[−0.5, −0.5, 0]`
+  - 单元 24 GP0 应力 `[σ11,σ22,σ33,τ12,τ23,τ31] = [7.339491e−2, 7.339491e−2, −1.093487e−1, −2.019607e−2, 1.915065e−1, 1.915065e−1]`
+- **`continuum_3d_eleload.js`**：`SSPbrick` 体荷载 `[1,2,−3]`（单点应力/应变 6 元）·
+  `SSPquad` 畸变四边形 `edge 2` `surfaceLoad [0.8,−0.6]`（PlaneStrain，t=1.2，3 元）·
+  `Brick` 畸变六面体 `face 2` `surfaceLoad [0.3,−0.4,0.5]`（GP0 应力/应变）。
+
+## 12. 这些数字怎么来的
 
 - `oracle/cases/L1_*.py` 用 OpenSeesPy 3.8.0 建同一个模型 → `oracle/gen.py` 写出 `tests/golden/*.json`（仅开发机，不入发布物）。
 - Rust 集成测试 `crates/feajs-api/tests/l1_*.rs` 与 JS 测试 `tests/js/l1_*.test.ts`（`pnpm test` / vitest）都读同一份 golden 做断言。

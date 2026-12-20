@@ -280,6 +280,51 @@ impl Model {
         })
     }
 
+    /// `m.addSSPquad(new SSPquad({...})) → ElementRef`（M4-02；facade 分派）
+    #[wasm_bindgen(js_name = addSSPquad)]
+    pub fn add_ssp_quad_el(&self, el: &SSPquad) -> Result<ElementRef, JsValue> {
+        let mat = el.mat.build().map_err(to_js_err)?;
+        let tag = self
+            .inner
+            .borrow_mut()
+            .add_ssp_quad(el.nodes, el.thickness, el.stress_form, mat)
+            .map_err(to_js_err)?;
+        Ok(ElementRef {
+            model: Rc::clone(&self.inner),
+            tag,
+        })
+    }
+
+    /// `m.addBrick(new Brick({...})) → ElementRef`（M4-02；facade 分派）
+    #[wasm_bindgen(js_name = addBrick)]
+    pub fn add_brick_el(&self, el: &Brick) -> Result<ElementRef, JsValue> {
+        let mat = el.mat.build().map_err(to_js_err)?;
+        let tag = self
+            .inner
+            .borrow_mut()
+            .add_brick(el.nodes, mat)
+            .map_err(to_js_err)?;
+        Ok(ElementRef {
+            model: Rc::clone(&self.inner),
+            tag,
+        })
+    }
+
+    /// `m.addSSPbrick(new SSPbrick({...})) → ElementRef`（M4-02；facade 分派）
+    #[wasm_bindgen(js_name = addSSPbrick)]
+    pub fn add_ssp_brick_el(&self, el: &SSPbrick) -> Result<ElementRef, JsValue> {
+        let mat = el.mat.build().map_err(to_js_err)?;
+        let tag = self
+            .inner
+            .borrow_mut()
+            .add_ssp_brick(el.nodes, mat)
+            .map_err(to_js_err)?;
+        Ok(ElementRef {
+            model: Rc::clone(&self.inner),
+            tag,
+        })
+    }
+
     /// `m.plainPattern(series?) → PlainPattern`
     ///
     /// `series` 可选：`new LinearSeries({factor?})`（默认）/ `ConstantSeries` / `Path` / `Trig`。
@@ -1577,7 +1622,7 @@ impl Truss {
 }
 
 // ---------------------------------------------------------------------------
-// 2D 连续体单元规格（M4-01）：FourNodeQuad / Tri31
+// 2D/3D 连续体单元规格（M4）：FourNodeQuad / Tri31 / SSPquad / Brick / SSPbrick
 // ---------------------------------------------------------------------------
 
 /// 连续体材料规格（M4-01：目前仅 `ElasticIsotropic`；从 JS 材料对象读取，`build()` 生成内核材料）。
@@ -1765,6 +1810,127 @@ impl Tri31 {
     #[wasm_bindgen(getter)]
     pub fn thickness(&self) -> f64 {
         self.thickness
+    }
+}
+
+/// `new SSPquad({ nodes: [n1,n2,n3,n4], material, thickness?, type? })` — 4 节点单点稳定化平面连续体规格对象（M4-02）。
+#[allow(non_camel_case_types)]
+#[wasm_bindgen]
+pub struct SSPquad {
+    nodes: [i32; 4],
+    thickness: f64,
+    stress_form: StressForm,
+    mat: NDMaterialSpec,
+}
+
+#[wasm_bindgen]
+impl SSPquad {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<SSPquad, JsValue> {
+        check_opts_keys(
+            &opts,
+            "SSPquad",
+            &["nodes", "material", "thickness", "type"],
+        )
+        .map_err(to_js_err)?;
+        let nodes_js = get_prop(&opts, "nodes").ok_or_else(|| {
+            to_js_err(FeaError::bad_args("SSPquad: option \"nodes\" is required"))
+        })?;
+        let nodes = node_array_from(&nodes_js, "SSPquad: nodes", 4).map_err(to_js_err)?;
+        let mat_js = get_prop(&opts, "material").ok_or_else(|| {
+            to_js_err(FeaError::bad_args(
+                "SSPquad: option \"material\" is required",
+            ))
+        })?;
+        let mat = NDMaterialSpec::from_js(&mat_js).map_err(to_js_err)?;
+        let thickness = parse_thickness(&opts, "SSPquad").map_err(to_js_err)?;
+        let (stress_form, _) = parse_stress_form(&opts, "SSPquad").map_err(to_js_err)?;
+        Ok(SSPquad {
+            nodes: [nodes[0], nodes[1], nodes[2], nodes[3]],
+            thickness,
+            stress_form,
+            mat,
+        })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "SSPquad".to_string()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn thickness(&self) -> f64 {
+        self.thickness
+    }
+}
+
+/// `new Brick({ nodes: [n1..n8], material })` — 8 节点全积分六面体规格对象（M4-02）。
+#[wasm_bindgen]
+pub struct Brick {
+    nodes: [i32; 8],
+    mat: NDMaterialSpec,
+}
+
+#[wasm_bindgen]
+impl Brick {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<Brick, JsValue> {
+        check_opts_keys(&opts, "Brick", &["nodes", "material"]).map_err(to_js_err)?;
+        let nodes_js = get_prop(&opts, "nodes")
+            .ok_or_else(|| to_js_err(FeaError::bad_args("Brick: option \"nodes\" is required")))?;
+        let nodes = node_array_from(&nodes_js, "Brick: nodes", 8).map_err(to_js_err)?;
+        let mat_js = get_prop(&opts, "material").ok_or_else(|| {
+            to_js_err(FeaError::bad_args("Brick: option \"material\" is required"))
+        })?;
+        let mat = NDMaterialSpec::from_js(&mat_js).map_err(to_js_err)?;
+        Ok(Brick {
+            nodes: [
+                nodes[0], nodes[1], nodes[2], nodes[3], nodes[4], nodes[5], nodes[6], nodes[7],
+            ],
+            mat,
+        })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "Brick".to_string()
+    }
+}
+
+/// `new SSPbrick({ nodes: [n1..n8], material })` — 8 节点单点稳定化六面体规格对象（M4-02）。
+#[allow(non_camel_case_types)]
+#[wasm_bindgen]
+pub struct SSPbrick {
+    nodes: [i32; 8],
+    mat: NDMaterialSpec,
+}
+
+#[wasm_bindgen]
+impl SSPbrick {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<SSPbrick, JsValue> {
+        check_opts_keys(&opts, "SSPbrick", &["nodes", "material"]).map_err(to_js_err)?;
+        let nodes_js = get_prop(&opts, "nodes").ok_or_else(|| {
+            to_js_err(FeaError::bad_args("SSPbrick: option \"nodes\" is required"))
+        })?;
+        let nodes = node_array_from(&nodes_js, "SSPbrick: nodes", 8).map_err(to_js_err)?;
+        let mat_js = get_prop(&opts, "material").ok_or_else(|| {
+            to_js_err(FeaError::bad_args(
+                "SSPbrick: option \"material\" is required",
+            ))
+        })?;
+        let mat = NDMaterialSpec::from_js(&mat_js).map_err(to_js_err)?;
+        Ok(SSPbrick {
+            nodes: [
+                nodes[0], nodes[1], nodes[2], nodes[3], nodes[4], nodes[5], nodes[6], nodes[7],
+            ],
+            mat,
+        })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "SSPbrick".to_string()
     }
 }
 
@@ -2181,6 +2347,11 @@ impl PlainPattern {
             to_js_err(FeaError::bad_args("eleLoad: option \"values\" is required"))
         })?;
         let values = to_f64_array(&values_js, "eleLoad: values")?;
+        if let Some((i, v)) = values.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+            return Err(to_js_err(FeaError::NonFinite(format!(
+                "eleLoad: values[{i}] = {v}"
+            ))));
+        }
         let load = match typ.as_str() {
             "bodyForce" => {
                 if get_prop(&opts, "edge").is_some() || get_prop(&opts, "face").is_some() {
@@ -2191,28 +2362,35 @@ impl PlainPattern {
                 EleLoad::BodyForce { values }
             }
             "surfaceLoad" => {
-                if get_prop(&opts, "face").is_some() {
-                    return Err(to_js_err(FeaError::bad_args(
-                        "eleLoad: 2D surfaceLoad uses \"edge\" (1-based), not \"face\"",
-                    )));
-                }
-                let edge_js = get_prop(&opts, "edge").ok_or_else(|| {
-                    to_js_err(FeaError::bad_args(
-                        "eleLoad: surfaceLoad requires option \"edge\" (1-based)",
-                    ))
+                // `edge`（2D 边）与 `face`（3D 面）同义且互斥；二选一必填（1-based 正整数）。
+                let edge_prop = get_prop(&opts, "edge");
+                let face_prop = get_prop(&opts, "face");
+                let (key, idx_js) = match (edge_prop, face_prop) {
+                    (Some(_), Some(_)) => {
+                        return Err(to_js_err(FeaError::bad_args(
+                            "eleLoad: surfaceLoad accepts either \"edge\" (2D) or \"face\" (3D), not both",
+                        )));
+                    }
+                    (Some(v), None) => ("edge", v),
+                    (None, Some(v)) => ("face", v),
+                    (None, None) => {
+                        return Err(to_js_err(FeaError::bad_args(
+                            "eleLoad: surfaceLoad requires option \"edge\" (2D, 1-based) or \"face\" (3D, 1-based)",
+                        )));
+                    }
+                };
+                let idx_f = idx_js.as_f64().ok_or_else(|| {
+                    to_js_err(FeaError::bad_args(format!(
+                        "eleLoad: option \"{key}\" must be an integer >= 1"
+                    )))
                 })?;
-                let edge_f = edge_js.as_f64().ok_or_else(|| {
-                    to_js_err(FeaError::bad_args(
-                        "eleLoad: option \"edge\" must be an integer >= 1",
-                    ))
-                })?;
-                if !edge_f.is_finite() || edge_f.fract() != 0.0 || edge_f < 1.0 {
+                if !idx_f.is_finite() || idx_f.fract() != 0.0 || idx_f < 1.0 {
                     return Err(to_js_err(FeaError::bad_args(format!(
-                        "eleLoad: option \"edge\" must be an integer >= 1, got {edge_f}"
+                        "eleLoad: option \"{key}\" must be an integer >= 1, got {idx_f}"
                     ))));
                 }
                 EleLoad::SurfaceLoad {
-                    edge: edge_f as usize,
+                    edge: idx_f as usize,
                     values,
                 }
             }

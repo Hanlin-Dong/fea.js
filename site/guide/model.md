@@ -18,8 +18,8 @@ const m = new Model({ ndm: 2, ndf: 2 });
 | 方法 | 返回 | 说明 / 错误 |
 |---|---|---|
 | `addNode(tag, ...coords)` | `Node` | `coords` 个数必须 = `ndm`。重复 tag → `badArgs`；坐标 `NaN`/`Inf` → `nonFinite` |
-- `addElement(spec)` | `ElementRef` | `spec` 可为 `new Truss({...})` / `new ElasticBeamColumn2D({...})` / `new ElasticBeamColumn3D({...})` / `new ZeroLengthSection({...})` / `new DispBeamColumn2D({...})` / `new ForceBeamColumn2D({...})` / `new FourNodeQuad({...})` / `new Tri31({...})`（按 `spec.kind` 分派；未知 kind → `badArgs`）；单元 tag 自动分配（1,2,3…）；引用的节点必须已存在（`notFound`） |
-| `plainPattern(series?)` | `PlainPattern` | 新建一个 Plain 荷载模式；`series` 可选 `new LinearSeries({factor?})`（默认）/ `new ConstantSeries({factor?})` / `new Path({...})` / `new Trig({...})`；`PlainPattern` 有 `nodalLoad(node, opts)` 与 `eleLoad(el, opts)`（连续体体/边荷载） |
+- `addElement(spec)` | `ElementRef` | `spec` 可为 `new Truss({...})` / `new ElasticBeamColumn2D({...})` / `new ElasticBeamColumn3D({...})` / `new ZeroLengthSection({...})` / `new DispBeamColumn2D({...})` / `new ForceBeamColumn2D({...})` / `new FourNodeQuad({...})` / `new Tri31({...})` / `new SSPquad({...})` / `new Brick({...})` / `new SSPbrick({...})`（按 `spec.kind` 分派；未知 kind → `badArgs`）；单元 tag 自动分配（1,2,3…）；引用的节点必须已存在（`notFound`） |
+| `plainPattern(series?)` | `PlainPattern` | 新建一个 Plain 荷载模式；`series` 可选 `new LinearSeries({factor?})`（默认）/ `new ConstantSeries({factor?})` / `new Path({...})` / `new Trig({...})`；`PlainPattern` 有 `nodalLoad(node, opts)` 与 `eleLoad(el, opts)`（连续体体/边/面荷载，2D 用 `edge`、3D 用 `face`，二者同义互斥） |
 | `analysis(kind, opts?)` | `Analysis` | `"static"`（静力）或 `"transient"`（动力时程，需 `dt`）；`opts = { solver?, integrator?, algorithm?, dt? }`，见 [分析](analysis.md) |
 | `rayleigh(opts)` | `void` | Rayleigh 阻尼 `C = alphaM·M + betaK·K_t + betaKinit·K_0 + betaKcomm·K_c`（`K_t` 当前切线、`K_0` 段首切线、`K_c` 上一收敛步切线）。`{ alphaM?, betaK?, betaKinit?, betaKcomm? }` 缺省 0、均须 `≥ 0`；每次调用重置 `K_0`/`K_c`（开新段） |
 | `uniformExcitation(opts)` | `void` | 地震动激励：`{ direction, series }`；等效荷载 `P_eff(t) = −a_g(t)·(M·r_dir)`；可多次叠加 |
