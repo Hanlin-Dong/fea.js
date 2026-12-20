@@ -8,6 +8,7 @@
 
 pub mod classes;
 mod convert;
+pub mod js_material;
 
 pub use classes::{
     Analysis, Brick, Concrete01, Concrete02, ConstantSeries, DisplacementControl, Elastic,
@@ -17,6 +18,7 @@ pub use classes::{
     PDelta2D, Path, PlainPattern, Recorder, SSPbrick, SSPquad, ShellMITC4, Steel01, Steel02, Tri31,
     Trig, Truss, HHT, TRBDF2,
 };
+pub use js_material::register_uniaxial_material;
 use wasm_bindgen::prelude::*;
 
 /// fea.js 的版本号（来自 Cargo.toml）。

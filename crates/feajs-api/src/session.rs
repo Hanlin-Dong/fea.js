@@ -10,8 +10,8 @@ use feajs_analysis::{
     TransientIntegrator, Trbdf2State,
 };
 use feajs_core::{
-    Domain, ElemCtx, FeaError, FxHashMap, Linear, NDMaterial, Section2D, StressForm, Tag,
-    TimeSeries, UniaxialMaterial, Vector,
+    Domain, ElemCtx, FeaError, FxHashMap, Linear, NDMaterial, Params, Registry, Section2D,
+    StressForm, Tag, TimeSeries, UniaxialMaterial, Vector,
 };
 use feajs_elements::{
     check_brick_geometry, check_quad_geometry, check_shell_geometry, check_ssp_brick_geometry,
@@ -291,12 +291,19 @@ pub struct Session {
     /// Rayleigh `betaKcomm` 的 `K_c` 缓存（M3-05）：上一收敛步（或段首）切线；`None` = 步前装配。
     /// 每成功时程步后刷新；`set_rayleigh` / `set_rayleigh_full` 重置。
     pub rayleigh_kc: Option<Vec<(usize, usize, f64)>>,
+    /// 实例级材料注册表（M6-01）：`new` 默认装入全部内置材料；可经 `registry_mut` 追加/替换。
+    pub registry: Registry,
     next_elem_tag: Tag,
 }
 
 impl Session {
-    /// 新建模型（`ndm` 1..=3，`ndf` 1..=6）。
+    /// 新建模型（`ndm` 1..=3，`ndf` 1..=6）；材料注册表默认含全部内置材料。
     pub fn new(ndm: usize, ndf: usize) -> Result<Self, FeaError> {
+        Self::with_registry(ndm, ndf, feajs_materials::builtin_registry())
+    }
+
+    /// 新建模型并指定材料注册表（测试/插件场景：可先注册自定义材料再交给会话）。
+    pub fn with_registry(ndm: usize, ndf: usize, registry: Registry) -> Result<Self, FeaError> {
         Ok(Self {
             domain: Domain::new(ndm, ndf)?,
             patterns: Vec::new(),
@@ -308,8 +315,33 @@ impl Session {
             trbdf2: Trbdf2State::default(),
             rayleigh_k0: None,
             rayleigh_kc: None,
+            registry,
             next_elem_tag: 1,
         })
+    }
+
+    /// 材料注册表只读视图（M6-01）。
+    pub fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
+    /// 材料注册表可变视图（M6-01：运行时追加自定义材料工厂）。
+    pub fn registry_mut(&mut self) -> &mut Registry {
+        &mut self.registry
+    }
+
+    /// 按注册表名称 + 参数创建单轴材料（M6-01）。错误语义见 `Registry::create_uniaxial`。
+    pub fn make_uniaxial(
+        &self,
+        name: &str,
+        params: &Params,
+    ) -> Result<Box<dyn UniaxialMaterial>, FeaError> {
+        self.registry.create_uniaxial(name, params)
+    }
+
+    /// 按注册表名称 + 参数创建连续体（ND）材料（M6-01）。
+    pub fn make_nd(&self, name: &str, params: &Params) -> Result<Box<dyn NDMaterial>, FeaError> {
+        self.registry.create_nd(name, params)
     }
 
     /// `addNode(tag, ...coords)`。

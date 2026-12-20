@@ -29,6 +29,7 @@
 | [`continuum_3d_eleload.js`](continuum_3d_eleload.js) | **M4-02** · 3D 连续体 `eleLoad`（SSPbrick `bodyForce` + SSPquad `surfaceLoad edge` + Brick `surfaceLoad face`）+ `stress()/strain()` | `tests/js/l4_continuum_3d.test.ts` | `tests/golden/L4_continuum_3d.json` |
 | [`example7_1_shell.js`](example7_1_shell.js) | **M4-03** · Example 7.1 · 3D 曲面壳屋顶：`ShellMITC4`（8×2，27 节点 / 16 单元）+ `ElasticMembranePlateSection` + `LinearSeries` 5 步 | `tests/js/l4_shell.test.ts` | `tests/golden/L4_shell.json` |
 | [`shell_wall_diaphragm.js`](shell_wall_diaphragm.js) | **M4-03** · 壳剪力墙 + `rigidDiaphragm`（direction=2，xz 平面）：顶层 3 节点刚性隔板，主从位移关系与反力平衡 | `tests/js/l4_shell_wall.test.ts` | `tests/golden/L4_shell.json` |
+| [`js_material_damper.js`](js_material_damper.js) | **M6-01** · `registerUniaxialMaterial`：JS class 自定义单轴材料 `MyDamper`（弹性-理想塑性）→ `Truss` 循环 5 步对照解析 + `FiberSection`/`DispBeamColumn2D` 悬臂 pushover 10 步 | `tests/js/m6_js_material.test.ts` | —（解析值） |
 
 ## 运行
 
@@ -62,6 +63,7 @@ node examples/example8_1_brick_cantilever.js
 node examples/continuum_3d_eleload.js
 node examples/example7_1_shell.js
 node examples/shell_wall_diaphragm.js
+node examples/js_material_damper.js
 ```
 
 ## 预期输出
@@ -278,4 +280,30 @@ slave  node 7 disp                  : [2.752178e-2, -3.015050e+0, 1.295225e-2, 2
 slave  node 9 disp                  : [2.752178e-2, -1.299121e+0, -1.295225e-2, 1.234215e+0, 1.295225e-2, 7.051707e-1]
 reaction sum [Fx Fy Fz Mx My Mz]       : [-1.000000e+0, 3.000000e-1, 1.457168e-16, -6.000000e-1, -2.913907e-1, -3.368676e-2]   (total load = [1, -0.3, 0, 0, 0, 0])
 element 1 force (first 6)              : [-3.464955e-1, 1.728488e-1, -9.055652e-1, -2.098911e-1, -4.902888e-2, 2.121836e-2]
+```
+
+```text
+$ node examples/js_material_damper.js
+registered MyDamper (E, Fy) as JS uniaxial material
+
+Truss cyclic (E=1000, Fy=10, εy=0.01, A=1, L=1):
+step   du        ux        N(calc)   N(exact)  iterations
+   1     0.005   0.005000     5.0000        5.0  [1]
+   2     0.005   0.010000    10.0000       10.0  [1]
+   3     0.010   0.020000    10.0000       10.0  [0]
+   4    -0.015   0.005000    -5.0000       -5.0  [1]
+   5    -0.015  -0.010000   -10.0000      -10.0  [1]
+
+Fiber cantilever pushover (L=10, RectPatch ny=4 MyDamper E=1000 Fy=5):
+step   uy        baseFX    baseM     iters
+   1   0.050000    -0.0000    -1.8750  [1]
+   2   0.100000    -0.0000    -3.7500  [1]
+   4   0.200000     0.0000    -7.3594  [2]
+   5   0.250000     0.0000    -8.7626  [2]
+   6   0.300000    -0.0000    -9.3865  [2]
+   8   0.400000    -0.0000   -10.4968  [2]
+  10   0.500000    -0.0000   -11.4508  [3]
+final tip uy = 0.500000, base shear = -0.0000, base moment = -11.4508
+
+OK: JS class material solved both Truss and fiber-section cantilever.
 ```

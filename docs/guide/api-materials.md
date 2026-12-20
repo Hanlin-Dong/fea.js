@@ -263,6 +263,82 @@ const c = new Truss({ i: n1, j: n2, A: 4, material: new Concrete01({ fpc: -4, ep
 
 > 两个单元各自持有一份材料克隆；`e1` 的应变/塑性状态不会污染 `e2`。
 
+## 自定义单轴材料（JS 类注册）
+
+不需要改 Rust / 编译 wasm：用 `registerUniaxialMaterial(name, proto)` 注册一个**原型对象**，之后在
+模型里用材料规格 `{ kind: "<注册名>", ...参数 }` 即可（`Truss` 与 `FiberSection` 的
+`RectPatch` / `CircPatch` / `StraightLayer` 都接受）。
+
+```js
+import {
+  registerUniaxialMaterial, Model, Truss, NewtonRaphson, DisplacementControl,
+} from "fea.js";
+
+// 弹性-理想塑性 MyDamper：状态全部存于实例自有属性（方法以 this = 实例 调用）
+const MyDamperProto = {
+  trial: 0, commitStrain: 0, epsP: 0, commitEpsP: 0, sig: 0, tan: 0, commitTan: 0,
+  setTrialStrain(strain, rate) {
+    this.trial = strain;
+    let sig = this.E * (strain - this.epsP);
+    let tan = this.E;
+    if (sig > this.Fy) { sig = this.Fy; this.epsP = strain - this.Fy / this.E; tan = 0; }
+    else if (sig < -this.Fy) { sig = -this.Fy; this.epsP = strain + this.Fy / this.E; tan = 0; }
+    this.sig = sig; this.tan = tan;
+  },
+  stress() { return this.sig; },
+  tangent() { return this.tan; },
+  commit() { this.commitStrain = this.trial; this.commitEpsP = this.epsP; this.commitTan = this.tan; },
+  revert() { this.trial = this.commitStrain; this.epsP = this.commitEpsP; this.tan = this.commitTan; },
+  clone() { const c = Object.create(MyDamperProto); Object.assign(c, this); return c; },
+};
+
+registerUniaxialMaterial("MyDamper", MyDamperProto);
+
+const m = new Model({ ndm: 2, ndf: 2 });
+const n1 = m.addNode(1, 0, 0), n2 = m.addNode(2, 1, 0);
+n1.fix("all"); n2.fix("uy");
+const el = m.addElement(
+  new Truss({ i: n1, j: n2, A: 1, material: { kind: "MyDamper", E: 1000, Fy: 10 } }),
+);
+m.plainPattern().nodalLoad(n2, { fx: 1 });
+const an = m.analysis("static", {
+  integrator: new DisplacementControl({ node: n2, dof: "ux", step: 0.01 }),
+  algorithm: new NewtonRaphson({ tol: 1e-9, maxIter: 30 }),
+});
+an.run(2);
+console.log(el.axialForce());   // 屈服后 ≈ 10
+```
+
+**必需方法**（都必须是函数，缺失 → `FeaError("badArgs")` 并列出方法名）：
+
+| 方法 | 说明 |
+|---|---|
+| `setTrialStrain(strain, rate)` | 设 trial 应变 `strain` 与速率 `rate`，刷新应力/切线；抛异常 → `FeaError("other")` |
+| `stress()` | 当前 trial 应力 |
+| `tangent()` | 当前切线刚度 |
+| `commit()` | 提交当前 trial 状态 |
+| `revert()` | 回滚到上次提交状态（对应「revert to last commit」） |
+
+**可选方法**：`getStrain()`（缺省由宿主记录最近 trial 应变）、`initialTangent()`（缺省用
+`tangent()`）、`revertToStart()`（缺省仅清零宿主记录应变）、`clone()`（缺省按浅拷贝克隆实例：
+`Object.create(proto)` + 复制实例自有可枚举属性）。
+
+**约定与限制**
+
+- 实例由 `Object.create(proto)` 创建，材料规格中除 `kind` 外的自有可枚举属性**浅拷贝**到实例
+  （数值/字符串/数组/对象按值或引用拷贝；数组共享引用，需要独立副本请在 `clone()` 内深拷贝）。
+- 方法以 `this = 实例` 调用；**状态必须写在 `this` 的自有属性上**（不要放在共享的 `proto` 上），
+  否则多纤维/多单元会串状态。
+- 每个 `Truss` / 纤维单元在 `addElement` 时各自实例化或 `clone()` 一份材料，互不影响。
+- 注册名必须非空且不得与内置材料或已注册名称重名；`proto` 必须是非 `null`、非数组对象。
+- 错误映射：`setTrialStrain` / `commit` / `revert` / `revertToStart` 抛异常 → `FeaError("other")`
+  （消息含材料名与异常信息）；`stress()` / `tangent()` 抛异常或返回非数值 → `NaN`（下游以
+  `nonFinite` / 不收敛报错）；`clone()` 抛异常或返回非法对象时退化为浅拷贝。
+- 性能：每次材料调用都跨越 wasm↔JS 边界，教学/原型适用；性能敏感模型请用内置材料。
+  JS 层不是安全边界；仅支持单轴材料（连续体材料用 `ElasticIsotropic`）。
+- 完整示例见 [`examples/js_material_damper.js`](../../examples/js_material_damper.js)
+  （`Truss` 循环 + 纤维悬臂梁 pushover）。
+
 ## 还没做的（M2 之后）
 
 - `Hysteretic`（三线性骨架 + 捏缩/损伤）→ backlog

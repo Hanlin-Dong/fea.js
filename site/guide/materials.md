@@ -160,3 +160,64 @@ new Concrete02({ fpc: -4, epsc0: -0.002, fpcu: -0.5, epsU: -0.02 });   // lambda
 - 想模拟「混凝土 + 钢筋」的受拉贡献，也可把钢筋纤维单独建成 `Steel01` / `Steel02` 层。
 
 getters：`fpc` · `epsc0` · `fpcu` · `epsU` · `lambda` · `ft` · `Ets` · `kind = "Concrete02"`。
+
+## 自定义单轴材料（JS 类注册）
+
+不写 Rust、不重新编译 wasm：用 `registerUniaxialMaterial(name, proto)` 注册原型对象，之后在模型里用
+材料规格 `{ kind: "<注册名>", ...参数 }`（可用于 `Truss` 与 `FiberSection` 的 `RectPatch` /
+`CircPatch` / `StraightLayer`）。
+
+```js
+import { registerUniaxialMaterial, Model, Truss, NewtonRaphson, DisplacementControl } from "fea.js";
+
+const MyDamperProto = {
+  trial: 0, commitStrain: 0, epsP: 0, commitEpsP: 0, sig: 0, tan: 0, commitTan: 0,
+  setTrialStrain(strain) {
+    this.trial = strain;
+    const e = this.E, fy = this.Fy;
+    let sig = e * (strain - this.epsP), tan = e;
+    if (sig > fy) { sig = fy; this.epsP = strain - fy / e; tan = 0; }
+    else if (sig < -fy) { sig = -fy; this.epsP = strain + fy / e; tan = 0; }
+    this.sig = sig; this.tan = tan;
+  },
+  stress() { return this.sig; },
+  tangent() { return this.tan; },
+  commit() { this.commitStrain = this.trial; this.commitEpsP = this.epsP; this.commitTan = this.tan; },
+  revert() { this.trial = this.commitStrain; this.epsP = this.commitEpsP; this.tan = this.commitTan; },
+  clone() { const c = Object.create(MyDamperProto); Object.assign(c, this); return c; },
+};
+
+registerUniaxialMaterial("MyDamper", MyDamperProto);
+
+const m = new Model({ ndm: 2, ndf: 2 });
+const n1 = m.addNode(1, 0, 0), n2 = m.addNode(2, 1, 0);
+n1.fix("all"); n2.fix("uy");
+const el = m.addElement(
+  new Truss({ i: n1, j: n2, A: 1, material: { kind: "MyDamper", E: 1000, Fy: 10 } }),
+);
+m.plainPattern().nodalLoad(n2, { fx: 1 });
+const an = m.analysis("static", {
+  integrator: new DisplacementControl({ node: n2, dof: "ux", step: 0.01 }),
+  algorithm: new NewtonRaphson({ tol: 1e-9, maxIter: 30 }),
+});
+an.run(2);
+console.log(el.axialForce());   // 屈服后 ≈ 10
+```
+
+**必需方法**：`setTrialStrain(strain, rate)` · `stress()` · `tangent()` · `commit()` · `revert()`
+（均为函数；缺失 → `FeaError("badArgs")` 并列出缺失方法名）。
+**可选方法**：`getStrain()` · `initialTangent()` · `revertToStart()` · `clone()`
+（`clone` 缺省按浅拷贝克隆实例；`getStrain` 缺省由宿主记录最近 trial 应变；`initialTangent` 缺省用
+`tangent()`）。
+
+**约定与错误**
+
+- 实例由 `Object.create(proto)` 创建，材料规格中除 `kind` 外的自有可枚举属性浅拷贝到实例（数组/对象
+  为引用共享；需要独立副本请在 `clone()` 内深拷贝）。方法以 `this = 实例` 调用，状态必须写在
+  `this` 的自有属性上（不要放在共享的 `proto` 上）。
+- 注册名必须非空且不得与内置或已注册名称重名；`proto` 必须是非 `null`、非数组对象。
+- JS 方法抛异常 → `FeaError("other")`（`setTrialStrain` / `commit` / `revert` / `revertToStart`；
+  消息含材料名与异常信息）；`stress()` / `tangent()` 抛异常或非数值 → `NaN`（下游 `nonFinite` /
+  不收敛）；`clone()` 抛异常或返回非法对象时退化为浅拷贝，不 panic。
+- 性能：每次材料调用跨越 wasm↔JS 边界，教学/原型适用；性能敏感模型请用内置材料。仅支持单轴材料。
+- 完整示例见仓库 `examples/js_material_damper.js`（`Truss` 循环 + 纤维悬臂梁 pushover）。

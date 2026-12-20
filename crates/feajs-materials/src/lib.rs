@@ -9,6 +9,7 @@ pub mod concrete02;
 pub mod elastic_isotropic;
 pub mod elastic_pp;
 pub mod fiber_section;
+pub mod registry;
 pub mod steel01;
 pub mod steel02;
 pub mod uniaxial;
@@ -20,6 +21,7 @@ pub use elastic_pp::ElasticPP;
 pub use fiber_section::{
     circ_patch_fibers, rect_patch_fibers, straight_layer_fibers, FiberInput, FiberSection2D,
 };
+pub use registry::builtin_registry;
 pub use steel01::Steel01;
 pub use steel02::Steel02;
 pub use uniaxial::Elastic;

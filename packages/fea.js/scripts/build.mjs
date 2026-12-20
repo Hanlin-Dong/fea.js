@@ -196,7 +196,7 @@ __registerFacadeClasses();
 export const init = async () => {};
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version } = wasm;
+export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version, registerUniaxialMaterial } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
 `,
 );
@@ -215,7 +215,7 @@ export async function init(...args) {
 }
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version } = wasm;
+export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version, registerUniaxialMaterial } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
 `,
 );
@@ -226,6 +226,17 @@ writeFileSync(
 /** 浏览器入口：加载并初始化 wasm；node 入口为异步 no-op（同构脚本统一 await init()）。 */
 export declare function init(input?: any): Promise<any>;
 export declare function version(): string;
+/**
+ * 注册 JS class 单轴材料（材料规格 { kind: "<name>", ...参数 } 即可使用）。
+ *
+ * proto 必须是对象（非 null/数组），包含必需方法（均为函数）：
+ * setTrialStrain(strain, rate) · stress() · tangent() · commit() · revert()。
+ * 可选方法：getStrain() · initialTangent() · revertToStart() · clone()（缺省按浅拷贝克隆）。
+ * 方法以 this = 材料实例 调用；实例由 Object.create(proto) 创建，并浅拷贝材料规格中除 kind
+ * 外的自有可枚举属性（数组/对象为引用共享，需要深拷贝请实现 clone()）；状态应存于实例自有属性。
+ * name 非空且不得与内置材料或已注册名称重名；缺失必需方法 / 非法 proto → FeaError("badArgs")。
+ */
+export declare function registerUniaxialMaterial(name: string, proto: Record<string, any>): void;
 export declare class Model {
   constructor(opts: { ndm: number; ndf: number });
   addNode(tag: number, ...coords: number[]): Node;
@@ -328,16 +339,23 @@ export declare class Concrete02 {
   readonly Ets: number;
   readonly kind: "Concrete02";
 }
+/** 自定义 JS 单轴材料规格（registerUniaxialMaterial 注册的 kind + 数值/其它参数）。 */
+export interface CustomUniaxialMaterial {
+  kind: string;
+  [key: string]: any;
+}
+/** 可传给 Truss / RectPatch / StraightLayer / CircPatch 的单轴材料规格。 */
+export type UniaxialMaterialSpec = Elastic | Steel01 | Steel02 | ElasticPP | Concrete01 | Concrete02 | CustomUniaxialMaterial;
 export declare class RectPatch {
-  constructor(opts: { yI: number; zI: number; yJ: number; zJ: number; ny: number; nz: number; material: Elastic | Steel01 | Steel02 | ElasticPP | Concrete01 | Concrete02 });
+  constructor(opts: { yI: number; zI: number; yJ: number; zJ: number; ny: number; nz: number; material: UniaxialMaterialSpec });
   readonly kind: "RectPatch";
 }
 export declare class StraightLayer {
-  constructor(opts: { n: number; area: number; y: number | number[]; z: number | number[]; material: Elastic | Steel01 | Steel02 | ElasticPP | Concrete01 | Concrete02 });
+  constructor(opts: { n: number; area: number; y: number | number[]; z: number | number[]; material: UniaxialMaterialSpec });
   readonly kind: "StraightLayer";
 }
 export declare class CircPatch {
-  constructor(opts: { nCirc: number; nRad: number; yCenter: number; zCenter: number; intRad: number; extRad: number; material: Elastic | Steel01 | Steel02 | ElasticPP | Concrete01 | Concrete02 });
+  constructor(opts: { nCirc: number; nRad: number; yCenter: number; zCenter: number; intRad: number; extRad: number; material: UniaxialMaterialSpec });
   readonly kind: "CircPatch";
 }
 export declare class FiberSection {
@@ -371,7 +389,7 @@ export declare class PDelta2D {
   readonly kind: "PDelta2D";
 }
 export declare class Truss {
-  constructor(opts: { i: Node; j: Node; A: number; material: Elastic | Steel01 | Steel02 | ElasticPP | Concrete01 | Concrete02; rho?: number; consistent?: boolean });
+  constructor(opts: { i: Node; j: Node; A: number; material: UniaxialMaterialSpec; rho?: number; consistent?: boolean });
   readonly rho: number;
   readonly consistent: boolean;
   readonly kind: "Truss";

@@ -18,8 +18,8 @@ use feajs_api::{
     TransientIntegrator,
 };
 use feajs_core::{
-    Constant as CoreConstant, FeaError, Linear as CoreLinear, NDMaterial, Path as CorePath,
-    TimeSeries, Trig as CoreTrig, UniaxialMaterial,
+    params_from_pairs, Constant as CoreConstant, FeaError, Linear as CoreLinear, NDMaterial,
+    Params, Path as CorePath, TimeSeries, Trig as CoreTrig, UniaxialMaterial,
 };
 use feajs_materials::{
     circ_patch_fibers, rect_patch_fibers, straight_layer_fibers, Concrete01 as CoreConcrete01,
@@ -1399,46 +1399,15 @@ impl Steel02 {
 // Truss
 // ---------------------------------------------------------------------------
 
-/// 材料规格（从 JS 材料对象按 `kind` 读出，`build()` 生成内核材料）。
+/// 材料规格（从 JS 材料对象按 `kind` 读出；`build()` 生成内核材料）。
+///
+/// 内置材料经 `feajs_materials::builtin_registry()`（线程局部缓存）按统一参数键创建；
+/// 非内置但已在 JS 注册表登记的 `kind` 走 [`MatSpec::Custom`]（M6-01
+/// `fea.registerUniaxialMaterial`），规格对象原样保留供 `Object.create(proto)` + 属性拷贝。
 #[derive(Clone, Debug)]
 enum MatSpec {
-    Elastic {
-        e: f64,
-    },
-    Steel01 {
-        fy: f64,
-        e: f64,
-        b: f64,
-    },
-    Concrete01 {
-        fpc: f64,
-        epsc0: f64,
-        fpcu: f64,
-        epsu: f64,
-    },
-    Concrete02 {
-        fpc: f64,
-        epsc0: f64,
-        fpcu: f64,
-        epsu: f64,
-        lambda: f64,
-        ft: f64,
-        ets: f64,
-    },
-    ElasticPP {
-        e: f64,
-        epsy_p: f64,
-        epsy_n: f64,
-        eps0: f64,
-    },
-    Steel02 {
-        fy: f64,
-        e: f64,
-        b: f64,
-        r0: f64,
-        cr1: f64,
-        cr2: f64,
-    },
+    Builtin { kind: String, params: Params },
+    Custom { name: String, spec: JsValue },
 }
 
 impl MatSpec {
@@ -1450,125 +1419,104 @@ impl MatSpec {
                     "material: expected Elastic / Steel01 / Steel02 / Concrete01 / Concrete02 / ElasticPP",
                 )
             })?;
-        Ok(match kind.as_str() {
+        let params: Params = match kind.as_str() {
             "Elastic" => {
                 let e = get_f64(v, "E")?;
-                CoreElastic::new(e)?;
-                MatSpec::Elastic { e }
+                params_from_pairs(&[("E", e)])
             }
             "Steel01" => {
                 let fy = get_f64(v, "Fy")?;
                 let e = get_f64(v, "E")?;
                 let b = get_f64(v, "b")?;
-                CoreSteel01::new(fy, e, b)?;
-                MatSpec::Steel01 { fy, e, b }
+                params_from_pairs(&[("Fy", fy), ("E", e), ("b", b)])
             }
             "Concrete01" => {
                 let fpc = get_f64(v, "fpc")?;
                 let epsc0 = get_f64(v, "epsc0")?;
                 let fpcu = get_f64(v, "fpcu")?;
                 let epsu = get_f64(v, "epsU")?;
-                CoreConcrete01::new(fpc, epsc0, fpcu, epsu)?;
-                MatSpec::Concrete01 {
-                    fpc,
-                    epsc0,
-                    fpcu,
-                    epsu,
-                }
+                params_from_pairs(&[
+                    ("fpc", fpc),
+                    ("epsc0", epsc0),
+                    ("fpcu", fpcu),
+                    ("epsU", epsu),
+                ])
             }
             "Concrete02" => {
                 let fpc = get_f64(v, "fpc")?;
                 let epsc0 = get_f64(v, "epsc0")?;
                 let fpcu = get_f64(v, "fpcu")?;
                 let epsu = get_f64(v, "epsU")?;
-                let lambda = opt_f64(v, "lambda")?.unwrap_or(0.1);
-                let ft = opt_f64(v, "ft")?.unwrap_or(0.1 * fpc.abs());
-                let ets = opt_f64(v, "Ets")?.unwrap_or(0.1 * fpc.abs() / epsc0.abs());
-                CoreConcrete02::new(fpc, epsc0, fpcu, epsu, lambda, ft, ets)?;
-                MatSpec::Concrete02 {
-                    fpc,
-                    epsc0,
-                    fpcu,
-                    epsu,
-                    lambda,
-                    ft,
-                    ets,
+                let mut p = params_from_pairs(&[
+                    ("fpc", fpc),
+                    ("epsc0", epsc0),
+                    ("fpcu", fpcu),
+                    ("epsU", epsu),
+                ]);
+                // 可选参数：仅当用户给出时传入（缺省由内置工厂按既有规则计算）
+                if let Some(lambda) = opt_f64(v, "lambda")? {
+                    p.insert("lambda".to_string(), lambda);
                 }
+                if let Some(ft) = opt_f64(v, "ft")? {
+                    p.insert("ft".to_string(), ft);
+                }
+                if let Some(ets) = opt_f64(v, "Ets")? {
+                    p.insert("Ets".to_string(), ets);
+                }
+                p
             }
             "ElasticPP" => {
                 let e = get_f64(v, "E")?;
                 let epsy_p = get_f64(v, "epsyP")?;
                 let epsy_n = get_f64(v, "epsyN")?;
-                let eps0 = opt_f64(v, "eps0")?.unwrap_or(0.0);
-                let m = CoreElasticPP::new(e, epsy_p, epsy_n, eps0)?;
-                MatSpec::ElasticPP {
-                    e,
-                    epsy_p,
-                    epsy_n: m.epsy_n(),
-                    eps0,
+                let mut p = params_from_pairs(&[("E", e), ("epsyP", epsy_p), ("epsyN", epsy_n)]);
+                if let Some(eps0) = opt_f64(v, "eps0")? {
+                    p.insert("eps0".to_string(), eps0);
                 }
+                p
             }
             "Steel02" => {
                 let fy = get_f64(v, "Fy")?;
                 let e = get_f64(v, "E")?;
                 let b = get_f64(v, "b")?;
-                let r0 = opt_f64(v, "R0")?.unwrap_or(15.0);
-                let cr1 = opt_f64(v, "cR1")?.unwrap_or(0.925);
-                let cr2 = opt_f64(v, "cR2")?.unwrap_or(0.15);
-                CoreSteel02::new(fy, e, b, r0, cr1, cr2)?;
-                MatSpec::Steel02 {
-                    fy,
-                    e,
-                    b,
-                    r0,
-                    cr1,
-                    cr2,
+                let mut p = params_from_pairs(&[("Fy", fy), ("E", e), ("b", b)]);
+                if let Some(r0) = opt_f64(v, "R0")? {
+                    p.insert("R0".to_string(), r0);
                 }
+                if let Some(cr1) = opt_f64(v, "cR1")? {
+                    p.insert("cR1".to_string(), cr1);
+                }
+                if let Some(cr2) = opt_f64(v, "cR2")? {
+                    p.insert("cR2".to_string(), cr2);
+                }
+                p
             }
             other => {
+                if crate::js_material::has_js_material(other) {
+                    return Ok(MatSpec::Custom {
+                        name: other.to_string(),
+                        spec: v.clone(),
+                    });
+                }
                 return Err(FeaError::bad_args(format!(
                     "material: unsupported kind {other:?} (expected Elastic / Steel01 / Steel02 / Concrete01 / Concrete02 / ElasticPP)"
-                )))
+                )));
             }
-        })
+        };
+        // 经内置注册表构造一次以保持既有错误时机/错误码（构造结果丢弃，build() 再建）
+        crate::js_material::with_builtin_registry(|r| r.create_uniaxial(&kind, &params))?;
+        Ok(MatSpec::Builtin { kind, params })
     }
 
     fn build(&self) -> Result<Box<dyn UniaxialMaterial>, FeaError> {
-        Ok(match self {
-            MatSpec::Elastic { e } => Box::new(CoreElastic::new(*e)?),
-            MatSpec::Steel01 { fy, e, b } => Box::new(CoreSteel01::new(*fy, *e, *b)?),
-            MatSpec::Concrete01 {
-                fpc,
-                epsc0,
-                fpcu,
-                epsu,
-            } => Box::new(CoreConcrete01::new(*fpc, *epsc0, *fpcu, *epsu)?),
-            MatSpec::Concrete02 {
-                fpc,
-                epsc0,
-                fpcu,
-                epsu,
-                lambda,
-                ft,
-                ets,
-            } => Box::new(CoreConcrete02::new(
-                *fpc, *epsc0, *fpcu, *epsu, *lambda, *ft, *ets,
-            )?),
-            MatSpec::ElasticPP {
-                e,
-                epsy_p,
-                epsy_n,
-                eps0,
-            } => Box::new(CoreElasticPP::new(*e, *epsy_p, *epsy_n, *eps0)?),
-            MatSpec::Steel02 {
-                fy,
-                e,
-                b,
-                r0,
-                cr1,
-                cr2,
-            } => Box::new(CoreSteel02::new(*fy, *e, *b, *r0, *cr1, *cr2)?),
-        })
+        match self {
+            MatSpec::Builtin { kind, params } => {
+                crate::js_material::with_builtin_registry(|r| r.create_uniaxial(kind, params))
+            }
+            MatSpec::Custom { name, spec } => Ok(Box::new(
+                crate::js_material::JsUniaxialMaterial::from_spec(name, spec)?,
+            )),
+        }
     }
 }
 
@@ -1864,12 +1812,14 @@ impl NDMaterialSpec {
         }
         let e = get_f64(v, "E")?;
         let nu = get_f64(v, "nu")?;
-        CoreElasticIsotropic::new(e, nu)?;
+        let params = params_from_pairs(&[("E", e), ("nu", nu)]);
+        crate::js_material::with_builtin_registry(|r| r.create_nd("ElasticIsotropic", &params))?;
         Ok(Self { e, nu })
     }
 
     fn build(&self) -> Result<Box<dyn NDMaterial>, FeaError> {
-        Ok(Box::new(CoreElasticIsotropic::new(self.e, self.nu)?))
+        let params = params_from_pairs(&[("E", self.e), ("nu", self.nu)]);
+        crate::js_material::with_builtin_registry(|r| r.create_nd("ElasticIsotropic", &params))
     }
 }
 

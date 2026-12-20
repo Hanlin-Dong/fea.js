@@ -30,6 +30,7 @@
 | `continuum_3d_eleload.js` | 3D 连续体 `eleLoad`（`SSPbrick` 体荷载 / `SSPquad` 边面荷载 / `Brick` 面荷载）与 `stress()` / `strain()` |
 | `example7_1_shell.js` | Example 7.1 · 3D 曲面壳屋顶：`ShellMITC4`（8×2，27 节点 / 16 单元）+ `ElasticMembranePlateSection` + 5 步线性荷载 |
 | `shell_wall_diaphragm.js` | 壳剪力墙 + `rigidDiaphragm`（direction=2，xz 平面）：顶层 3 节点刚性隔板，展示主从位移关系与反力平衡 |
+| `js_material_damper.js` | JS class 自定义单轴材料：`registerUniaxialMaterial("MyDamper", proto)` → `Truss` 循环对照解析 + 纤维悬臂梁 `DispBeamColumn2D` pushover |
 
 ## 示例 A：`Steel01` 单杆拉伸 + Newton 迭代
 
@@ -214,3 +215,47 @@ console.log(nodes[13].disp());   // ≈ [0, -0.0161535, 0, 0, 0, 0]（5 步总�
 壳剪力墙 + 刚性隔板（`rigidDiaphragm({ direction: 2, master: n8, nodes: [n7, n9] })`，法向 y 即 xz 平面）
 见 `examples/shell_wall_diaphragm.js` 与[分析](analysis.md) 中「刚性隔板」一节；完整数值表见
 [示例集合](examples.md) 与 `examples/README.md`。
+
+## 示例 F：JS class 自定义单轴材料（`js_material_damper.js`）
+
+用 `registerUniaxialMaterial(name, proto)` 注册原型对象，再以材料规格 `{ kind, ...参数 }` 使用
+（详见[材料](materials.md)「自定义单轴材料（JS 类注册）」）：
+
+```js
+import { registerUniaxialMaterial, Model, Truss, NewtonRaphson, DisplacementControl } from "fea.js";
+
+const MyDamperProto = {
+  trial: 0, epsP: 0, sig: 0, tan: 0,
+  setTrialStrain(strain) {
+    this.trial = strain;
+    let sig = this.E * (strain - this.epsP), tan = this.E;
+    if (sig > this.Fy) { sig = this.Fy; this.epsP = strain - this.Fy / this.E; tan = 0; }
+    else if (sig < -this.Fy) { sig = -this.Fy; this.epsP = strain + this.Fy / this.E; tan = 0; }
+    this.sig = sig; this.tan = tan;
+  },
+  stress() { return this.sig; },
+  tangent() { return this.tan; },
+  commit() { this.commitEpsP = this.epsP; },
+  revert() { this.epsP = this.commitEpsP; },
+  clone() { const c = Object.create(MyDamperProto); Object.assign(c, this); return c; },
+};
+registerUniaxialMaterial("MyDamper", MyDamperProto);
+
+const m = new Model({ ndm: 2, ndf: 2 });
+const n1 = m.addNode(1, 0, 0), n2 = m.addNode(2, 1, 0);
+n1.fix("all"); n2.fix("uy");
+const el = m.addElement(
+  new Truss({ i: n1, j: n2, A: 1, material: { kind: "MyDamper", E: 1000, Fy: 10 } }),
+);
+m.plainPattern().nodalLoad(n2, { fx: 1 });
+const an = m.analysis("static", {
+  integrator: new DisplacementControl({ node: n2, dof: "ux", step: 0.01 }),
+  algorithm: new NewtonRaphson({ tol: 1e-9, maxIter: 30 }),
+});
+an.run(2);
+console.log(el.axialForce());   // 屈服后 ≈ 10
+```
+
+也可放进 `FiberSection` 的 `RectPatch` / `CircPatch` / `StraightLayer` 供 `DispBeamColumn2D` 等
+纤维梁使用（每根纤维独立克隆一份状态）。完整脚本（`Truss` 循环 + 纤维悬臂梁 pushover）见
+仓库 `examples/js_material_damper.js`。

@@ -29,6 +29,7 @@ node examples/example8_1_brick_cantilever.js
 node examples/continuum_3d_eleload.js
 node examples/example7_1_shell.js
 node examples/shell_wall_diaphragm.js
+node examples/js_material_damper.js
 ```
 
 | 示例 | 内容 | 测试（读同一个 golden） | golden |
@@ -58,6 +59,7 @@ node examples/shell_wall_diaphragm.js
 | [`continuum_3d_eleload.js`](../../examples/continuum_3d_eleload.js) | **M4-02** · 3D 连续体 `eleLoad`（SSPbrick `bodyForce` + SSPquad `surfaceLoad edge` + Brick `surfaceLoad face`）+ `stress()/strain()` | `tests/js/l4_continuum_3d.test.ts` | `tests/golden/L4_continuum_3d.json` |
 | [`example7_1_shell.js`](../../examples/example7_1_shell.js) | **M4-03** · Example 7.1 · 3D 曲面壳屋顶：`ShellMITC4`（8×2，27 节点 / 16 单元）+ `ElasticMembranePlateSection` + `LinearSeries` 5 步 | `tests/js/l4_shell.test.ts` | `tests/golden/L4_shell.json` |
 | [`shell_wall_diaphragm.js`](../../examples/shell_wall_diaphragm.js) | **M4-03** · 壳剪力墙 + `rigidDiaphragm`（direction=2，xz 平面）：顶层 3 节点刚性隔板、主从位移关系、反力平衡 | `tests/js/l4_shell_wall.test.ts` | `tests/golden/L4_shell.json` |
+| [`js_material_damper.js`](../../examples/js_material_damper.js) | **M6-01** · `registerUniaxialMaterial`：JS class 自定义单轴材料 `MyDamper`（弹性-理想塑性）→ `Truss` 循环 5 步 + 纤维悬臂 `DispBeamColumn2D` pushover 10 步 | `tests/js/m6_js_material.test.ts` | —（解析值） |
 
 ## 1. `example1_1.js` · 2D 三杆桁架
 
@@ -245,7 +247,21 @@ a.run(1);
   `u/reactions/forces`；fea.js 的 `stress()/strain()` 是 4 GP × 6 广义量（`[N11,N22,N12,M11,M22,M12]` /
   `[ε11,ε22,γ12,κ11,κ22,κ12]`），由 Rust/JS 单测及膜 patch 锁定。
 
-## 13. 这些数字怎么来的
+## 13. `js_material_damper.js` · JS class 自定义单轴材料（M6-01）
+
+`registerUniaxialMaterial("MyDamper", proto)` 注册一个弹性-理想塑性原型（必需
+`setTrialStrain` / `stress` / `tangent` / `commit` / `revert`；可选 `getStrain` / `initialTangent` /
+`revertToStart` / `clone`），然后在模型里用材料规格 `{ kind: "MyDamper", E, Fy }`。
+
+- **Truss 循环**（`E=1000, Fy=10, εy=0.01, A=1, L=1`；位移控制 5 步）：累计位移
+  `0.005 → 0.01 → 0.02 → 0.005 → −0.01`，杆轴力 `N = 5 → 10 → 10 → −5 → −10`，与解析 EPP 一致。
+- **纤维悬臂梁**（`L=10`，`RectPatch ny=4` `MyDamper E=1000 Fy=5`，`DispBeamColumn2D` + `Lobatto 5`，
+  tip `uy` 每步 `+0.05` × 10 步 → 0.5）：每根纤维由 `clone()` 独立拷贝状态；全部响应有限、
+  可复现；末步基底弯矩 `−11.4508`。
+- 验证测试 `tests/js/m6_js_material.test.ts`（含 clone 隔离逐位对照、缺方法/重名/覆盖内置/未知
+  kind → `badArgs`、JS 方法抛异常 → `FeaError("other")` 不 panic）。
+
+## 14. 这些数字怎么来的
 
 - `oracle/cases/L1_*.py` 用 OpenSeesPy 3.8.0 建同一个模型 → `oracle/gen.py` 写出 `tests/golden/*.json`（仅开发机，不入发布物）。
 - Rust 集成测试 `crates/feajs-api/tests/l1_*.rs` 与 JS 测试 `tests/js/l1_*.test.ts`（`pnpm test` / vitest）都读同一份 golden 做断言。

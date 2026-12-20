@@ -20,7 +20,7 @@ pub use feajs_analysis::{
 pub use feajs_core::{Constant, Linear, Path, TimeSeries, Trig};
 
 // 梁积分规则（M2-04）与 2D/3D 连续体单元（M4）与壳（M4-03）
-pub use feajs_core::{NDMaterial, StressForm};
+pub use feajs_core::{NDMaterial, Params, Registry, StressForm};
 pub use feajs_elements::{
     Brick, ElasticMembranePlateSection, FourNodeQuad, IntegrationRule, Linear3D, ShellMitc4,
     SspBrick, SspQuad, Tri31,
