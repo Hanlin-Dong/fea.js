@@ -1589,6 +1589,18 @@ struct NDMaterialSpec {
 
 impl NDMaterialSpec {
     fn from_js(v: &JsValue) -> Result<Self, FeaError> {
+        // 必须是真实 wasm `ElasticIsotropic` 实例（带内部指针 `__wbg_ptr`），拒绝
+        // `{ kind: "ElasticIsotropic", E, nu }` 之类手写鸭子对象（M4-01 审查 minor）。
+        let is_instance = js_sys::Reflect::get(v, &JsValue::from_str("__wbg_ptr"))
+            .ok()
+            .and_then(|p| p.as_f64())
+            .map(|p| p != 0.0)
+            .unwrap_or(false);
+        if !is_instance {
+            return Err(FeaError::bad_args(
+                "material: expected an ElasticIsotropic instance (new ElasticIsotropic({ E, nu }))",
+            ));
+        }
         let kind = get_prop(v, "kind")
             .and_then(|k| k.as_string())
             .ok_or_else(|| {

@@ -296,6 +296,9 @@ describe("L4 · 2D continuum (ElasticIsotropic + FourNodeQuad / Tri31 + eleLoad 
       bad(() => new FourNodeQuad({ nodes: [n1, n2, n3, n4] } as any));
       bad(() => new FourNodeQuad({ nodes: [n1, n2, n3, n4], material: new Elastic({ E: 1000 }) as any }));
       bad(() => new FourNodeQuad({ nodes: [n1, n2, n3, n4], material: [mat] as any }));
+      // 鸭子类型手写对象（无 __wbg_ptr，不是 wasm ElasticIsotropic 实例）→ badArgs
+      bad(() => new FourNodeQuad({ nodes: [n1, n2, n3, n4], material: { kind: "ElasticIsotropic", E: 1000, nu: 0.3 } as any }));
+      bad(() => new Tri31({ nodes: [n1, n2, n3], material: { kind: "ElasticIsotropic", E: 1000, nu: 0.3 } as any }));
       bad(() => new FourNodeQuad({ nodes: [n1, n2, n3, n4], material: mat, thickness: 0 }));
       bad(() => new FourNodeQuad({ nodes: [n1, n2, n3, n4], material: mat, thickness: -1 }));
       bad(() => new FourNodeQuad({ nodes: [n1, n2, n3, n4], material: mat, thickness: Number.NaN }), "nonFinite");

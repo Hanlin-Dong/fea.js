@@ -34,6 +34,8 @@
   单元质量（`rho`）留待后续切片（`Element::has_mass` 默认 `false`）。
 - 不做 Nonlinear NDMaterial（仅线弹性 `ElasticIsotropic`） / 初始应力 / 大变形。
 - `Tri31` 只做 3 节点（OpenSees `tri31` 也只接受 3 节点；6 节点 `Tri6` 等不在本片）。
+- 不做 `el.load(opts)` 语法糖（仅提供 `pattern.eleLoad(elRef, opts)`；糖留待后续，M4-01 审查 nit）。
+- 不做连续体单元质量（`rho`）与几何/材料非线性；不做 `rigidDiaphragm`（M4-03）。
 
 ## 2. API
 
@@ -202,9 +204,9 @@ Golden `tests/golden/L4_continuum_2d.json`（rtol 1e-9 / atol 1e-12；每 case �
 | `example6_1` | **Example 6.1** 2D 实体简支梁：40×10，8×2 四边形（27 节点 / 16 单元），`PlaneStrain`，`E=1000, nu=0.25, t=1`；节点 1 固定、节点 9（右下）竖向约束；节点 5（底中）与 23（顶中）各 `fy=−1`（ConstantSeries，单静力步） | `u`（27×2）· `reactions`（27×2）· `stress`（16×12）· `strain`（16×12） |
 | `quad_body_plane_stress` | 2×2 四边形 `[0,2]×[0,1]`，`PlaneStress`，`E=1500, nu=0.25, t=1.5`，每单元 `bodyForce (1,−0.5)` | `u`（9×2）· `reactions` · `stress` · `strain`（4 单元 ×12） |
 | `quad_body_distorted` | 单畸变四边形 `[(0,0),(2,0),(1.5,1),(0.2,0.8)]`，`PlaneStress`，`E=1000, nu=0.3, t=1`，`bodyForce (1,0.5)` | `u`（4×2）· `reactions` · `stress` · `strain` |
-| `quad_edge_load` | 同上畸变四边形，`t=1.2`，`edge 2`（节点 2→3）`surfaceLoad [1,−0.5]` | `u` · `reactions` · `stress` · `strain` · `forces`（8） |
-| `quad_edge_load_wrap` | 单位正方形，`t=2`，`edge 4`（节点 4→1，环绕）`surfaceLoad [0.3,−0.8]` | 同上 |
-| `quad_nodal_distorted` | 畸变四边形，`t=1.5`，节点荷载（纯节点荷载 → `forces = K_e d`） | 同上 |
+| `quad_edge_load` | 同上畸变四边形，`t=1.2`，`edge 2`（节点 2→3）`surfaceLoad [1,−0.5]` | `u` · `reactions` · `stress` · `strain`（不含 `forces`，见 §6 #2） |
+| `quad_edge_load_wrap` | 单位正方形，`t=2`，`edge 4`（节点 4→1，环绕）`surfaceLoad [0.3,−0.8]` | 同上（不含 `forces`） |
+| `quad_nodal_distorted` | 畸变四边形，`t=1.5`，节点荷载（纯节点荷载 → `forces = K_e d`） | `u` · `reactions` · `stress` · `strain` · `forces`（8） |
 | `tri31_body_plane_stress` | 2×2 网格切 8 个三角形，`PlaneStress`，`E=1000, nu=0.3, t=2`，每单元 `bodyForce (0.5,−1.0)` | `u`（9×2）· `reactions` · `stress`（8×3） |
 | `tri31_nodal_plane_strain` | `[0,2]×[0,1]` 切 2 个三角形，`PlaneStrain`，`E=2000, nu=0.2, t=0.5`，节点荷载 | `u`（4×2）· `reactions` · `stress` · `forces`（2×6） |
 | `tri31_edge_load` | 单三角形 `[(0,0),(2,0),(0,1)]`，`PlaneStress`，`E=1000, nu=0.3, t=1.5`，`edge 2` `[−0.3,0.4]` + `edge 3` `[0.5,−0.25]` | `u` · `reactions` · `stress` · `forces` |
@@ -217,7 +219,7 @@ Golden `tests/golden/L4_continuum_2d.json`（rtol 1e-9 / atol 1e-12；每 case �
 | 层 | 内容 |
 |---|---|
 | `crates/feajs-materials/src/elastic_isotropic.rs` | 4 单测：参数校验（NaN/Inf/边界）/ 平面应力与平面应变矩阵 / 三维 λ、μ、剪切 / 状态 commit-revert-start + clone/clone_for_form |
-| `crates/feajs-elements/src/four_node_quad.rs` | 3 单测：矩形刚度对称/刚体零能/Ku=f/常应变应力应变/体&边等价荷载与错误；2 单元 + 偏斜中心节点 patch test（线性场 → 应力应变精确、中心节点力 ≤1e-12 平衡）；构造/几何/克隆/回滚 |
+| `crates/feajs-elements/src/four_node_quad.rs` | 4 单测：矩形刚度对称/刚体零能/Ku=f/常应变应力应变/体&边等价荷载与错误；2 单元 + 偏斜中心节点 patch test（线性场 → 应力应变精确、中心节点力 ≤1e-12 平衡）；凹四边形角点 `detJ` 拒绝回归；构造/几何/克隆/回滚 |
 | `crates/feajs-elements/src/tri31.rs` | 3 单测：常应变 B/K/力、体/边荷载、平面应变；8 三角形 + 偏斜中心节点 patch test；校验/克隆/回滚 |
 | `crates/feajs-api/tests/l4_continuum_2d.rs` | 8 集成测试：`example6_1_matches_golden`（+反力总和）· `quad_cases_match_golden`（5）· `tri31_cases_match_golden`（3）· `quad_uniform_tension_patch_test_1e12` · `tri31_uniform_tension_patch_test_1e12`（`surfaceLoad` 均匀拉伸 → 位移 ≤1e-12、应力应变精确）· `ele_load_equivalents_and_pattern_scaling_freeze` · `ele_load_validation_errors` · `construction_and_query_validation` |
 | `crates/feajs-api/src/session.rs` 单测 | +1 `load_p_into_matches_load_vectors_bitwise_with_ele_loads`（含 bodyForce/surfaceLoad + 节点荷载 + 嵌套模式 + 冻结逐位一致；与显式 nodal_load 等价模型对照） |
@@ -257,7 +259,7 @@ Golden `tests/golden/L4_continuum_2d.json`（rtol 1e-9 / atol 1e-12；每 case �
 ## 7. 已知边界（诚实）
 
 - 2D 连续体单元为**小变形线弹性**：无几何非线性、无材料非线性；`ElasticIsotropic` 切线恒定。
-- `FourNodeQuad` 要求 `detJ > 0` 于全部 4 个 Gauss 点（强凸/适度畸变四边形；凹四边形或翻转 → `badArgs`）。
+- `FourNodeQuad` 要求 `detJ > 0` 于全部 4 个 **Gauss 点和 4 个角点**（双线性 `detJ` 极值在角点；强凸/适度畸变四边形；凹四边形、翻转或退化 → `badArgs`；`concave_quad_is_rejected_at_corner_jacobian` 回归）。
 - `Tri31` 为常应变（CST），弯曲/梯度应力需较密网格；无 6 节点三角形。
 - `eleLoad` 等价节点荷载在调用时计算（依赖当前节点坐标 / 单元厚度，坐标创建后不变；单元不可删除）；
   等价节点荷载条目与节点荷载同路，因此 `PlainPattern.loads` 会同时含两者（`loads.len()` 会随 `eleLoad`
@@ -267,3 +269,8 @@ Golden `tests/golden/L4_continuum_2d.json`（rtol 1e-9 / atol 1e-12；每 case �
   wasm 层仅校验 `edge` 为正整数。
 - 与 OpenSees 的 `quad` `pressure` / 单元 `forces` 差异见 §6；`bodyForce` 的 golden 依赖矩形/畸变
   quad 的 2×2 Gauss 积分与 OpenSees 一致（已验证）。
+- **`surfaceLoad` golden 的独立性（诚实）**：OpenSees 的 `quad`/`tri31` 只有 `pressure`（四边/三边同时、不乘厚度）
+  与 `b1,b2` 体荷载，没有逐边面力；`oracle/cases/L4_continuum_2d.py` 对 `edge_load` 两个 case 是把**同一解析
+  等效节点力式**（`t·(L/2)·t̄`）转成两端节点荷载后交给 OpenSees 求解——因此它对 `surfaceLoad` 只是
+  「等效节点荷载公式 + 求解」的回归验证，不是独立 oracle 验证。独立验证来自：单元级常应变补丁（解析解 ≤1e-12）、
+  总力/总矩守恒断言、`edge 4` 环绕与畸变边 case（见 `four_node_quad.rs` 单测与 `l4_continuum_2d.test.ts`）。

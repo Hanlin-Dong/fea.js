@@ -85,10 +85,35 @@ fn quad_geometry(tag: Tag, coords: &[[f64; 2]; N_NODES]) -> Result<QuadGeometry,
             geom.dndy[gp][a] = (-j10 * dxi[a] + j00 * deta[a]) / det_j;
         }
     }
+    // 双线性映射的 detJ 在参数域上为双线性函数，极值在角点：再查 4 个角点
+    // （否则凹四边形可能 4 个 Gauss 点 detJ>0 而角点 detJ<0 被误接受——M4-01 审查 major）。
+    for (k, (xi, eta)) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let (_n, dxi, deta) = shape(xi, eta);
+        let mut j00 = 0.0;
+        let mut j01 = 0.0;
+        let mut j10 = 0.0;
+        let mut j11 = 0.0;
+        for a in 0..N_NODES {
+            j00 += dxi[a] * coords[a][0];
+            j01 += dxi[a] * coords[a][1];
+            j10 += deta[a] * coords[a][0];
+            j11 += deta[a] * coords[a][1];
+        }
+        let det_c = j00 * j11 - j01 * j10;
+        if !det_c.is_finite() || det_c <= 0.0 {
+            return Err(FeaError::bad_args(format!(
+                "FourNodeQuad {tag}: non-positive Jacobian at corner {} (concave/degenerate node order)",
+                k + 1
+            )));
+        }
+    }
     Ok(geom)
 }
 
-/// 校验四点几何（`detJ > 0` 于全部 4 个 Gauss 点；CCW、非退化）。`Session::add_four_node_quad` 用。
+/// 校验四点几何（`detJ > 0` 于全部 4 个 Gauss 点 **与 4 个角点**；CCW、非退化、非凹）。`Session::add_four_node_quad` 用。
 pub fn check_quad_geometry(tag: Tag, coords: &[[f64; 2]; N_NODES]) -> Result<(), FeaError> {
     quad_geometry(tag, coords).map(|_| ())
 }
@@ -844,5 +869,31 @@ mod tests {
         assert_eq!(q.stress().unwrap(), vec![0.0; 12]);
         assert_eq!(q.strain().unwrap(), vec![0.0; 12]);
         // 非连续体单元默认 None（用 Truss 已在别的 crate 测；这里省略）
+    }
+
+    #[test]
+    fn concave_quad_is_rejected_at_corner_jacobian() {
+        // 凹四边形：4 个 Gauss 点 detJ 均为正，但节点 3（角点 (1,1)）detJ < 0
+        // → 必须被角点检查拒绝（M4-01 审查 major 回归）。
+        let coords = [[0.0, 0.0], [2.0, 0.0], [1.5, 0.1], [0.0, 1.0]];
+        let err = check_quad_geometry(1, &coords).unwrap_err();
+        assert_eq!(err.code(), "badArgs");
+        assert!(
+            err.to_string().contains("corner"),
+            "unexpected message: {err}"
+        );
+        // add_four_node_quad 层也拒绝（Session 用 check_quad_geometry 预检）
+        let mut nodes = nodes_quad(&coords, 0);
+        let mut q =
+            FourNodeQuad::new(1, [1, 2, 3, 4], 1.0, StressForm::PlaneStress, mat(), 2, 2).unwrap();
+        let mut ctx = ElemCtx {
+            nodes: &mut nodes,
+            ndm: 2,
+            ndf: 2,
+        };
+        assert!(matches!(q.update(&mut ctx), Err(FeaError::BadArgs(_))));
+        // 正常凸四边形仍通过
+        let ok = [[0.0, 0.0], [2.0, 0.0], [1.5, 1.0], [0.2, 0.8]];
+        assert!(check_quad_geometry(2, &ok).is_ok());
     }
 }
