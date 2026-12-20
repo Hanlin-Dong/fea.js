@@ -820,7 +820,9 @@ fn newmark_family_inner(
     }
     // 反力（最终状态的物理残差）：R = f_int + M a + C v − P_{n+1}。
     // 任何 K 项（βK / βKinit / βKcomm）非 0 时先装配切线（内部 update 刷新最终 u 下单元状态）。
-    let need_k = bk != 0.0 || damping.beta_k_init != 0.0 || damping.beta_k_comm != 0.0;
+    // 反力里的 `C v` 项：`αM ≠ 0` 或任一 `βK* ≠ 0` 都需计入（旧 Newmark 语义：αM 项一直参与）
+    let need_damp =
+        am != 0.0 || bk != 0.0 || damping.beta_k_init != 0.0 || damping.beta_k_comm != 0.0;
     let k_final = if bk != 0.0 {
         Some(assemble_tangent(domain)?)
     } else {
@@ -830,7 +832,7 @@ fn newmark_family_inner(
         Some(_) => assemble_resisting_force(domain, pos)?,
         None => assemble_internal_force(domain, pos)?,
     };
-    let cv_final = if need_k {
+    let cv_final = if need_damp {
         let kt: &[(usize, usize, f64)] = match &k_final {
             Some(k) => k.as_slice(),
             None => &[],
@@ -1007,7 +1009,9 @@ fn bdf2_inner(
             *aa = acc[g];
         }
     }
-    let need_k = bk != 0.0 || damping.beta_k_init != 0.0 || damping.beta_k_comm != 0.0;
+    // 反力里的 `C v` 项：`αM ≠ 0` 或任一 `βK* ≠ 0` 都需计入（旧 Newmark 语义：αM 项一直参与）
+    let need_damp =
+        am != 0.0 || bk != 0.0 || damping.beta_k_init != 0.0 || damping.beta_k_comm != 0.0;
     let k_final = if bk != 0.0 {
         Some(assemble_tangent(domain)?)
     } else {
@@ -1017,7 +1021,7 @@ fn bdf2_inner(
         Some(_) => assemble_resisting_force(domain, pos)?,
         None => assemble_internal_force(domain, pos)?,
     };
-    let cv_final = if need_k {
+    let cv_final = if need_damp {
         let kt: &[(usize, usize, f64)] = match &k_final {
             Some(k) => k.as_slice(),
             None => &[],

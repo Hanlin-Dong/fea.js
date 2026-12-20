@@ -853,9 +853,11 @@ impl Session {
     /// - 每步 `t_new = time + dt`，荷载 `P(t_new)`；HHT 另需 `P(t_n)` 与步首已提交状态装配的 `f_n`；
     /// - TRBDF2：交替整步「梯形（第 1 步 / `dt` 变化 / `time = 0` 后）」与「BDF2」；失败步不推进奇偶与历史；
     ///   任何非 TRBDF2 步（或另一段时程）开始时 TRBDF2 链作废，下一步重新从梯形开始；
-    /// - Rayleigh `betaKinit`：`K_0` = 本段段首切线；`betaKcomm`：`K_c` = 段首切线，每成功步后用新
-    ///   收敛状态重装配；两者只在系数非 0 时付出切线装配成本，且缓存跨调用（`a.run(1)` 循环
-    ///   与一次 `a.run(n)` 等价），`set_rayleigh[_full]` 重置（开新段）；
+    /// - HHT `alpha = 1` 直接走 Newmark 路径（不装配 `f_n`、不求 `P(t_n)`，与 `new Newmark()` 逐位相同）；
+    /// - Rayleigh `betaKinit`：`K_0` = 本段段首切线；`betaKcomm`：`K_c` = 上一收敛步切线（每成功步后
+    ///   失效，于下一步前按新提交状态重装配——刷新失败时该步尚未推进 `time`/状态）；两者只在系数
+    ///   非 0 时装配，缓存跨调用（`a.run(1)` 循环与一次 `a.run(n)` 等价），`set_rayleigh[_full]` 重置；
+    /// - `steps == 0`：直接返回（不清 TRBDF2 链、不装配缓存）；
     /// - 求解失败（奇异 / 不收敛 / 状态确定错误）→ domain 回滚 + `time` 不变 + 返回错误。
     pub fn run_transient_integrator_into(
         &mut self,
@@ -889,19 +891,27 @@ impl Session {
         let d = self.rayleigh;
         // K_0 = 段首切线（betaKinit）；K_c = 上一收敛步切线（betaKcomm）——仅系数非 0 时装配。
         // 两者缓存在 `Session` 上：`a.run(1)` 循环与一次 `a.run(n)` 等价；`set_rayleigh*` 重置。
-        let k0: Option<Vec<(usize, usize, f64)>> = if d.beta_k_init != 0.0 {
-            Some(match self.rayleigh_k0.take() {
-                Some(k) => k,
-                None => assemble_tangent(&mut self.domain)?,
-            })
+        // 流程：缺的缓存在「未推进任何步」的已提交状态上先补齐（同一状态只需一次装配）→ 取到局部
+        // 变量供闭包使用 → 闭包结束后（无论成败）原样回写；`K_c` 在每成功步后置 None、于下一步前
+        // 按最新已提交状态懒刷新（刷新失败时 time / 状态均未推进）。
+        let need_k0 = d.beta_k_init != 0.0;
+        let need_kc = d.beta_k_comm != 0.0;
+        if (need_k0 && self.rayleigh_k0.is_none()) || (need_kc && self.rayleigh_kc.is_none()) {
+            let k = assemble_tangent(&mut self.domain)?;
+            if need_k0 && self.rayleigh_k0.is_none() {
+                self.rayleigh_k0 = Some(k.clone());
+            }
+            if need_kc && self.rayleigh_kc.is_none() {
+                self.rayleigh_kc = Some(k);
+            }
+        }
+        let k0 = if need_k0 {
+            self.rayleigh_k0.take()
         } else {
             None
         };
-        let mut kc: Option<Vec<(usize, usize, f64)>> = if d.beta_k_comm != 0.0 {
-            Some(match self.rayleigh_kc.take() {
-                Some(k) => k,
-                None => assemble_tangent(&mut self.domain)?,
-            })
+        let mut kc = if need_kc {
+            self.rayleigh_kc.take()
         } else {
             None
         };
@@ -912,6 +922,10 @@ impl Session {
         let ctx = TransientContext::new(&mut self.domain)?;
         let res = (|| -> Result<(), FeaError> {
             for _ in 0..steps {
+                // K_c 懒刷新：上一步成功后缓存为 None → 此刻按最新已提交状态装（失败则本步尚未开始）
+                if need_kc && kc.is_none() {
+                    kc = Some(assemble_tangent(&mut self.domain)?);
+                }
                 let t_old = self.time;
                 let t_new = t_old + dt;
                 let p_new = self.load_and_rate(t_new)?.0;
@@ -926,27 +940,41 @@ impl Session {
                         ctx.run_newmark(&mut self.domain, &p_new, solver, dt, nm, d, dk, algorithm)?
                     }
                     TransientIntegrator::Hht(h) => {
-                        // alpha = 1 → w = 1（等价 Newmark），P_n 被忽略 → 省一次荷载求值
-                        let p_old = if h.alpha == 1.0 {
-                            p_new.clone()
-                        } else {
-                            self.load_and_rate(t_old)?.0
-                        };
                         let dk = DampingK {
                             k0: k0.as_deref(),
                             kc: kc.as_deref(),
                         };
-                        ctx.run_hht(
-                            &mut self.domain,
-                            &p_new,
-                            &p_old,
-                            solver,
-                            dt,
-                            h,
-                            d,
-                            dk,
-                            algorithm,
-                        )?
+                        if h.alpha == 1.0 {
+                            // alpha = 1（w = 1）严格退化为平均加速度法：直接走 Newmark 路径
+                            // （不装配 f_n、不求 P(t_n)；与 `new Newmark()` 逐值相同）
+                            let nm = Newmark {
+                                gamma: h.gamma(),
+                                beta: h.beta(),
+                            };
+                            ctx.run_newmark(
+                                &mut self.domain,
+                                &p_new,
+                                solver,
+                                dt,
+                                nm,
+                                d,
+                                dk,
+                                algorithm,
+                            )?
+                        } else {
+                            let p_old = self.load_and_rate(t_old)?.0;
+                            ctx.run_hht(
+                                &mut self.domain,
+                                &p_new,
+                                &p_old,
+                                solver,
+                                dt,
+                                h,
+                                d,
+                                dk,
+                                algorithm,
+                            )?
+                        }
                     }
                     TransientIntegrator::Trbdf2(_) => {
                         if !self.trbdf2.valid || self.trbdf2.dt != dt || t_old == 0.0 {
@@ -987,8 +1015,8 @@ impl Session {
                 total.norms.extend(s.norms);
                 self.time = t_new;
                 self.record_step();
-                if d.beta_k_comm != 0.0 {
-                    kc = Some(assemble_tangent(&mut self.domain)?);
+                if need_kc {
+                    kc = None; // 下一步前按新收敛状态重装配
                 }
             }
             Ok(())

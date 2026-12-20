@@ -183,8 +183,10 @@ describe("L3 · HHT / TRBDF2 / Rayleigh 4 terms (M3-05)", () => {
     expectFeaError(() => new HHT({ alpha: Infinity }), "nonFinite");
     expectFeaError(() => new HHT({ bogus: 1 } as any), "badArgs");
     expectFeaError(() => new HHT(0.5 as any), "badArgs");
-    expectFeaError(() => new TRBDF2({ alpha: 0.5 } as any), "badArgs");
-    expectFeaError(() => new TRBDF2(1 as any), "badArgs");
+    expectFeaError(() => new HHT(null as any), "badArgs");
+    expectFeaError(() => new (TRBDF2 as any)({ alpha: 0.5 }), "badArgs");
+    expectFeaError(() => new (TRBDF2 as any)(1), "badArgs");
+    expectFeaError(() => new (TRBDF2 as any)(null), "badArgs");
   });
 
   it("integrator kind / analysis validation", () => {
@@ -213,16 +215,30 @@ describe("L3 · HHT / TRBDF2 / Rayleigh 4 terms (M3-05)", () => {
   });
 
   it("non-TRBDF2 step breaks the TRBDF2 chain: next TRBDF2 run starts with a trapezoid step", () => {
-    const { m, n2 } = buildSdof(new ConstantSeries());
     const dt = 0.05;
-    const a1 = m.analysis("transient", { dt, integrator: new TRBDF2() });
-    a1.run(2); // TR, BDF2
-    const a2 = m.analysis("transient", { dt, integrator: new Newmark() });
-    a2.run(1);
-    const a3 = m.analysis("transient", { dt, integrator: new TRBDF2() });
-    a3.run(1); // 重新从梯形开始（= Newmark 默认单步）
-    const u = n2.disp()[0];
-    // 对照：另一个模型同样路径（用 Newmark 默认做那一步）——这里只验证与「3 步 Newmark 默认」不一致且有限
-    expect(Number.isFinite(u)).toBe(true);
+    // A: TR(1) → NM(1) → TR(1)；若链未被打断，最后一步会是 BDF2（奇偶被 TR 翻成 1）
+    const sa = buildSdof(new ConstantSeries());
+    sa.m.analysis("transient", { dt, integrator: new TRBDF2() }).run(1);
+    sa.m.analysis("transient", { dt, integrator: new Newmark() }).run(1);
+    const ra = sa.m.analysis("transient", { dt, integrator: new TRBDF2() }).run(1);
+    // B（等价参考）：TR(1) → NM(2)（第 3 步 Newmark 默认 = 梯形步）
+    const sb = buildSdof(new ConstantSeries());
+    sb.m.analysis("transient", { dt, integrator: new TRBDF2() }).run(1);
+    const rb = sb.m.analysis("transient", { dt, integrator: new Newmark() }).run(2);
+    expect(close(ra.time, rb.time)).toBe(true);
+    for (let d = 0; d < 2; d++) {
+      expect(close(sa.n2.disp()[d], sb.n2.disp()[d])).toBe(true);
+      expect(close(sa.n2.vel()[d], sb.n2.vel()[d])).toBe(true);
+      expect(close(sa.n2.accel()[d], sb.n2.accel()[d])).toBe(true);
+    }
+  });
+
+  it("alphaM-only Rayleigh keeps the damping term in reactions (free dof residual ≈ 0)", () => {
+    const { m } = buildSdof(new ConstantSeries());
+    m.rayleigh({ alphaM: 0.2 });
+    const a = m.analysis("transient", { dt: 0.05, integrator: new Newmark() });
+    a.run(5);
+    const r = m.reactions(); // 节点 tag 升序 × ndf：[n1.ux, n1.uy, n2.ux, n2.uy]
+    expect(Math.abs(r[2]), `free dof reaction ${r[2]}`).toBeLessThan(1e-12);
   });
 });

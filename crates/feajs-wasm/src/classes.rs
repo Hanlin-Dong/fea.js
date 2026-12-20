@@ -1902,8 +1902,8 @@ pub struct TRBDF2;
 impl TRBDF2 {
     #[wasm_bindgen(constructor)]
     pub fn new(opts: JsValue) -> Result<TRBDF2, JsValue> {
-        if !opts.is_undefined() && !opts.is_null() {
-            if !opts.is_object() {
+        if !opts.is_undefined() {
+            if opts.is_null() || !opts.is_object() {
                 return Err(to_js_err(FeaError::bad_args(
                     "TRBDF2: takes no options (construct as new TRBDF2())",
                 )));

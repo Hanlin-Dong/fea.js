@@ -310,3 +310,47 @@ fn non_trbdf2_step_breaks_trbdf2_chain() {
     assert_eq!(r1.node_vel(2).unwrap(), r2.node_vel(2).unwrap());
     assert_eq!(r1.node_accel(2).unwrap(), r2.node_accel(2).unwrap());
 }
+
+#[test]
+fn alpha_m_only_rayleigh_reaction_is_balanced() {
+    // 回归（M3-05 审查 major）：仅 alphaM 时最终反力的 C·v 项不得漏；自由 dof 物理残差应 ≈ 0。
+    let mut m = build_sdof(Box::new(Constant::new(1.0)));
+    m.set_rayleigh(0.2, 0.0).unwrap();
+    m.run_transient(
+        SolverKind::BandGeneral,
+        5,
+        0.05,
+        Newmark::default(),
+        Algorithm::Linear,
+    )
+    .unwrap();
+    let v = m.node_vel(2).unwrap()[0];
+    assert!(v.abs() > 1e-3, "sanity: non-trivial velocity {v}");
+    let r = m.reactions();
+    assert!(
+        r[2].abs() < 1e-12,
+        "free dof reaction (node 2 ux) = {}",
+        r[2]
+    );
+}
+
+#[test]
+fn hht_alpha_one_matches_newmark_with_damping() {
+    // alpha = 1 直接走 Newmark 路径：含 alphaM/betaK/betaKinit 阻尼时与 Newmark() 逐位一致（含反力）。
+    let ray = [0.05, 0.001, 0.0005, 0.0];
+    let hht1 = TransientIntegrator::Hht(Hht::new(1.0).unwrap());
+    let nm = TransientIntegrator::Newmark(Newmark::default());
+    let mut a = build_sdof(Box::new(Linear::new(1.0)));
+    a.set_rayleigh_full(ray[0], ray[1], ray[2], ray[3]).unwrap();
+    a.run_transient_integrator(SolverKind::BandGeneral, 4, 0.05, hht1, Algorithm::Linear)
+        .unwrap();
+    let mut b = build_sdof(Box::new(Linear::new(1.0)));
+    b.set_rayleigh_full(ray[0], ray[1], ray[2], ray[3]).unwrap();
+    b.run_transient_integrator(SolverKind::BandGeneral, 4, 0.05, nm, Algorithm::Linear)
+        .unwrap();
+    assert_eq!(a.time, b.time);
+    assert_eq!(a.node_disp(2).unwrap(), b.node_disp(2).unwrap());
+    assert_eq!(a.node_vel(2).unwrap(), b.node_vel(2).unwrap());
+    assert_eq!(a.node_accel(2).unwrap(), b.node_accel(2).unwrap());
+    assert_eq!(a.reactions(), b.reactions());
+}
