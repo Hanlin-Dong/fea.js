@@ -9,6 +9,11 @@
 > 本构、等参映射、patch test）；刚性隔板小转动主从运动学为结构力学标准刚体运动学公式。
 > clean-room：以上述教材/论文公式独立实现；OpenSees 3.8 仅作**黑盒对拍**（逐列刚度提取、
 > 位移/反力/单元力比较），不复制、不逐行翻译其源码。
+> **命名口径（M4-03 审查修订）**：矩形/平行四边形上本单元与标准 Bathe–Dvorkin MITC4（Gauss 点 `M = J⁻¹`）一致；
+> 一般**畸变四边形**采用 **OpenSees 3.8 兼容的 `M` 变体**（中心 Jacobian 行方向 + Gauss 点切向模长缩放，见 §3.3），
+> 与标准 `J⁻¹` 不同（例：distorted 几何 `K22 = 28.269991942203756` vs 标准 `J⁻¹` `26.357661873240506`，**+7.255%**；
+> 单测 `distorted_quad_uses_opensees_compatible_variant_not_gauss_j_inv` 锁定）；golden 与逐列刚度对拍以 OpenSees 3.8 为准，
+> **不提供**独立的标准 `J⁻¹` 模式（列入非目标）。
 > 验证：`tests/golden/L4_shell.json`（oracle openseespy 3.8.0，dev-only；8 case）；探针
 > `oracle/probes/probe_shell_mitc4.py`（7 几何完整 24×24 刚度 + eleResponse + 隔板处理器对比）。
 
@@ -51,8 +56,10 @@
 - 不做 `ShellNLDKGQ` / 几何非线性壳 / 多层壳；不实现 `el.load(opts)` 糖（仅 `pattern.eleLoad(elRef, opts)`）。
 - 不做翘曲四边形的高阶曲面修正或非平面缺陷理论：按平均平面投影（与 OpenSees 3.8 黑盒刚度一致），
   文档如实说明翘曲几何在刚体转动下有少量投影伪应变能。
-- 不实现 `rigidDiaphragm` 的 OpenSees `Plain` 处理器警告兼容（OpenSees `Plain` 忽略约束；fea.js
+- 不做 `rigidDiaphragm` 的 OpenSees `Plain` 处理器警告兼容（OpenSees `Plain` 忽略约束；fea.js
   始终使用主从变换），不做 `equalDOF` / 一般 MPC / 三节点以上主节点。
+- 不提供标准 MITC4（Gauss 点 `M = J⁻¹`）的独立模式/选项：畸变四边形默认即 OpenSees 3.8 兼容变体
+  （矩形/平行四边形下二者一致；差异量化见 §3.3/§4/§6）；如后续需要，可加显式选项并补畸变常剪切 patch 测试。
 
 ## 2. API
 
@@ -92,23 +99,23 @@ m.rigidDiaphragm({ direction: 2, master: n8, nodes: [n7, n9] }); // xz 平面：
 | 入口 | 说明 |
 |---|---|
 | `new ElasticMembranePlateSection({ E, nu, h })` | 白名单键；`E`/`nu`/`h` 必需且为有限数（缺键/非数 → `badArgs`；NaN/Inf → `nonFinite`）；`E ≤ 0`、`nu ∉ (-1, 0.5)`、`h ≤ 0` → `badArgs`；getter `E`、`nu`、`h`、`kind` |
-| `new ShellMITC4({ nodes, section })` | 白名单键；`nodes`：长度 4 的真实 `Node` 句柄数组（`__wbg_ptr` + 类型校验，拒裸 tag/对象）；`section`：真实 `ElasticMembranePlateSection` 实例（`__wbg_ptr` + `kind`，拒鸭子对象/其他 wasm 类）；getter `kind = "ShellMITC4"` |
-| `m.addShellMITC4(spec)` / `m.addElement(spec)` | facade 均分派到 wasm `addShellMITC4`；模型须 `ndm=3, ndf=6`（否则 `badArgs`）；节点不存在 → `notFound`；tag 重复 / 非有限坐标 / 几何非法（投影 Jacobian 非正：自交、凹、退化）→ `badArgs`；成功返回 `ElementRef` |
+| `new ShellMITC4({ nodes, section })` | 白名单键；`nodes`：长度 4 的真实 `Node` 句柄数组（`instanceof` 注册类 + 原型 getter 取 `tag`；拒 `{ __wbg_ptr: 1, … }` 鸭子对象/Proxy 伪造属性）；`section`：真实 `ElasticMembranePlateSection` 实例（`instanceof` 注册类 + 原型 getter 取 `E/nu/h`；拒鸭子对象/Proxy 伪造 E）；getter `kind = "ShellMITC4"` |
+| `m.addShellMITC4(spec)` / `m.addElement(spec)` | facade 均分派到 wasm `addShellMITC4`；`addElement` 对非 `ShellMITC4` 实例（含伪造 `{kind:"ShellMITC4"}`）抛 `FeaError("badArgs")`；模型须 `ndm=3, ndf=6`（否则 `badArgs`）；节点不存在 → `notFound`；tag 重复 / 非有限坐标 / 几何非法（投影 Jacobian 非正：自交、凹、退化）→ `badArgs`；成功返回 `ElementRef`；d.ts 同时声明 `addElement(...| ShellMITC4)` 与 `addShellMITC4(el: ShellMITC4)` |
 | `p.eleLoad(el, { type: "bodyForce", values })` | `values` 长度 3、有限（NaN/Inf → `nonFinite`；缺/多 → `badArgs`）；`bodyForce` 带 `face`/`edge` → `badArgs`；非壳/连续体单元不支持 → `unimplemented` |
 | `p.eleLoad(el, { type: "surfaceLoad", face? | edge?, values })` | 3D `Brick`/`SSPbrick` 仍必须给面号 1..6，`Brick` 用 `face`、`SSPbrick` 用 `edge`（M4-02 行为不变）；`ShellMITC4` 可给 `face/edge = 1` 或两者都省略（默认整面 1）；两者同时给出 → `badArgs`；壳 `face/edge ≠ 1` 或 `< 1` → `badArgs`；`values` 长度 3、有限（→ `nonFinite`） |
-| `m.rigidDiaphragm({ direction, master, nodes })` | 白名单键；`direction` 数值须为整数 1/2/3（0/4/小数 → `badArgs`；NaN/Inf → `nonFinite`）或字符串 `"x"|"y"|"z"`（其他 → `badArgs`）；`master` 真实 `Node` 句柄；`nodes` 非空 `Node[]`；模型须 `ndm=3, ndf=6`（否则 `badArgs`）；master 不存在/从节点不存在 → `notFound`；master 混入从节点、重复从节点、跨隔板重复从节点、非共面（沿法向坐标差 > `1e-9·max(1, 尺度)`，报错含 `plane`）→ `badArgs` |
+| `m.rigidDiaphragm({ direction, master, nodes })` | 白名单键；`direction` 数值须为整数 1/2/3（0/4/小数 → `badArgs`；NaN/Inf → `nonFinite`）或字符串 `"x"|"y"|"z"`（其他 → `badArgs`）；`master` 真实 `Node` 句柄（`instanceof` 注册类 + 原型 getter，拒鸭子对象）；`nodes` 非空 `Node[]`（同样校验）；模型须 `ndm=3, ndf=6`（否则 `badArgs`）；master 不存在/从节点不存在 → `notFound`；master 混入从节点、重复从节点、跨隔板重复从节点、非共面（沿法向坐标差 > `1e-9·max(1, 尺度)`，报错含 `plane`）→ `badArgs` |
 | `m.analysis("static", …)` 返回 `Analysis` | 失败（如从节点受约束 dof 被固定、隔板与约束冲突）→ `badArgs` / 求解错误；`transient` 遇隔板 → `unimplemented`（消息含 `rigidDiaphragm`）；`DisplacementControl` 遇隔板 → `unimplemented`（消息含 `DisplacementControl`） |
 
 Rust 面：
 
 - `feajs-elements::shell_section::ElasticMembranePlateSection::{new, e, nu, h, shear_modulus, membrane_matrix, bending_matrix, shear_stiffness, drilling_stiffness}`；`feajs-elements::{ShellMitc4, check_shell_geometry}`；`feajs-api` 重导出 `ShellMitc4`、`ElasticMembranePlateSection`。
-- `feajs-elements::ShellMitc4::{new(tag, nodes, section, ndm, ndf), nodes, section, original_stiffness_layers, ...}`（实现 `Element`）。
-- `feajs-core::Domain::{add_diaphragm(direction, master, slaves), diaphragms, clear?}`；`feajs-core::Diaphragm`；
+- `feajs-elements::ShellMitc4::{new(tag, nodes, section, ndm, ndf), nodes, section, ...}`（实现 `Element`）。
+- `feajs-core::Domain::{add_diaphragm(direction, master, slaves), diaphragms}`；`feajs-core::Diaphragm`；
   `Session::{add_shell_mitc4(nodes, section), rigid_diaphragm(direction, master, slaves)}`。
 - `feajs-analysis::static_analysis`：隔板主从变换 `K_r = Tᵀ K T`、`P_r = Tᵀ P`；`run_static_step` / `run_newton_step`
-  分派到带隔板路径；`run_disp_ctrl_step` / `TransientContext` 遇隔板返回 `unimplemented`。
-- wasm：类 `ElasticMembranePlateSection`、`ShellMITC4`；`Model.addShellMITC4`、`Model.rigidDiaphragm`；`PlainPattern.eleLoad` 对壳面力可省略 `edge/face`。
-- facade `packages/fea.js/scripts/build.mjs`：导出新类、`addElement` 分派、d.ts（`ElasticMembranePlateSection`、`ShellMITC4`、`Model.rigidDiaphragm`、`addElement` 联合类型）。
+  分派到带隔板路径；`run_disp_ctrl_step` / `TransientContext::new` 遇隔板返回 `unimplemented`。
+- wasm：类 `ElasticMembranePlateSection`、`ShellMITC4`；`Model.addShellMITC4`、`Model.rigidDiaphragm`；`PlainPattern.eleLoad` 对壳面力可省略 `edge/face`；内部导出 `__feajsRegisterClass(name, ctor)` 供 facade 登记构造器（`instanceof` 校验）。**直接 import `dist/wasm-node|wasm-web/feajs_wasm.js` 而不经 `fea.js` facade 时未登记 → 所有 Node/截面句柄被拒**（文档/指南写明；JS 层非安全边界，Proxy 谎报 `__wbg_ptr` 仍属 wasm-bindgen 固有风险）。
+- facade `packages/fea.js/scripts/build.mjs`：导出新类、`addElement` 分派（ShellMITC4 先 `instanceof` → `FeaError("badArgs")`）、node 入口加载即 / web 入口 `init()` 后调用 `__feajsRegisterClass("Node"|"ElasticMembranePlateSection", ctor)`、d.ts（`ElasticMembranePlateSection`、`ShellMITC4`、`Model.rigidDiaphragm`、`addElement` 联合类型 + `addShellMITC4(el: ShellMITC4)`）。
 
 ## 3. 公式
 
@@ -166,6 +173,10 @@ G h                                                           （钻转稳定化
   `M = (1/detJ) [[ã_η,y, −ã_ξ,y], [−ã_η,x, ã_ξ,x]]`（即用 `[ã_ξ; ã_η]` 作有效 Jacobian 的逆）；
   7 种几何（unit/rect2x1/tilt/vertical/distorted/warped/shear_para）与 OpenSees 提取刚度逐元一致
   （探针最大相对差 `1.676e-14`，见 §4）。
+  **口径提示**：该 `M` 是「OpenSees 3.8 兼容变体」，**不是**标准 MITC4 在 Gauss 点的 `J⁻¹`：
+  矩形/平行四边形二者重合；对 `distorted` 几何（`[(0,0,0),(2,0,0),(1.5,1,0),(0.2,0.8,0)]`）标准 `J⁻¹`
+  的 `K22 = 26.357661873240506`，本实现/OpenSees 为 `28.269991942203756`（+7.255%；`max|M·J−I| = 0.2283`
+  于 4 个 Gauss 点）；单测 `distorted_quad_uses_opensees_compatible_variant_not_gauss_j_inv` 锁定。
 - 刚度与抗力（2×2 Gauss 权重 1；GP 顺序 `(−,−),(+,−),(+,+),(−,+)`）：
   `K_l = Σ_gp detJ_gp (Bmᵀ C_m Bm + Bbᵀ D_b Bb + Bsᵀ C_s I₂ Bs + Bdᵀ (G h) Bd)`；
   `f_l = Σ_gp detJ_gp (Bmᵀ N + Bbᵀ M + Bsᵀ Q + Bdᵀ q_d)`；
@@ -219,8 +230,11 @@ master `m`，坐标差 `dx = x_s−x_m` 等：
   主节点对应 dof 为从节点约束力之和，与从节点约束力自平衡——与 OpenSees 3.8 的 `nodeReaction` 一致；
   其余自由 dof ≈ 0；总反力和 = −总外载）。`systemMatrix()` 仍返回未凝聚的完整
   `n×n` `K`（`n = 节点数 × 6`），文档与测试均已标明。
-- Newton / ModifiedNewton：迭代 `K_t` 投影 `Tᵀ K_t T`、残差投影 `Tᵀ(P − f_int)`，收敛后提交；不收敛/
-  奇异回滚到上一收敛步（`revert_to_last_commit`）；ModifiedNewton 首迭代投影切线后复用。
+- Newton / ModifiedNewton（审查修订后与无隔板路径同构）：每轮装配 `Tᵀ K_t T`、`Tᵀ(P − f_int)`，
+  **先解** `K_r Δu_r = Tᵀ(P − f_int)` 并更新 `u ← u + T Δu_r`，再判 `‖Δu‖₂ < tol`（`NormDispIncr`；
+  线性弹性步 = 2 次迭代；不会在求解前按力残差早退——极小荷载仍给出非零位移且 `iterations = [1]`）；
+  收敛后重装 `f_int` 写反力并提交；`iterations` / `norms` 语义与无隔板一致；不收敛/奇异回滚到上一收敛步
+  （`revert_to_last_commit`）；ModifiedNewton 首迭代投影切线后复用）。
 - 不支持路径：`TransientContext::new` 遇 `domain.diaphragms` 非空 → `unimplemented`；
   `run_disp_ctrl_step` 遇隔板 → `unimplemented`。`Plain` 约束处理器概念不适用（fea.js 始终变换）。
 
@@ -245,6 +259,8 @@ master `m`，坐标差 `dx = x_s−x_m` 等：
 | 刚体模态 | 平面几何 6 模态零能（`< 1e-8`）；`warped` 仅 3 平动零能（绕轴刚体转动因翘曲投影有非零能量，与 OpenSees 一致） |
 | `eleResponse` 长度 | `forces = 24`；`stress = 0`；`strain = 0`（OpenSees 3.8 壳未实现 → golden 不含 stress/strain） |
 | `rigidDiaphragm` 处理器 | `Transformation` vs `Lagrange`：`max|Δu| = 2.00e-13`、`max|ΔR| = 4.10e-14`；dir=2 运动学与 §3.6 一致 |
+| 畸变四边形 vs 标准 MITC4 | 本实现 `K22 = 28.269991942203756`（= OpenSees 3.8）；同几何 Gauss 点标准 `M = J⁻¹` 参考 `K22 = 26.357661873240506`（`+7.255%`）；`max|M·J−I| = 0.228327`（4 GP）——量化区分「OpenSees 兼容变体」与标准 MITC4（§3.3/§6） |
+| 隔板 Newton 迭代语义（审查修订） | 线性弹性步 `iterations = [2]`、最终 `‖Δu‖₂ < 1e-10`；极小荷载 `fx = 1e-12` → `iterations = [1]` 且位移与 `Linear` 一致（非零，~2.4e-14），不再求解前早退 |
 
 Golden `tests/golden/L4_shell.json`（oracle `openseespy 3.8.0`，`tolerance = {rtol: 1e-9, atol: 1e-12}`，
 8 case；字段：`ndm/ndf/E/nu/h/element_type/nodes/elements/fix/nodal_loads/ele_loads/diaphragms/series/steps/u/reactions/forces`）：
@@ -269,18 +285,23 @@ OpenSees `eleResponse('forces')` 24 元，fea.js `el.force()` 对拍。Ex 7.1 �
 
 - Rust 单元（`feajs-elements`）：
   - `shell_section::tests`：验证/getters/矩阵/剪切/钻转/Clone/错误码（`nonFinite` / `badArgs`）。
-  - `shell_mitc4::tests`：截面与构造错误；几何校验（bowtie/共线/凹/畸变/竖直/翘曲）；单位正方形/矩形/倾斜/竖直/
-    畸变/翘曲/剪切平行四边形刚度关键元对拍；对称/单位旋转/6 刚体模态（平面）与平动模态（翘曲）；膜/弯解耦；
-    局部坐标旋转等价；`stress()/strain()` 长度与数值；`body_force_load`/`surface_load` 等价节点力与错误码；
-    Clone/commit/revert；
-- Rust 集成（`crates/feajs-api/tests/l4_shell.rs`，9 tests）：golden 8 case 全字段；Ex 7.1 关键值与反力平衡；
+  - `shell_mitc4::tests`（6）：截面与构造错误；几何校验（bowtie/共线/凹/畸变/竖直/翘曲）；单位正方形/矩形/倾斜/竖直/
+    畸变/翘曲/剪切平行四边形刚度关键元对拍；对称/6 刚体模态（平面）与平动模态（翘曲）；膜/弯解耦；
+    **`distorted_quad_uses_opensees_compatible_variant_not_gauss_j_inv`**（畸变几何 K22 28.26999 vs 标准 `J⁻¹` 26.35766，锁定 +7.255% 口径）；
+    `stress()/strain()` 长度与数值；`body_force_load`/`surface_load` 等价节点力与错误码；Clone/commit/revert。
+- Rust 集成（`crates/feajs-api/tests/l4_shell.rs`，12 tests）：golden 8 case 全字段；Ex 7.1 关键值与反力平衡；
   patch 精确解 + 应力/应变；OpenSees 提取刚度采样元 + 6 刚体模态（warped 仅平动）；surface/body eleLoad 与
   显式节点荷载一致 + 错误码；三方向隔板约束关系 + 多层隔板；剪力墙全 K 残差 `R = K u − P` + 主节点部分固定；
-  隔板错误码/`transient`/`DisplacementControl` 未实现；壳构造/几何错误 + `K u = force` / `R = force − P`。
-- JS（`tests/js/l4_shell.test.ts` 15 tests + `tests/js/l4_shell_wall.test.ts` 5 tests = 20 tests）：
+  隔板错误码/`transient`/`DisplacementControl` 未实现；壳构造/几何错误 + `K u = force` / `R = force − P`；
+  **`diaphragm_newton_norm_disp_semantics_and_tiny_load`**（线性步 `iterations=[2]`、极小荷载 `[1]` 非零）；
+  **`diaphragm_chain_slave_as_master_matches_single_diaphragm`**（`8←7←9` 链递归 = 单隔板；环 → `badArgs`）；
+  **`transient_context_new_rejects_diaphragm_directly`**（直接 `TransientContext::new` 遇隔板 → `unimplemented`）。
+- JS（`tests/js/l4_shell.test.ts` 15 tests + `tests/js/l4_shell_wall.test.ts` 7 tests = 22 tests）：
   golden 8 case 全字段 + Ex 7.1/面荷载/隔板关键值；截面 getters/错误码；`ShellMITC4` 真实句柄/白名单/几何/维度；
   `eleLoad` 省略 `edge/face` 等价 face=1 与错误码；隔板参数校验/`"z"` 别名/固定从节点/transient/DC；
-  单壳 `systemMatrix` 关系；剪力墙约束语义/反力平衡/Newton 路径/主节点固定/多步 Linear/错误路径。
+  单壳 `systemMatrix` 关系；剪力墙约束语义/反力平衡/Newton 路径/主节点固定/多步 Linear/错误路径；
+  **Newton 迭代语义与极小荷载**（`iterations=[2]`/`[1]`，位移与 Linear 一致）；
+  **wasm 句柄 `instanceof` 校验**（伪 `__wbg_ptr` 截面向量/节点被拒 `badArgs`、伪造 `addElement` 规格 → `badArgs`、Proxy 伪造 E/tag 读真值）。
 - Oracle 探针：`oracle/probes/probe_shell_mitc4.py`（可复现，含 JS 逐元比较）。
 - Golden：`oracle/cases/L4_shell.py` → `tests/golden/L4_shell.json`（8 case，rtol 1e-9 / atol 1e-12）。
 
@@ -295,6 +316,10 @@ OpenSees `eleResponse('forces')` 24 元，fea.js `el.force()` 对拍。Ex 7.1 �
   不适用于大翘曲/扭曲壳的几何非线性分析；`warped` case 仅 3 平动刚体模态零能。
 - **几何校验**：4 角点 + 4 Gauss 点采样，非严格全局保证（双线性投影 detJ 为仿射函数，但翘曲/极端畸变
   仍建议用户检查网格）；`clockwise` 凸四边形在 3D 中与壳面翻面等价（与 OpenSees 一致，不报错）。
+- **Mesh/口径：畸变四边形 MITC4 剪应变变换（审查修订披露）**：本实现在一般畸变四边形上采用 OpenSees 3.8
+  兼容的 `M` 变体（§3.3），**不是**标准 Bathe–Dvorkin 在 Gauss 点的 `J⁻¹`（例：distorted 几何 K22
+  `+7.255%`）；矩形/平行四边形二者一致。golden/探针以 OpenSees 3.8 为准；不提供标准 `J⁻¹` 模式（非目标），
+  因此「与标准 MITC4 一致性」不做承诺；若模型全为矩形/平行四边形（如 Ex 7.1、板/墙网格）无差异。
 - **`rigidDiaphragm` 仅静力**：`transient` / `DisplacementControl` 遇隔板返回 `unimplemented`；不做
   `PlainHandler` 忽略约束的兼容；不做 `Lagrange` 乘子反力单独输出（`reactions()` 为 `f_int − P` 定义）；
   `systemMatrix()` 返回未凝聚完整 `K`；不支持一般 MPC/梁端约束/刚性楼板质量。
@@ -307,13 +332,20 @@ OpenSees `eleResponse('forces')` 24 元，fea.js `el.force()` 对拍。Ex 7.1 �
   假定应变修正（MITC4 已处理剪切锁定）。
 - **`rigidDiaphragm` 方向字符串**：`"x"→1, "y"→2, "z"→3`；数值必须为整数 1/2/3；不跟随 OpenSees 的
   其他 tag 风格。
+- **wasm 句柄校验（审查修订）**：`Node` / `ElasticMembranePlateSection` 经 facade 登记的构造器做
+  `instanceof`（沿原型链）+ 原型 getter 读值；拒 `{ __wbg_ptr: 1, … }` 鸭子对象与普通 Proxy 伪造属性值；
+  `addElement` 对伪规格抛 `FeaError("badArgs")`。限制：**JS 层非安全边界**（Proxy 谎报 `__wbg_ptr`
+  与 wasm-bindgen 自身封具同级风险）；直接 import 底层 `feajs_wasm.js` 不登记 → 句柄一律被拒；
+  未做 `Node` 归属模型（`Rc::ptr_eq`）校验（跨模型按 tag 解析，与既有文档一致）。
+- **热路径**：`ShellMitc4::update` 与 `tangent_stiff` 每轮各算一次几何/`M`（审查 nit，未缓存；隔板
+  `project_triplets` 每轮展开；无性能回归基准，留待后续优化）。
 
-## 7. 验证计数（本次提交前实测，详见终报）
+## 7. 验证计数（审查修订后实测，详见终报）
 
-- `cargo test --workspace`：**Rust 279 passed**（新增 M4-03：`feajs-elements` 单元 6 + `feajs-api` 集成 9 = 15；
-  既有测试保持通过）；`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 0 告警。
-- `env -u NODE_OPTIONS pnpm test`：**vitest 25 files · 154 tests passed**（新增 `l4_shell.test.ts` 15 +
-  `l4_shell_wall.test.ts` 5 = 20 tests；2 files）。
+- `cargo test --workspace`：**Rust 283 passed**（M4-03 原 15 + 审查修订 4：`shell_mitc4` +1、`l4_shell.rs` +3）；
+  `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 0 告警。
+- `env -u NODE_OPTIONS pnpm test`：**vitest 25 files · 156 tests passed**（`l4_shell.test.ts` 15 +
+  `l4_shell_wall.test.ts` 7；新增 2 tests：Newton 语义/极小荷载、wasm 句柄校验）。
 - examples：25 个全部 `node examples/<file>` 运行成功（新增 `example7_1_shell.js`、`shell_wall_diaphragm.js`）。
 - goldens：20 个（新增 `tests/golden/L4_shell.json`，8 case）。
 - `env -u NODE_OPTIONS pnpm docs:build`：成功。

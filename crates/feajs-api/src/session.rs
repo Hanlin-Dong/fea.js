@@ -805,7 +805,8 @@ impl Session {
     /// 添加 `ShellMITC4` 4 节点平壳单元（M4-03；要求 `ndm = 3, ndf = 6`；自动分配 tag）。
     ///
     /// 节点顺序：局部 `+z`（由 `ez = normalize(d13 × d24)` 定义）俯视逆时针 1-2-3-4；
-    /// 4 节点投影几何须 4 角点与 4 高斯点 `detJ > 0`（顺时针/凹/退化 → `badArgs`）。
+    /// 顺时针凸四边形等价翻面接受（法向自动定向，与 OpenSees 一致）；仅凹/自交/退化 → `badArgs`。
+    /// 4 节点投影几何须 4 角点与 4 高斯点 `detJ > 0`。
     /// `section` = `ElasticMembranePlateSection { E, nu, h }`。
     pub fn add_shell_mitc4(
         &mut self,

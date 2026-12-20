@@ -94,7 +94,7 @@ const res = a.run(1);                    // 主从变换 K_r = Tᵀ K T, P_r = T
   `ry_s = ry_m`；`dir=1`：`uy_s = uy_m − (z_s−z_m) rx_m`、`uz_s = uz_m + (y_s−y_m) rx_m`、`rx_s = rx_m`；
   `dir=3`：`ux_s = ux_m − (y_s−y_m) rz_m`、`uy_s = uy_m + (x_s−x_m) rz_m`、`rz_s = rz_m`。其余 dof 自由。
 - 求解：保留自由度 = 未固定的非从 dof；`K_r = Tᵀ K T`、`P_r = Tᵀ P`；解 `u_r` 后 `u = T u_r`。支持静力
-  LoadControl 的 `Linear` / `NewtonRaphson` / `ModifiedNewton`（残差投影 `Tᵀ(f_int − P)`）；失败回滚。
+  LoadControl 的 `Linear` / `NewtonRaphson` / `ModifiedNewton`（Newton 每轮先解 `K_r Δu_r = Tᵀ(P−f_int)`、更新 `u`，再判 `‖Δu‖₂ < tol`，与无隔板一致；线性弹性步 2 次迭代；极小荷载仍求解）；失败回滚。
 - 支持多隔板/多层；主节点部分 dof 可再 `fix`；从节点受约束 dof 若已 `fix` → 求解时 `badArgs`。
 - `m.reactions()`：全部 dof 为 `f_int − P`（固定 dof = 支座反力，从 dof = 约束反力；主节点对应 dof 为
   从节点约束力之和，与从节点约束力自平衡；其余自由 dof ≈ 0）；总反力和 = −总外载。

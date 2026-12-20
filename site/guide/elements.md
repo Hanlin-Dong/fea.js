@@ -130,14 +130,16 @@ const sh = m.addElement(new ShellMITC4({
 
 | 选项 | 说明 |
 |---|---|
-| `nodes` | 长度 4 的 `Node` 句柄数组（逐项校验；重复节点 / 不存在 → `badArgs` / `notFound`） |
-| `section` | `ElasticMembranePlateSection`（真实实例；手写对象/其它类 → `badArgs`） |
+| `nodes` | 长度 4 的 `Node` 句柄数组（逐项校验：`instanceof` + 原型 getter，拒 `{__wbg_ptr:1,…}` 手写对象；重复节点 / 不存在 → `badArgs` / `notFound`） |
+| `section` | `ElasticMembranePlateSection`（真实实例：`instanceof` + 原型 getter；手写对象/Proxy 伪造属性/其它类 → `badArgs`） |
 
-- 要求模型 `ndm=3, ndf=6`（每节点 `[ux, uy, uz, rx, ry, rz]`）；节点顺序从局部 `+z` 看逆时针；
-  局部坐标系 `ez = normalize(d13 × d24)`、`ex = normalize((p2−p1) − proj_ez)`、`ey = ez × ex`；
+- 要求模型 `ndm=3, ndf=6`（每节点 `[ux, uy, uz, rx, ry, rz]`）；节点顺序从局部 `+z` 看逆时针（顺时针凸四边形
+  等价翻面接受）；局部坐标系 `ez = normalize(d13 × d24)`、`ex = normalize((p2−p1) − proj_ez)`、`ey = ez × ex`；
   翘曲四边形按平均平面投影。自交 / 凹 / 退化 / 非有限坐标 → `badArgs`；未知键 → `badArgs`。
 - 公式要点：膜（平面应力）+ 板弯曲（Mindlin–Reissner）+ **MITC4 假定横向剪应变**（边中点 tying 点协变剪应变
   线性插值）+ 钻转稳定化；2×2 Gauss。剪切修正系数 `5/6`。
+- 畸变四边形口径：矩形/平行四边形与标准 MITC4 一致；一般畸变四边形采用 **OpenSees 3.8 兼容的 `M` 变体**
+  （与标准 Gauss 点 `J⁻¹` 不同：distorted `K22` 差 +7.255%），golden 以 OpenSees 3.8 为准。
 - 查询：`sh.stress()` / `sh.strain()` 各 24 元 = 4 GP × 局部广义量：
   `stress = [N11, N22, N12, M11, M22, M12]`（膜合力 + 弯矩合力，每单位长度）；
   `strain = [ε11, ε22, γ12, κ11, κ22, κ12]`；`sh.force()` 24 元（全局节点力 `K d`）。

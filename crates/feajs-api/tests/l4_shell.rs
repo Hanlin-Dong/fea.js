@@ -13,7 +13,7 @@
 #![allow(clippy::needless_range_loop)]
 
 use feajs_api::{
-    Algorithm, Constant, ElasticMembranePlateSection, EleLoad, Linear, Newmark, Session,
+    Algorithm, Constant, ElasticMembranePlateSection, EleLoad, Linear, Newmark, RunStats, Session,
 };
 use feajs_numerics::SolverKind;
 use serde_json::Value;
@@ -1166,4 +1166,157 @@ fn shell_construction_geometry_errors_and_queries() {
     assert_eq!(st.len(), 24);
     assert_eq!(sr.len(), 24);
     assert!(st.iter().any(|v| v.abs() > 1e-9));
+}
+
+/// M4-03 审查修订：隔板 Newton 与无隔板统一为 `NormDispIncr`（先解 K_r Δu_r = TᵀR、
+/// 更新 u、再判 `‖Δu‖₂ < tol`）——线性弹性步 2 次迭代；小荷载不得在求解前按力残差早退。
+#[test]
+fn diaphragm_newton_norm_disp_semantics_and_tiny_load() {
+    // 背景墙：2×2 ShellMITC4 + 顶层刚性隔板（dir=2, master=8, slaves=[7,9]）
+    let build = |fx: f64| -> (Session, RunStats) {
+        let (mut m, _) = build_xz_wall();
+        m.rigid_diaphragm(2, 8, &[7, 9]).unwrap();
+        let p = m.plain_pattern_with(Box::new(Constant::new(1.0)));
+        m.nodal_load(p, 9, vec![fx, 0.0, 0.0, 0.0, 0.0, 0.0])
+            .unwrap();
+        let st = m
+            .run_static_with(
+                SolverKind::BandGeneral,
+                1,
+                1.0,
+                Algorithm::NewtonRaphson {
+                    tol: 1e-10,
+                    max_iter: 20,
+                },
+            )
+            .unwrap();
+        (m, st)
+    };
+    // 正常荷载 fx=1：Newton 线性弹性步 = 2 次迭代，最终 ‖Δu‖₂ < tol
+    let (m_n, st_n) = build(1.0);
+    assert_eq!(
+        st_n.iterations,
+        vec![2],
+        "linear elastic Newton step = 2 iters"
+    );
+    assert!(
+        st_n.norms[0] < 1e-10,
+        "final NormDispIncr = {}",
+        st_n.norms[0]
+    );
+    // 与 Linear 解一致
+    let (mut m_l, _) = build_xz_wall();
+    m_l.rigid_diaphragm(2, 8, &[7, 9]).unwrap();
+    let pl = m_l.plain_pattern_with(Box::new(Constant::new(1.0)));
+    m_l.nodal_load(pl, 9, vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        .unwrap();
+    let st_l = m_l
+        .run_static_with(SolverKind::BandGeneral, 1, 1.0, Algorithm::Linear)
+        .unwrap();
+    assert_eq!(st_l.iterations, vec![1]);
+    for d in 0..6 {
+        let a = node_disp_vec(&m_n, 9)[8][d];
+        let b = node_disp_vec(&m_l, 9)[8][d];
+        assert!((a - b).abs() < 1e-12, "dof {d}: newton {a} vs linear {b}");
+    }
+    // 极小荷载 fx=1e-12（< tol）：仍须真正求解一次（iterations=[1]，位移非零且与 Linear 一致），
+    // 不得以 ‖R‖₂=1e-12<tol 在求解前返回 u=0（审查 M1 反例）。
+    let (m_t, st_t) = build(1e-12);
+    assert_eq!(st_t.iterations, vec![1]);
+    let (mut m_tl, _) = build_xz_wall();
+    m_tl.rigid_diaphragm(2, 8, &[7, 9]).unwrap();
+    let pt = m_tl.plain_pattern_with(Box::new(Constant::new(1.0)));
+    m_tl.nodal_load(pt, 9, vec![1e-12, 0.0, 0.0, 0.0, 0.0, 0.0])
+        .unwrap();
+    m_tl.run_static_with(SolverKind::BandGeneral, 1, 1.0, Algorithm::Linear)
+        .unwrap();
+    let ut = node_disp_vec(&m_t, 9);
+    let ult = node_disp_vec(&m_tl, 9);
+    assert!(ut[8][0].abs() > 1e-16, "tiny-load ux must be non-zero");
+    for d in 0..6 {
+        let scale = ult[8][d].abs().max(1e-30);
+        assert!(
+            (ut[8][d] - ult[8][d]).abs() <= 1e-9 * scale,
+            "tiny-load dof {d}: {} vs {}",
+            ut[8][d],
+            ult[8][d]
+        );
+    }
+}
+
+/// 隔板链：同一从节点同时作为下一层隔板主节点（`8 ← 7 ← 9`）应递归展开为与
+/// 单隔板 `8 ← {7, 9}` 等价的约束（`diaphragm::resolve` 递归 + 环检测）。
+#[test]
+fn diaphragm_chain_slave_as_master_matches_single_diaphragm() {
+    // 基线：单隔板 master 8, slaves [7, 9]
+    let (mut base, _) = build_xz_wall();
+    base.rigid_diaphragm(2, 8, &[7, 9]).unwrap();
+    let pb = base.plain_pattern_with(Box::new(Constant::new(1.0)));
+    base.nodal_load(pb, 9, vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        .unwrap();
+    base.nodal_load(pb, 7, vec![0.0, -0.3, 0.0, 0.0, 0.0, 0.0])
+        .unwrap();
+    base.run_static(SolverKind::BandGeneral, 1, 1.0).unwrap();
+    let ub = node_disp_vec(&base, 9);
+
+    // 链式：隔板 A（8 ← 7），隔板 B（7 ← 9）——7 同时是从节点与主节点
+    let (mut ch, _) = build_xz_wall();
+    ch.rigid_diaphragm(2, 8, &[7]).unwrap();
+    ch.rigid_diaphragm(2, 7, &[9]).unwrap();
+    let pc = ch.plain_pattern_with(Box::new(Constant::new(1.0)));
+    ch.nodal_load(pc, 9, vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        .unwrap();
+    ch.nodal_load(pc, 7, vec![0.0, -0.3, 0.0, 0.0, 0.0, 0.0])
+        .unwrap();
+    ch.run_static(SolverKind::BandGeneral, 1, 1.0).unwrap();
+    let uc = node_disp_vec(&ch, 9);
+    for n in 0..9 {
+        for d in 0..6 {
+            assert!(
+                (uc[n][d] - ub[n][d]).abs() < 1e-10,
+                "node {} dof {d}: chain {} vs single {}",
+                n + 1,
+                uc[n][d],
+                ub[n][d]
+            );
+        }
+    }
+    let rb = base.reactions();
+    let rc = ch.reactions();
+    for i in 0..rb.len() {
+        assert!(
+            (rb[i] - rc[i]).abs() < 1e-9,
+            "reaction {i}: chain {} vs single {}",
+            rc[i],
+            rb[i]
+        );
+    }
+    // 环（8 ← 7 与 7 ← 8 同时约束）→ badArgs，不得死循环
+    let (mut cyc, _) = build_xz_wall();
+    cyc.rigid_diaphragm(2, 8, &[7]).unwrap();
+    cyc.rigid_diaphragm(2, 7, &[8]).unwrap();
+    let pcy = cyc.plain_pattern_with(Box::new(Constant::new(1.0)));
+    cyc.nodal_load(pcy, 9, vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        .unwrap();
+    let err = cyc.run_static(SolverKind::BandGeneral, 1, 1.0).unwrap_err();
+    assert!(
+        matches!(err, feajs_core::FeaError::BadArgs(ref m) if m.contains("cyclic")),
+        "cycle error = {err:?}"
+    );
+}
+
+/// M4-03 审查修订：直接构造 `TransientContext::new` 遇隔板必须 `unimplemented`
+/// （此前只经 `Session::run_transient` 间接覆盖）。
+#[test]
+fn transient_context_new_rejects_diaphragm_directly() {
+    let (mut m, _) = build_xz_wall();
+    m.rigid_diaphragm(2, 8, &[7, 9]).unwrap();
+    let err = match feajs_analysis::TransientContext::new(&mut m.domain) {
+        Ok(_) => panic!("expected TransientContext::new to reject diaphragm"),
+        Err(e) => e,
+    };
+    assert!(
+        matches!(err, feajs_core::FeaError::Unimplemented(_)),
+        "expected unimplemented, got {err:?}"
+    );
 }

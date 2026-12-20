@@ -8,6 +8,7 @@
 //! - 错误统一 `FeaError`（`name="FeaError"` + `code`）。
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use feajs_api::{
@@ -1588,24 +1589,94 @@ impl Truss {
     }
 }
 
+const CLASS_NODE: &str = "Node";
+const CLASS_SHELL_SECTION: &str = "ElasticMembranePlateSection";
+
+thread_local! {
+    /// facade 在模块加载（node）/ `init()`（web）时登记的 wasm-bindgen 类构造器（M4-03）。
+    /// 句柄校验用 `instanceof`（沿原型链）+ 原型 getter 读值，取代只反射 `__wbg_ptr`/属性的做法。
+    static CLASS_CTORS: RefCell<HashMap<&'static str, JsValue>> = RefCell::new(HashMap::new());
+}
+
+/// facade 内部用：登记 wasm 类构造器（`Node` / `ElasticMembranePlateSection`）。
+/// 不登记（直接 import 底层 `feajs_wasm.js`）时句柄校验一律拒绝（文档写明应使用 `fea.js` facade）。
+#[wasm_bindgen(js_name = "__feajsRegisterClass")]
+pub fn feajs_register_class(name: &str, ctor: JsValue) -> Result<(), JsValue> {
+    if !ctor.is_function() {
+        return Err(to_js_err(FeaError::bad_args(format!(
+            "__feajsRegisterClass({name:?}): constructor must be a function"
+        ))));
+    }
+    let key: &'static str = match name {
+        CLASS_NODE => CLASS_NODE,
+        CLASS_SHELL_SECTION => CLASS_SHELL_SECTION,
+        other => {
+            return Err(to_js_err(FeaError::bad_args(format!(
+                "__feajsRegisterClass: unknown class {other:?}"
+            ))))
+        }
+    };
+    CLASS_CTORS.with(|m| {
+        m.borrow_mut().insert(key, ctor);
+    });
+    Ok(())
+}
+
+fn class_ctor(name: &'static str) -> Option<JsValue> {
+    CLASS_CTORS.with(|m| m.borrow().get(name).cloned())
+}
+
+/// `v instanceof Ctor`（沿 `Object.getPrototypeOf` 链；子类实例也通过）。
+/// 注：JS 层不是安全边界——Proxy 若谎报 `__wbg_ptr` 仍可造成越界，与 wasm-bindgen 自身封具同级；
+/// 这里防止的是裸 `{ __wbg_ptr: 1, ... }` 鸭子对象 / 普通 Proxy 伪造属性值的误用与类型混淆。
+fn is_instance_of_registered(v: &JsValue, name: &'static str) -> bool {
+    let Some(ctor) = class_ctor(name) else {
+        return false;
+    };
+    let Ok(proto) = js_sys::Reflect::get(&ctor, &JsValue::from_str("prototype")) else {
+        return false;
+    };
+    if proto.is_null() || proto.is_undefined() {
+        return false;
+    }
+    let mut cur: JsValue = match js_sys::Reflect::get_prototype_of(v) {
+        Ok(p) => p.into(),
+        Err(_) => return false,
+    };
+    let mut depth = 0;
+    while !cur.is_null() && depth < 64 {
+        if cur == proto {
+            return true;
+        }
+        cur = match js_sys::Reflect::get_prototype_of(&cur) {
+            Ok(p) => p.into(),
+            Err(_) => return false,
+        };
+        depth += 1;
+    }
+    false
+}
+
+/// 经**注册类的原型 getter** 读实例属性（读取属性描述符取 `get` 函数再 `call(v)`，
+/// 不读实例自有属性 / 不被普通 Proxy 的 `get` 伪造值）。
+fn class_getter_value(v: &JsValue, name: &'static str, prop: &str) -> Option<JsValue> {
+    let ctor = class_ctor(name)?;
+    let proto = js_sys::Reflect::get(&ctor, &JsValue::from_str("prototype")).ok()?;
+    let proto_obj: &js_sys::Object = proto.dyn_ref()?;
+    let key = js_sys::JsString::from(prop);
+    let desc = js_sys::Object::get_own_property_descriptor_str::<JsValue>(proto_obj, &key).ok()?;
+    let getter = desc.get_get()?;
+    getter.call0(v).ok()
+}
+
 fn node_tag_from(v: &JsValue, what: &str) -> Result<i32, FeaError> {
-    // 必须是 wasm `Node` 实例（wasm-bindgen 实例带内部指针 `__wbg_ptr`）；拒绝 `{ tag: 1 }` 之类裸对象
-    let is_node_instance = js_sys::Reflect::get(v, &JsValue::from_str("__wbg_ptr"))
-        .ok()
-        .and_then(|p| p.as_f64())
-        .map(|p| p != 0.0)
-        .unwrap_or(false);
-    // 且必须带 Node 的 `mass()` 方法（ElementRef 等其它 wasm 实例无此方法 → 拒绝错类型句柄）
-    let has_mass = js_sys::Reflect::get(v, &JsValue::from_str("mass"))
-        .ok()
-        .map(|f| f.is_function())
-        .unwrap_or(false);
-    if !is_node_instance || !has_mass {
+    // 必须是 wasm `Node` 实例（`instanceof` 注册类；`{ __wbg_ptr: 1, ... }` 鸭子对象拒绝）
+    if !is_instance_of_registered(v, CLASS_NODE) {
         return Err(FeaError::bad_args(format!(
             "{what} must be a Node handle returned by addNode()"
         )));
     }
-    match get_prop(v, "tag").and_then(|t| t.as_f64()) {
+    match class_getter_value(v, CLASS_NODE, "tag").and_then(|t| t.as_f64()) {
         Some(t) if t.fract() == 0.0 => Ok(t as i32),
         _ => Err(FeaError::bad_args(format!(
             "{what} must be a Node handle returned by addNode()"
@@ -1828,31 +1899,24 @@ fn shell_section_from_js(
     v: &JsValue,
     what: &str,
 ) -> Result<CoreElasticMembranePlateSection, FeaError> {
-    let is_instance = js_sys::Reflect::get(v, &JsValue::from_str("__wbg_ptr"))
-        .ok()
-        .and_then(|p| p.as_f64())
-        .map(|p| p != 0.0)
-        .unwrap_or(false);
-    if !is_instance {
+    // 必须是 wasm `ElasticMembranePlateSection` 实例（`instanceof` 注册类；鸭子对象/属性伪造拒绝）
+    if !is_instance_of_registered(v, CLASS_SHELL_SECTION) {
         return Err(FeaError::bad_args(format!(
             "{what}: expected an ElasticMembranePlateSection instance (new ElasticMembranePlateSection({{ E, nu, h }}))"
         )));
     }
-    let kind = get_prop(v, "kind")
-        .and_then(|k| k.as_string())
-        .ok_or_else(|| {
-            FeaError::bad_args(format!(
-                "{what}: expected ElasticMembranePlateSection ({{ kind, E, nu, h }})"
-            ))
-        })?;
-    if kind != "ElasticMembranePlateSection" {
-        return Err(FeaError::bad_args(format!(
-            "{what}: unsupported kind {kind:?} (expected ElasticMembranePlateSection)"
-        )));
-    }
-    let e = get_f64(v, "E")?;
-    let nu = get_f64(v, "nu")?;
-    let h = get_f64(v, "h")?;
+    let read = |prop: &str| -> Result<f64, FeaError> {
+        class_getter_value(v, CLASS_SHELL_SECTION, prop)
+            .and_then(|x| x.as_f64())
+            .ok_or_else(|| {
+                FeaError::bad_args(format!(
+                    "{what}: ElasticMembranePlateSection.{prop} is not readable"
+                ))
+            })
+    };
+    let e = read("E")?;
+    let nu = read("nu")?;
+    let h = read("h")?;
     CoreElasticMembranePlateSection::new(e, nu, h)
 }
 

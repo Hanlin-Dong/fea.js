@@ -642,7 +642,10 @@ fn run_newton_step_inner(
     })
 }
 
-/// 带刚性隔板约束的一步 Newton（收敛判据 = 投影残差 `‖Tᵀ(f_int − P)‖₂ < tol`）。
+/// 带刚性隔板约束的一步 Newton（收敛判据与无隔板 Newton 一致：每轮先解
+/// `K_r Δu_r = Tᵀ(P − f_int)`（`K_r = Tᵀ K T`）、更新 `u ← u + T Δu_r`，再以
+/// `‖Δu‖₂ < tol` 判收敛（`NormDispIncr`）；线性弹性步与无隔板一致为 2 次迭代）。
+/// `iterations` / `norms` 语义同无隔板路径（`RunStats.norms` 记最终 `‖Δu‖₂`）。
 fn run_newton_step_with_diaphragm(
     domain: &mut Domain,
     load_vector: &[f64],
@@ -666,11 +669,11 @@ fn run_newton_step_with_diaphragm(
     let pos: FxHashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
     let tr = build_transform(domain, &order, &pos)?;
     let mut iterations = 0usize;
-    let mut last_norm: f64;
+    let mut last_norm = f64::INFINITY;
     let mut converged = false;
     let mut k_first: Option<Vec<(usize, usize, f64)>> = None;
-    let mut last_f_int = vec![0.0f64; ndof];
-    loop {
+    while iterations < max_iter {
+        // ---- 切线刚度（完整 dof）与内力（与无隔板 Newton 同构） ----
         let (k_full, f_int): (Vec<(usize, usize, f64)>, Vec<f64>) = if modified {
             match &k_first {
                 Some(k) => (k.clone(), assemble_internal_force(domain, &pos)?),
@@ -683,44 +686,48 @@ fn run_newton_step_with_diaphragm(
         } else {
             assemble_tangent_and_resisting(domain, &pos)?
         };
+        // ---- 缩减残差 R_r = Tᵀ(P − f_int) ----
         let mut r_full = vec![0.0f64; ndof];
         for g in 0..ndof {
             r_full[g] = load_vector[g] - f_int[g];
         }
         let r_r = project_vector(&r_full, &tr);
-        let norm = r_r.iter().map(|x| x * x).sum::<f64>().sqrt();
-        last_norm = norm;
-        last_f_int = f_int;
-        if norm < tol {
-            converged = true;
-            break;
-        }
-        if iterations >= max_iter {
-            break;
-        }
+        // ---- 解 K_r Δu_r = R_r（K_r = Tᵀ K T） ----
         let k_r = project_triplets(&k_full, &tr);
         let du_r = if tr.nretained == 0 {
             Vec::new()
         } else {
             feajs_numerics::solve(solver, tr.nretained, &k_r, &r_r)?
         };
+        // ---- u ← u + T Δu_r；收敛测试 ‖Δu‖₂ < tol（NormDispIncr） ----
         let du_full = expand_vector(&du_r, &tr);
+        let mut norm2 = 0.0f64;
         for (i, tag) in order.iter().enumerate() {
             let n = domain.node_mut(*tag)?;
             for d in 0..ndf {
-                n.disp[d] += du_full[i * ndf + d];
+                let inc = du_full[i * ndf + d];
+                n.disp[d] += inc;
+                norm2 += inc * inc;
             }
         }
         iterations += 1;
+        last_norm = norm2.sqrt();
+        if last_norm < tol {
+            converged = true;
+            break;
+        }
     }
     if !converged {
+        // 不收敛 → 由外层包装回滚到上一收敛步
         return Err(FeaError::Convergence {
             iter: iterations,
             norm: last_norm,
-            test: "NormUnbalance",
+            test: "NormDispIncr",
         });
     }
-    write_reactions(domain, &order, &last_f_int, load_vector)?;
+    // ---- 反力 R = f_int − P（全部 dof：固定 dof 为支座反力，从 dof 为约束力），再提交 ----
+    let f_int = assemble_internal_force(domain, &pos)?;
+    write_reactions(domain, &order, &f_int, load_vector)?;
     domain.commit_state()?;
     Ok(RunStats {
         steps: 1,

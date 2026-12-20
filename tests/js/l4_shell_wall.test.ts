@@ -39,7 +39,7 @@ function expectFeaError(fn: () => unknown, code: string, part?: string) {
 
 const DOF_NAMES = ["ux", "uy", "uz", "rx", "ry", "rz"];
 
-function buildWall(opts: { direction?: any; fixMasterUx?: boolean; eleLoads?: boolean } = {}) {
+function buildWall(opts: { direction?: any; fixMasterUx?: boolean; eleLoads?: boolean; factor?: number } = {}) {
   const spec = golden.values.shell_wall_diaphragm;
   const m = new Model({ ndm: 3, ndf: 6 });
   const nodes = spec.nodes.map((coords: number[], i: number) => m.addNode(i + 1, ...coords));
@@ -56,7 +56,7 @@ function buildWall(opts: { direction?: any; fixMasterUx?: boolean; eleLoads?: bo
     master: nodes[7],
     nodes: [nodes[6], nodes[8]],
   });
-  const pat = m.plainPattern(new ConstantSeries({ factor: 1 }));
+  const pat = m.plainPattern(new ConstantSeries({ factor: opts.factor ?? 1 }));
   pat.nodalLoad(nodes[8], { fx: 1.0 });
   pat.nodalLoad(nodes[6], { fy: -0.3 });
   return { m, nodes, elems, spec, pat };
@@ -263,5 +263,124 @@ describe("L4 · 壳剪力墙 + rigidDiaphragm", () => {
       integrator: new DisplacementControl({ node: B.nodes[8], dof: "ux", step: 0.1 }),
     });
     expectFeaError(() => ad.run(1), "unimplemented", "DisplacementControl");
+  });
+
+  it("Newton 迭代语义与无隔板一致：线性步 iterations=[2]；极小荷载仍求解非零位移（不提前按力残差收敛）", () => {
+    const A = buildWall();
+    const a = A.m.analysis("static", {
+      solver: "bandGeneral",
+      algorithm: new NewtonRaphson({ tol: 1e-10, maxIter: 20 }),
+    });
+    const r = a.run(1);
+    expect(r.ok).toBe(true);
+    expect(r.iterations).toEqual([2]);
+    expect(r.norms[0]).toBeLessThan(1e-10);
+    expect(a.iterations()).toEqual([2]);
+    expect(a.testNorms()[0]).toBeLessThan(1e-10);
+
+    const B = buildWall();
+    const b = B.m.analysis("static", { solver: "bandGeneral", algorithm: new Linear() });
+    expect(b.run(1).ok).toBe(true);
+    for (let i = 0; i < 9; i++) {
+      const ua = A.nodes[i].disp();
+      const ub = B.nodes[i].disp();
+      for (let d = 0; d < 6; d++) expect(Math.abs(ua[d] - ub[d])).toBeLessThan(1e-12);
+    }
+
+    // 极小荷载（1e-12 < tol）：必须真正求解一次（iterations=[1]，位移非零且与 Linear 一致）
+    const T = buildWall({ factor: 1e-12 });
+    const ta = T.m.analysis("static", {
+      solver: "bandGeneral",
+      algorithm: new NewtonRaphson({ tol: 1e-10, maxIter: 20 }),
+    });
+    const rt = ta.run(1);
+    expect(rt.ok).toBe(true);
+    expect(rt.iterations).toEqual([1]);
+    const TL = buildWall({ factor: 1e-12 });
+    const tl = TL.m.analysis("static", { solver: "bandGeneral", algorithm: new Linear() });
+    expect(tl.run(1).ok).toBe(true);
+    const ut = T.nodes[8].disp();
+    const ult = TL.nodes[8].disp();
+    expect(Math.abs(ut[0])).toBeGreaterThan(1e-16);
+    for (let d = 0; d < 6; d++) {
+      const scale = Math.max(Math.abs(ult[d]), 1e-30);
+      expect(Math.abs(ut[d] - ult[d]) / scale).toBeLessThan(1e-9);
+    }
+  });
+
+  it("wasm 句柄校验：伪造 __wbg_ptr 鸭子对象/伪造规格被拒；Proxy 不能伪造截面/节点读数", () => {
+    const W = buildWall();
+    const realNodes = W.nodes;
+    const realSec = new ElasticMembranePlateSection({ E: 2000, nu: 0.25, h: 0.1 });
+    const fakeSec: any = { __wbg_ptr: 1, kind: "ElasticMembranePlateSection", E: 1000, nu: 0.3, h: 0.1 };
+    expectFeaError(
+      () => new ShellMITC4({ nodes: realNodes.slice(0, 4), section: fakeSec }),
+      "badArgs",
+      "ElasticMembranePlateSection",
+    );
+    const fakeNode: any = { __wbg_ptr: 1, mass() { return 0; }, tag: 1 };
+    expectFeaError(
+      () => new ShellMITC4({ nodes: [fakeNode, realNodes[1], realNodes[2], realNodes[3]], section: realSec }),
+      "badArgs",
+      "Node",
+    );
+    expectFeaError(
+      () => W.m.rigidDiaphragm({ direction: 2, master: fakeNode, nodes: [realNodes[6]] }),
+      "badArgs",
+      "Node",
+    );
+    expectFeaError(
+      () => W.m.rigidDiaphragm({ direction: 2, master: realNodes[7], nodes: [fakeNode] }),
+      "badArgs",
+      "Node",
+    );
+    // addElement 传入伪造壳规格 → FeaError("badArgs")（不是裸 TypeError）
+    expectFeaError(() => W.m.addElement({ kind: "ShellMITC4" }), "badArgs");
+
+    // Proxy 包裹真实截面并伪造 E：Rust 经注册类原型 getter 取值 → 仍等于未代理真实截面的刚度
+    const buildSec = (sec: any) => {
+      const m = new Model({ ndm: 3, ndf: 6 });
+      const ns = [[0, 0, 0], [2, 0, 0], [2, 1, 0], [0, 1, 0]].map((c, i) => m.addNode(i + 1, ...c));
+      m.addElement(new ShellMITC4({ nodes: ns, section: sec }));
+      return m.systemMatrix() as any;
+    };
+    const secA = new ElasticMembranePlateSection({ E: 1234.5, nu: 0.25, h: 0.1 });
+    const proxied = new Proxy(secA, {
+      get(t, k, r) {
+        if (k === "E") return 9.99e9;
+        return Reflect.get(t, k, r);
+      },
+    });
+    const km: any = buildSec(proxied);
+    const ka: any = buildSec(secA);
+    expect(km.n).toBe(24);
+    expect(km.values.length).toBe(ka.values.length);
+    for (let i = 0; i < ka.values.length; i++) {
+      expect(Math.abs(km.values[i] - ka.values[i])).toBeLessThan(1e-9);
+    }
+
+    // Proxy 包裹真实 Node 并伪造 tag：按真实节点 tag 解析（与原节点建出的刚度一致）
+    const M1 = new Model({ ndm: 3, ndf: 6 });
+    const coords = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]];
+    const n1 = coords.map((c, i) => M1.addNode(i + 1, ...c));
+    M1.addElement(new ShellMITC4({ nodes: n1, section: realSec }));
+    const M2 = new Model({ ndm: 3, ndf: 6 });
+    const n2 = coords.map((c, i) => M2.addNode(i + 1, ...c));
+    const proxNodes = n2.map((n) =>
+      new Proxy(n, {
+        get(t, k, r) {
+          if (k === "tag") return 999;
+          return Reflect.get(t, k, r);
+        },
+      }),
+    );
+    M2.addElement(new ShellMITC4({ nodes: proxNodes, section: realSec }));
+    const k1: any = M1.systemMatrix();
+    const k2: any = M2.systemMatrix();
+    expect(k1.n).toBe(k2.n);
+    expect(k1.values.length).toBe(k2.values.length);
+    for (let i = 0; i < k1.values.length; i++) {
+      expect(Math.abs(k1.values[i] - k2.values[i])).toBeLessThan(1e-9);
+    }
   });
 });

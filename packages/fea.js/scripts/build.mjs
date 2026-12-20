@@ -120,7 +120,15 @@ Model_.prototype.addElement = function (el) {
   if (kind === "SSPquad") return __addSSPquad.call(this, el);
   if (kind === "Brick") return __addBrick.call(this, el);
   if (kind === "SSPbrick") return __addSSPbrick.call(this, el);
-  if (kind === "ShellMITC4") return __addShellMITC4.call(this, el);
+  if (kind === "ShellMITC4") {
+    if (!(el instanceof wasm.ShellMITC4)) {
+      const ne = new Error("ShellMITC4: expected a ShellMITC4 instance");
+      ne.name = "FeaError";
+      ne.code = "badArgs";
+      throw ne;
+    }
+    return __addShellMITC4.call(this, el);
+  }
   if (kind === "ZeroLengthSection") {
     const o = el.opts || {};
     if (!(o.i instanceof Node_) || !(o.j instanceof Node_)) {
@@ -170,6 +178,11 @@ Model_.prototype.addElement = function (el) {
   err.code = "badArgs";
   throw err;
 };
+// facade: M4-03 向 wasm 登记 JS 类构造器（句柄 instanceof 校验；node 入口立即登记、web 入口在 init() 后登记）
+const __registerFacadeClasses = () => {
+  wasm.__feajsRegisterClass("Node", wasm.Node);
+  wasm.__feajsRegisterClass("ElasticMembranePlateSection", wasm.ElasticMembranePlateSection);
+};
 `;
 
 writeFileSync(
@@ -178,6 +191,7 @@ writeFileSync(
 // node entry (M1/M2)
 import * as wasm from "./wasm-node/feajs_wasm.js";
 ${fixShim}
+__registerFacadeClasses();
 export const Node = Node_;
 export const Model = Model_;
 export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version } = wasm;
@@ -191,7 +205,12 @@ writeFileSync(
 // browser entry (M1/M2)
 import init, * as wasm from "./wasm-web/feajs_wasm.js";
 ${fixShim}
-export { init };
+const __initWasm = init;
+export async function init(...args) {
+  const out = await __initWasm(...args);
+  __registerFacadeClasses();
+  return out;
+}
 export const Node = Node_;
 export const Model = Model_;
 export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version } = wasm;
@@ -207,6 +226,7 @@ export declare class Model {
   constructor(opts: { ndm: number; ndf: number });
   addNode(tag: number, ...coords: number[]): Node;
   addElement(el: Truss | ElasticBeamColumn2D | ElasticBeamColumn3D | ZeroLengthSection | DispBeamColumn2D | ForceBeamColumn2D | FourNodeQuad | Tri31 | SSPquad | Brick | SSPbrick | ShellMITC4): ElementRef;
+  addShellMITC4(el: ShellMITC4): ElementRef;
   rigidDiaphragm(opts: { direction: 1 | 2 | 3 | "x" | "y" | "z"; master: Node; nodes: Node[] }): void;
   plainPattern(series?: LinearSeries | ConstantSeries | Path | Trig): PlainPattern;
   analysis(kind: "static", opts?: { solver?: SolverName; integrator?: LoadControl | DisplacementControl; algorithm?: Linear | NewtonRaphson | ModifiedNewton }): Analysis;

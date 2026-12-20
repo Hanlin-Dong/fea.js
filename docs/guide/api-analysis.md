@@ -177,15 +177,16 @@ const res = a.run(1);                     // 主从变换 K_r = Tᵀ K T, P_r = 
 
 - `direction`：平面**法向轴** `1 | 2 | 3`（或 `"x" | "y" | "z"`）：`1` = yz 平面、`2` = xz 平面、`3` = xy 平面。
   模型必须 `ndm = 3, ndf = 6`（否则 `badArgs`）；方向非法 / NaN/Inf → `badArgs` / `nonFinite`。
-- `master` 真实 `Node` 句柄；`nodes` 非空真实 `Node` 句柄数组（slave 列表；不含 master、不重复、跨隔板不重复）。
+- `master` 真实 `Node` 句柄；`nodes` 非空真实 `Node` 句柄数组（slave 列表；不含 master、不重复、跨隔板不重复；句柄经 `instanceof` 注册类 + 原型 getter 校验，拒 `{__wbg_ptr:1,…}` 鸭子对象）。
 - 同平面校验：所有 slave 沿法向轴的坐标须与 master 相等（容差 `1e-9 · max(1, 尺度)`）；否则 `badArgs`
   （消息含 `plane` / 不共面提示）。
 - 主从小转动运动学（`dir=3` 为例）：`ux_s = ux_m − (y_s−y_m) rz_m`、`uy_s = uy_m + (x_s−x_m) rz_m`、
   `rz_s = rz_m`；`dir=2`：`ux_s = ux_m + (z_s−z_m) ry_m`、`uz_s = uz_m − (x_s−x_m) ry_m`、`ry_s = ry_m`；
   `dir=1`：`uy_s = uy_m − (z_s−z_m) rx_m`、`uz_s = uz_m + (y_s−y_m) rx_m`、`rx_s = rx_m`。其余 dof 自由。
 - 求解：保留自由度 = 未固定的非从 dof；固定 dof 仍消去；`K_r = Tᵀ K T`、`P_r = Tᵀ P`；解 `u_r` 后
-  `u = T u_r`。支持静力 LoadControl 的 `Linear` / `NewtonRaphson` / `ModifiedNewton`；残差用投影
-  `Tᵀ(f_int − P)`（Newton）；失败同样回滚到上一收敛步。
+  `u = T u_r`。支持静力 LoadControl 的 `Linear` / `NewtonRaphson` / `ModifiedNewton`；Newton 每轮先解
+  `K_r Δu_r = Tᵀ(P − f_int)`、更新 `u`，再判 `‖Δu‖₂ < tol`（`NormDispIncr`，与无隔板一致：线性弹性步
+  `iterations = [2]`；极小荷载仍求解一次得非零位移，不会提前按力残差早退）；失败同样回滚到上一收敛步。
 - 支持多隔板/多层（slave 可同时是另一隔板 master 时递归展开）；主节点部分 dof 可再 `fix`（该 dof 在
   从节点线性组合中视为 0）；从节点被隔板约束的 dof 若已 `fix` → 求解时 `badArgs`。
 - `m.reactions()`：全部 dof 写 `f_int − P`（固定 dof = 支座反力，从 dof = 约束反力；主节点对应 dof 为

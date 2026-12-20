@@ -943,6 +943,47 @@ mod tests {
         assert_eq!(el.stress().unwrap(), vec![0.0; 24]);
     }
 
+    /// 畸变四边形：按 OpenSees 3.8 黑盒刚度标定的 `M` 变体（非 Gauss 点标准 `J⁻¹`）。
+    /// 锁定 spec §3.3 披露的数值差（K22 +7.255%），防止未来误改成标准 `J⁻¹` 破坏 golden 对拍。
+    #[test]
+    fn distorted_quad_uses_opensees_compatible_variant_not_gauss_j_inv() {
+        let coords = [
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [1.5, 1.0, 0.0],
+            [0.2, 0.8, 0.0],
+        ];
+        let mut nodes = nodes_flat(&coords);
+        let mut el = ShellMitc4::new(1, [1, 2, 3, 4], section(), 3, 6).unwrap();
+        let mut ctx = ElemCtx {
+            nodes: &mut nodes,
+            ndm: 3,
+            ndf: 6,
+        };
+        let mut k = Matrix::zeros(24, 24);
+        el.tangent_stiff(&mut ctx, &mut k).unwrap();
+        for i in 0..24 {
+            for j in 0..24 {
+                assert!((k[i][j] - k[j][i]).abs() < 1e-8, "sym {i},{j}");
+            }
+        }
+        // OpenSees 3.8 ShellMITC4 逐列提取（E=1000, ν=0.3, h=0.1）
+        let k22_opensees = 28.269_991_942_203_756;
+        assert!(
+            (k[2][2] - k22_opensees).abs() / k22_opensees < 1e-10,
+            "K22 = {} vs OpenSees {k22_opensees}",
+            k[2][2]
+        );
+        // 同几何、Gauss 点标准 M = J⁻¹ 的 MITC4 参考 K22（由 reviewer/独立推导给出）：
+        // 差 +7.255% —— 这是「OpenSees 兼容」而非「标准 MITC4」的量化事实（见 spec §3.3/§6）
+        let k22_std_jinv = 26.357_661_873_240_506;
+        let rel = (k[2][2] - k22_std_jinv) / k22_std_jinv;
+        assert!(
+            (rel - 0.0725).abs() < 1e-3,
+            "documented relative difference vs standard J^-1 MITC4 = {rel}"
+        );
+    }
+
     #[test]
     fn membrane_patch_and_decoupling() {
         // 局部/全局一致的平面壳：u = a x + b y, v = c x + d y, w = 0, θz = 0.5(c−b)（钻转应变为 0）

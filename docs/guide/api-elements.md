@@ -404,15 +404,18 @@ const sh = m3.addElement(new ShellMITC4({
 
 | 选项 | 类型 | 说明 |
 |---|---|---|
-| `nodes` | `Node[]` | 长度 4 的 `Node` 句柄数组（逐项校验，拒裸 tag/对象；重复节点 → `badArgs`） |
-| `section` | `ElasticMembranePlateSection` | 壳截面（校验真实 wasm 实例 `__wbg_ptr` + `kind`，拒手写鸭子对象 / 其他 wasm 类） |
+| `nodes` | `Node[]` | 长度 4 的 `Node` 句柄数组（逐项校验：`instanceof` 注册类 `Node` + 原型 getter 取 tag，拒裸 tag / `{__wbg_ptr:1,…}` 鸭子对象；重复节点 → `badArgs`） |
+| `section` | `ElasticMembranePlateSection` | 壳截面（校验真实 wasm 实例：`instanceof` 注册类 + 原型 getter 取 `E/nu/h`，拒手写鸭子对象 / Proxy 伪造属性 / 其他 wasm 类） |
 
 **要求模型 `ndm = 3, ndf = 6`**（每节点 `[ux,uy,uz,rx,ry,rz]`；否则 `badArgs`）；节点不存在 → `notFound`；
-节点 tag 重复 / 非有限坐标 / 投影 Jacobian 非正（自交、凹、退化）→ `badArgs`；未知键 → `badArgs`；
-`kind = "ShellMITC4"`。
+节点 tag 重复 / 非有限坐标 / 投影 Jacobian 非正（自交、凹、退化）→ `badArgs`（顺时针凸四边形等价翻面接受）；未知键 → `badArgs`；
+`kind = "ShellMITC4"`；`m.addElement({kind:"ShellMITC4"})` 非真实实例 → `FeaError("badArgs")`。
 
 - 平壳 = 膜（平面应力）+ Mindlin–Reissner 板弯曲 + **MITC4 假定横向剪应变**（Bathe & Dvorkin 1985；
   4 条边中点 tying 点协变剪应变插值）+ 钻转稳定化；2×2 Gauss（GP 顺序 `(−,−),(+,−),(+,+),(−,+)`）。
+- **畸变四边形口径**：矩形/平行四边形与标准 MITC4（Gauss 点 `M = J⁻¹`）一致；一般畸变四边形采用
+  **OpenSees 3.8 兼容的 `M` 变体**（中心 Jacobian 行方向 + Gauss 点切向模长缩放；与标准 `J⁻¹` 不同：
+  例 distorted `K22` 28.26999 vs 26.35766，+7.255%）；golden 以 OpenSees 3.8 为准，不提供标准 `J⁻¹` 模式。
 - 局部坐标系由 4 节点坐标构造：`ez = normalize(d13 × d24)`，`ex = normalize((p2−p1) − proj_ez)`，
   `ey = ez × ex`；翘曲四边形按平均平面投影（忽略节点局部 z 偏移，与 OpenSees 3.8 提取刚度一致）。
 - 查询：`sh.stress()` / `sh.strain()` 各 24 元 = 4 GP × 局部广义量：
@@ -426,6 +429,8 @@ const sh = m3.addElement(new ShellMITC4({
   golden `tests/golden/L4_shell.json`（8 case：Example 7.1、板弯曲、膜 patch、竖直壳、面/体荷载、隔板剪力墙、
   畸变、翘曲）；示例 `examples/example7_1_shell.js`、`examples/shell_wall_diaphragm.js`。
 - 边界：仅线弹性平壳小变形；不做壳质量/阻尼/几何非线性；几何校验采样（4 角点 + 4 Gauss 点），不声称任意内部点。
+- 句柄校验：`nodes`/`section` 依 `fea.js` 入口登记的类做 `instanceof` + 原型 getter 取值；**不要直接
+  import 底层 `dist/wasm-*/feajs_wasm.js`**（未登记时句柄全被拒）。JS 层非安全边界。
 
 ## `ElementRef` — 单元句柄
 
