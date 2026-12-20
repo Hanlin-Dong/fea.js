@@ -215,8 +215,8 @@ mod tests {
     #![allow(clippy::needless_range_loop)]
     use super::*;
     use feajs_core::Node;
+    use feajs_core::NodeMap;
     use feajs_materials::{Elastic, FiberSection2D};
-    use std::collections::HashMap;
 
     fn elastic_section() -> FiberSection2D {
         FiberSection2D::new(vec![
@@ -226,8 +226,8 @@ mod tests {
         .unwrap()
     }
 
-    fn nodes() -> HashMap<Tag, Node> {
-        let mut m = HashMap::new();
+    fn nodes() -> NodeMap {
+        let mut m = NodeMap::default();
         m.insert(1, Node::new(1, vec![0.0, 0.0], 3));
         m.insert(2, Node::new(2, vec![0.0, 0.0], 3));
         m
@@ -322,7 +322,7 @@ mod tests {
 
     #[test]
     fn missing_node_is_not_found() {
-        let mut ns = HashMap::new();
+        let mut ns = NodeMap::default();
         ns.insert(1, Node::new(1, vec![0.0, 0.0], 3));
         let mut el = ZeroLengthSection::new(1, 1, 2, Box::new(elastic_section())).unwrap();
         let mut ctx = ElemCtx {

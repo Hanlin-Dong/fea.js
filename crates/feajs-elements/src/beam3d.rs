@@ -578,10 +578,10 @@ mod tests {
     #![allow(clippy::needless_range_loop)]
     use super::*;
     use feajs_core::Node;
-    use std::collections::HashMap;
+    use feajs_core::NodeMap;
 
-    fn nodes(p2: [f64; 3]) -> HashMap<Tag, Node> {
-        let mut m = HashMap::new();
+    fn nodes(p2: [f64; 3]) -> NodeMap {
+        let mut m = NodeMap::default();
         m.insert(1, Node::new(1, vec![0.0, 0.0, 0.0], 6));
         m.insert(2, Node::new(2, p2.to_vec(), 6));
         m
@@ -599,7 +599,7 @@ mod tests {
             .unwrap()
     }
 
-    fn ctx_of(m: &mut HashMap<Tag, Node>) -> ElemCtx<'_> {
+    fn ctx_of(m: &mut NodeMap) -> ElemCtx<'_> {
         ElemCtx {
             nodes: m,
             ndm: 3,
@@ -815,7 +815,7 @@ mod tests {
         };
         assert!(matches!(el.update(&mut ctx2), Err(FeaError::BadArgs(_))));
         // 缺节点
-        let mut ns3 = HashMap::new();
+        let mut ns3 = NodeMap::default();
         ns3.insert(1, Node::new(1, vec![0.0, 0.0, 0.0], 6));
         let mut ctx3 = ctx_of(&mut ns3);
         assert!(matches!(

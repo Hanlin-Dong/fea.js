@@ -59,16 +59,17 @@ m.massMatrix();                                 // { n, values, rowIndices, colI
 - `loadConst`：只冻结调用时**已存在**的 Plain / UniformExcitation 模式（按模式存冻结时刻）；之后新增的模式不冻结；`loadConst()` 不改 `time`，`loadConst({time})` 冻结后重设 `time`。
 - `a.testNorms()` 是 fea.js 自己的定义（时程/Newton=`‖Δu‖₂`、静力 Linear=`‖u‖₂`、DC=残差 `‖R‖₂`），不保证与 OpenSees `testNorm()` 逐值一致。
 
-## 5. 性能（M3-04，`benches/perf_m3.mjs`）
+## 5. 性能（M3-04 基线 → M3-08 优化后，`benches/perf_m3.mjs`）
 
-| 基准 | 模型 | 实测（wasm release，Node 22/V8 单线程） | 门限 |
-|---|---|---|---|
-| `truss` | 1001 节点 / 1000 Truss / 1000 dof；节点质量 1；UniformExcitation Constant；dt=0.001 × 1000 步 Newmark Linear | 开发方 3 次：**1556–1627 ms**（1.56–1.63 ms/步）；审查独立复测 3 次：**1571–1845 ms** | < 2000 ms ✅（目标 < 1000 ms 未达） |
-| `frame` | 334 节点 / 333 EB2D / 1002 dof；同激励 | 开发方：**1208–1409 ms**（1.21–1.41 ms/步）；审查复测：**1259–1309 ms** | < 2000 ms ✅ |
+| 基准 | 模型 | M3-04 基线（wasm release，Node 22/V8 单线程） | M3-08 优化后（2026-12-20 本机复测） | 门限 / 目标 |
+|---|---|---|---|---|
+| `truss` | 1001 节点 / 1000 Truss / 1000 dof；节点质量 1；UniformExcitation Constant；dt=0.001 × 1000 步 Newmark Linear | 开发方 3 次：**1556–1627 ms**（1.56–1.63 ms/步）；审查独立复测：**1571–1845 ms**；M3-08 当日同机基线：**1972–2245 ms** | 5 次：**697 / 710 / 701 / 738 / 946 ms**（中位 **710 ms**，4/5 ≤ 738，1 次抖动 946）；≈ 2.2×（对 M3-04 中位）/ 3.0×（对当日基线均值） | < 2000 ms ✅；< 1000 ms 目标 ✅（中位）；≤ 850 ms 力争 ✅（4/5 次） |
+| `frame` | 334 节点 / 333 EB2D / 1002 dof；同激励 | 开发方：**1208–1409 ms**（1.21–1.41 ms/步）；审查复测：**1259–1309 ms**；M3-08 当日同机基线：**1569–1902 ms** | 5 次：**713 / 696 / 641 / 636 / 649 ms**（中位 **649 ms**，全部 ≤ 713）；≈ 2.0×（对 M3-04 中位）/ 2.7×（对当日基线均值） | < 2000 ms ✅；< 1000 ms 目标 ✅；≤ 750 ms 力争 ✅（全部） |
 
-- wasm raw（release，opt-level=3+lto+strip，无 wasm-opt）：724,735 B ≤ 1.5 MB ✅（审查独立复测同值）。
-- 手段：`bandGeneral` 自写带状 LU（部分主元；超限回退 faer sparse LU；native 1000 dof 三对角 1.48 ms → 0.14 ms/solve）· `TransientContext` 分段缓存（order/pos/free_of/M）· `assemble_tangent_and_resisting` 单遍装配 + 缓冲复用 · βK=0 免最终切线 · 本地 `u` 迭代 · `Domain.nodes` → HashMap · Truss 缓存几何 · `[profile.release] opt-level=3` · `wasm-pack --release` 禁 wasm-opt（binaryen 下载不了）→ ADR-0002 修订。
-- 诚实差距：wasm 目标 < 1 s 未达（实测 1.2–1.8 s）；进一步方向见 `docs/specs/M3-04-diagnostics-recorder-export.md` §6（节点改位置数组 + 单元 dof 索引缓存等，预计再降 2–3×）。
+- wasm raw（release，opt-level=3+lto+strip，无 wasm-opt）：725 KB（M3-04）→ **765,685 B（≈748 KB）** ≤ 1.5 MB ✅（审查独立复测同值）。
+- 手段（M3-04）：`bandGeneral` 自写带状 LU（部分主元；超限回退 faer sparse LU；native 1000 dof 三对角 1.48 ms → 0.14 ms/solve）· `TransientContext` 分段缓存（order/pos/free_of/M）· `assemble_tangent_and_resisting` 单遍装配 + 缓冲复用 · βK=0 免最终切线 · 本地 `u` 迭代 · `Domain.nodes` → HashMap · Truss 缓存几何 · `[profile.release] opt-level=3` · `wasm-pack --release` 禁 wasm-opt（binaryen 下载不了）→ ADR-0002 修订。
+- 手段（M3-08）：`FxHasher`（`NodeMap` / `ElemCtx.nodes` / `pos`）· `TransientContext` 预缓存单元全局 dof 映射（`elem_offsets`/`elem_gmap`，免 `node_tags()` 分配与 `pos` 查表）· 跨步复用 `Scratch` 缓冲（`f_int/k_trip/trip/rhs/du/…`，`run_*` 改 `&mut self`）· `bandGeneral` 复用缓冲 `solve_banded_general_into`（`band/piv/x` 复用、按行切片、单遍校验+带宽）· 时程段内缓存 `order/pos/uniform terms`（每步 `load_p_into` 只求 `P(t)`）· Truss/EB2D `update` 一次查两节点 + 缓存几何、EB2D 稀疏 `Tᵀ k T` · 节点遍历合并 · 输出逐位等价（新增 6 个逐位/拓扑单测）。
+- 诚实差距：M3-08 后 wasm 目标与力争目标均达成（中位 710 / 649 ms）；但本机单次抖动仍可达 ~0.95 s（truss）。进一步方向（未做）：`Domain` 节点按位置存储 + 元素 dof 视图（会破公开字段，M3-08 明确跳过）、单元专用装配内核、带状 LU 符号/带宽缓存；详见 `docs/specs/M3-08-performance.md` §5。
 
 ## 6. 测试与验证（M3 收尾实测，2026-12-19）
 
@@ -87,7 +88,7 @@ m.massMatrix();                                 // { n, values, rowIndices, colI
 - 诊断历史语义：按**成功步**累积；`run(n)` 中途失败时已成功步保留、失败步不计（与 recorder 一致；`res` 不返回）。
 - 矩阵导出：COO 对象（K/M）；无二进制 ArrayBuffer / 文件写。
 - `numberer: "rcm"` 暂缓（固定 tag 升序 = plain）；`constraints` 仅 plain（传 → `unimplemented`）。
-- 性能：目标 native < 1 s / wasm < 1 s 未达（见 §5）。
+- 性能：wasm 目标 < 1 s 已由 M3-08 达成（truss 中位 710 ms / frame 中位 649 ms，5 次；单次抖动可达 ~0.95 s；见 §5 与 `docs/specs/M3-08-performance.md`）；原生目标 < 1 s 亦达成（native release 约 0.36–0.48 ms/步）。进一步优化方向（Domain 节点位置数组 + 元素 dof 视图等）留后续。
 - `TransientContext`：仅拓扑增删会 `badArgs`；改固定 dof / 质量 / 单元参数不会自动发现 → 须重新 `new()`（`Session::run_transient` 每次 `a.run` 自动重建，不受影响）。
 
 ## 8. 独立审查（本机 Codex CLI，2026-12-19）与修订
@@ -116,6 +117,7 @@ m.massMatrix();                                 // { n, values, rowIndices, colI
 | M3-05 | `8990f7b`（修订 `a3013e3`） | HHT-α / TRBDF2 积分器 · Rayleigh 4 项（`betaKinit` / `betaKcomm`）· golden `L3_integrators.json`（13 case）· `examples/hht_trbdf2_rayleigh.js` | `docs/specs/M3-05-integrators-and-damping.md` | `docs/reviews/codex-independent-review-M3-05-2026-12-20.md` |
 | M3-06 | `3168917`（修订 `230ddf7`） | `EnvelopeRecorder`（`max/min/absMax` + 首次时刻）· `systemMatrix`/`massMatrix` 二进制 COO 导出（`ArrayBuffer`）· `examples/envelope_export.js` | `docs/specs/M3-06-diagnostics-completion.md` | `docs/reviews/codex-independent-review-M3-06-2026-12-20.md` |
 | M3-07 | `724d8e8` | 单元质量补全：`ElasticBeamColumn3D` / `DispBeamColumn2D` / `ForceBeamColumn2D` 的 `rho` / `consistent`（集中 / 一致；`m = rho·A·L`，纤维梁 `A = Σ 纤维 A`）· `Section2D::area()` · golden `L3_element_mass_completion.json`（7 case）· `examples/element_mass_3d_fiber.js` | `docs/specs/M3-07-element-mass-completion.md` | 已审查（1 minor → 修订；`docs/reviews/codex-independent-review-M3-07-2026-12-20.md`） |
+| M3-08 | `<待提交>` | wasm 时程性能优化（1000 dof × 1000 步 Newmark）：FxHash（`NodeMap`/`ElemCtx.nodes`/`pos`）· 单元 dof 映射缓存（`elem_offsets`/`elem_gmap`）· 跨步缓冲复用（`Scratch`）· 带状 LU 复用缓冲/按行切片/单遍校验 · 段内荷载缓存（`load_p_into`）· Truss/EB2D 热路径（一次查两节点 + 稀疏 `Tᵀ k T`）· 输出逐位等价 + 6 新测；基准 truss 1556–1627 → 中位 710 ms、frame 1208–1409 → 中位 649 ms | `docs/specs/M3-08-performance.md` | 待父代理安排 |
 
 - **M3-05 审查与修订**：独立 codex 审查结论「有明显问题（高置信）」：0 blocker · 2 major（仅 `alphaM` 时最终反力漏 `αM·M·v`；`K_c` 在提交并推进 `time` 后才刷新 / 缓存 `take` 失败丢失）+ 4 minor（HHT `alpha=1` 仍装配 `f_n`；`new TRBDF2(null)` 被接受；JS 链重置测试弱；`getting-started` 旧状态与 spec 验证记录）→ 全部修于 `a3013e3`，修订后复验：Rust **195** · vitest **19 files / 108** · examples **17/17** · `pnpm docs:build` ✓。
 - 对拍结论：`HHT(alpha=1)` ≡ `Newmark()`（逐位）；TRBDF2 梯形/BDF2 交替与 OpenSees 3.8 逐值一致（线性无阻尼）；Rayleigh 4 项在弹性梁（Newmark/HHT）与屈服 Steel01 悬臂上与 OpenSees 一致（`betaKinit` 与 `betaKcomm` 在屈服后分离：`steel_bKi` 末步 `u_ux = 0.05130` vs `steel_bKc = 0.40684`）。
@@ -123,4 +125,5 @@ m.massMatrix();                                 // { n, values, rowIndices, colI
 - **M3-06 审查与修订**：独立 codex 审查结论「基本正确，有小问题（高置信）」：1 major（d.ts 重载把 `{}`/`{binary:false}` 推成 `MatrixCOO | ArrayBuffer`）+ 2 minor（`{binary:null}` 被 `get_prop` 当缺键、顶层 `null` 未定义；`docs/guide/README.md` 旧状态）+ 1 nit（恒真断言）→ 全部修于 `230ddf7`。修订后复验：Rust **200** · vitest **20 files / 112** · examples **18/18** · `pnpm docs:build` ✓。
 - 语义要点（M3-06）：包络每个成功步更新（失败步不计）；`NaN` 样本计入 `length` 不参与极值；并列保留首次；空包络 → `NaN`。二进制 COO：`u32 n | u32 nnz | f64 values[nnz] | u32 rows[nnz] | u32 cols[nnz]`（little-endian，总长 `8+16·nnz`，`values` 偏移 8）；`opts` 省略/`null`/`undefined` → COO 对象，`{binary:true}` → `ArrayBuffer`，`{binary:null}`/未知键/非布尔 → `badArgs`。
 - **M3-07（单元质量补全）**：`ElasticBeamColumn3D`（`m = rho·A·L`；一致 = 轴向 + xy / xz 两平面 `m/420·[…]`，xz 平面 `w↔θy` 耦合反号、扭转 0）· `DispBeamColumn2D` / `ForceBeamColumn2D`（`Section2D::area()`；`FiberSection2D` = `Σ 纤维 A`；`m = rho·area·L`；局部 6×6 同 EB2D）均支持 `rho` / `consistent` 与 `Tᵀ M T`；`ZeroLengthSection` 零长度 → 无分布质量（设计如此，惯性由节点质量 / 相邻单元质量提供）。探针对拍：EB3D 集中/一致、Disp 集中/一致、Force 集中与 OpenSees 3.8 逐位一致（golden 7 case）；**不跟随**：OpenSees 3.8 `forceBeamColumn -cMass` 被忽略（仍集中）→ fea.js 按统一约定支持一致质量。`rho > 0` 且截面未知面积 → `badArgs`；`rho = 0` 始终允许。验证：Rust **217** · vitest **21 files / 118** · examples **19/19** · goldens **17** · `pnpm docs:build` ✓。
+- **M3-08（wasm 时程性能优化，提交 `<待提交>`）**：FxHash（`feajs-core::hash`；`Domain.nodes`/`ElemCtx.nodes` 改 `NodeMap` alias，元素测试同步 `HashMap` → `NodeMap`）· `TransientContext` 预计算单元 `elem_offsets`/`elem_gmap` + `Scratch` 缓冲复用（`run_*` 改 `&mut self`）· `feajs-numerics::{solve_banded_general_into, solve_banded_lu_into}`（复用 `band/piv/x`；按行切片；`check_input_and_bandwidth` 单遍）· `Session::run_transient_integrator_into` 段首缓存 `order/pos/uniform terms` + `load_p_into` · Truss/EB2D `update` 一次查两节点并缓存几何 + EB2D 稀疏 `Tᵀ k T` · 迭代/收尾节点遍历合并；6 个新测锁定 fast 装配/带状 LU/`load_p_into` 逐位一致与元素新增拓扑校验；验证：Rust **223** · vitest **21 files / 118** · examples **19/19** · goldens **17** · `pnpm docs:build` ✓ · `cargo fmt --check` / `clippy -D warnings` ✓；基准：truss 中位 **710 ms**（697–738，4/5 次；1 次抖动 946）、frame 中位 **649 ms**（636–713，5 次），wasm raw 765,685 B；独立 codex 审查：待父代理安排。
 - **M3-07 审查与修订**：独立 codex 审查结论「基本正确，有小问题（高置信）」：0 blocker · 0 major · 1 minor（`forceBeamColumn -cMass` 被 OpenSees 忽略的声明引用 `scratch/` 探针、仓内无证据）→ 已修：入库 `oracle/probes/probe_force_beam_cmass.py`（OpenSees 3.8 实测：`dispBeamColumn -cMass` 生效 `max|diff|=1.697e-3`；`forceBeamColumn -cMass` 被忽略 `max|diff|=0.000e+00`），spec §4/§6 与 oracle case 说明指向该探针；实现代码无需改动；报告 `docs/reviews/codex-independent-review-M3-07-2026-12-20.md`。

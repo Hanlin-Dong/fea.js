@@ -4,9 +4,7 @@
 //! 对应 `docs/specs/M1-01-truss-elastic-static.md` §2.3–2.4：
 //! 装配 `K` → 划去固定 dof → 解 `K_ff u_f = P_f` → 反力 `R = K u − P` → 提交。
 
-use std::collections::HashMap;
-
-use feajs_core::{Domain, ElemCtx, FeaError, Matrix, Tag, Vector};
+use feajs_core::{Domain, ElemCtx, FeaError, FxHashMap, Matrix, Tag, Vector};
 use feajs_numerics::SolverKind;
 
 /// 一次静态求解的统计。
@@ -28,7 +26,7 @@ pub fn assemble_tangent(domain: &mut Domain) -> Result<Vec<(usize, usize, f64)>,
     let ndm = domain.ndm;
     let ndf = domain.ndf;
     let order = domain.node_order();
-    let pos: HashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
+    let pos: FxHashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
     let mut triplets: Vec<(usize, usize, f64)> = Vec::new();
     {
         let Domain {
@@ -67,7 +65,7 @@ type TangentAndResisting = (Vec<(usize, usize, f64)>, Vec<f64>);
 /// `f_int` 长度 = `pos.len() · ndf`（节点 tag 升序 × ndf）。
 pub(crate) fn assemble_tangent_and_resisting(
     domain: &mut Domain,
-    pos: &HashMap<Tag, usize>,
+    pos: &FxHashMap<Tag, usize>,
 ) -> Result<TangentAndResisting, FeaError> {
     let ndm = domain.ndm;
     let ndf = domain.ndf;
@@ -108,13 +106,114 @@ pub(crate) fn assemble_tangent_and_resisting(
     Ok((triplets, f))
 }
 
+/// 同 [`assemble_tangent_and_resisting`]，但用 `TransientContext` 预计算的单元全局 dof 映射
+/// （`elem_offsets` / `elem_gmap`，M3-08）：热路径不分配 `node_tags()`、不逐 dof 查 `pos` 哈希表、
+/// 不逐元素虚调用 `num_dof()`（由映射长度给出）；`f`（长度 = ndof）与 `triplets` 由调用方复用，
+/// 进函数先清零。输出与 `assemble_tangent_and_resisting(domain, pos)` 逐位一致（单元顺序与累加顺序相同）。
+pub(crate) fn assemble_tangent_and_resisting_map(
+    domain: &mut Domain,
+    elem_offsets: &[usize],
+    elem_gmap: &[usize],
+    f: &mut [f64],
+    triplets: &mut Vec<(usize, usize, f64)>,
+) -> Result<(), FeaError> {
+    let ndm = domain.ndm;
+    let ndf = domain.ndf;
+    f.fill(0.0);
+    triplets.clear();
+    let Domain {
+        nodes, elements, ..
+    } = domain;
+    if elem_offsets.len() != elements.len() + 1 {
+        return Err(FeaError::bad_args(
+            "TransientContext: element count changed since new() — rebuild the context",
+        ));
+    }
+    let mut ctx = ElemCtx { nodes, ndm, ndf };
+    let mut ke = Matrix::zeros(0, 0);
+    let mut fe = Vector::zeros(0);
+    for (idx, el) in elements.values_mut().enumerate() {
+        let lo = elem_offsets[idx];
+        let hi = elem_offsets[idx + 1];
+        if hi < lo || hi > elem_gmap.len() {
+            return Err(FeaError::bad_args(format!(
+                "TransientContext: element dof map mismatch (offsets [{lo}, {hi})) — rebuild the context"
+            )));
+        }
+        let nd = hi - lo;
+        let gm = &elem_gmap[lo..hi];
+        el.update(&mut ctx)?;
+        ke.reset_zeros(nd, nd);
+        el.tangent_stiff(&mut ctx, &mut ke)?;
+        fe.reset_zeros(nd);
+        el.resisting_force(&mut ctx, &mut fe)?;
+        for a in 0..nd {
+            f[gm[a]] += fe[a];
+        }
+        for a in 0..nd {
+            let ga = gm[a];
+            for b in 0..nd {
+                let v = ke[a][b];
+                if v != 0.0 {
+                    triplets.push((ga, gm[b], v));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 同 [`assemble_internal_force`]，但走预计算 dof 映射（`elem_offsets` / `elem_gmap`，M3-08）；
+/// `f`（长度 = ndof）由调用方复用、进函数先清零。输出与原函数逐位一致（单元顺序与累加顺序相同）。
+pub(crate) fn assemble_internal_force_map(
+    domain: &mut Domain,
+    elem_offsets: &[usize],
+    elem_gmap: &[usize],
+    update: bool,
+    f: &mut [f64],
+) -> Result<(), FeaError> {
+    let ndm = domain.ndm;
+    let ndf = domain.ndf;
+    f.fill(0.0);
+    let Domain {
+        nodes, elements, ..
+    } = domain;
+    if elem_offsets.len() != elements.len() + 1 {
+        return Err(FeaError::bad_args(
+            "TransientContext: element count changed since new() — rebuild the context",
+        ));
+    }
+    let mut ctx = ElemCtx { nodes, ndm, ndf };
+    let mut fe = Vector::zeros(0);
+    for (idx, el) in elements.values_mut().enumerate() {
+        if update {
+            el.update(&mut ctx)?;
+        }
+        let lo = elem_offsets[idx];
+        let hi = elem_offsets[idx + 1];
+        if hi < lo || hi > elem_gmap.len() {
+            return Err(FeaError::bad_args(format!(
+                "TransientContext: element dof map mismatch (offsets [{lo}, {hi})) — rebuild the context"
+            )));
+        }
+        let nd = hi - lo;
+        let gm = &elem_gmap[lo..hi];
+        fe.reset_zeros(nd);
+        el.resisting_force(&mut ctx, &mut fe)?;
+        for a in 0..nd {
+            f[gm[a]] += fe[a];
+        }
+    }
+    Ok(())
+}
+
 /// 装配全局质量矩阵三元组（完整 dof，按节点 tag 升序 × ndf 编号；对称）：节点对角质量（`Node::mass`）
 /// + 各单元质量矩阵（M3-02：`rho > 0` 的 `Truss` / `ElasticBeamColumn2D`）。重复项由求解器累加。
 pub fn assemble_mass_matrix(domain: &mut Domain) -> Result<Vec<(usize, usize, f64)>, FeaError> {
     let ndm = domain.ndm;
     let ndf = domain.ndf;
     let order = domain.node_order();
-    let pos: HashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
+    let pos: FxHashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
     let mut triplets: Vec<(usize, usize, f64)> = Vec::new();
     for (i, tag) in order.iter().enumerate() {
         let n = domain.node(*tag)?;
@@ -177,23 +276,14 @@ pub enum Algorithm {
 /// 装配全局内力向量 `f_int = Σ_e f_e(u)`（会按当前 trial 位移调用 `el.update()`）。
 pub(crate) fn assemble_internal_force(
     domain: &mut Domain,
-    pos: &HashMap<Tag, usize>,
+    pos: &FxHashMap<Tag, usize>,
 ) -> Result<Vec<f64>, FeaError> {
     assemble_internal_force_inner(domain, pos, true)
 }
 
-/// 同 `assemble_internal_force`，但**不**再调用单元 `update`——调用方须保证单元状态已在当前
-/// 位移下刷新过（如紧接 `assemble_tangent` 之后；M3-04 性能：每迭代省一次逐单元 update）。
-pub(crate) fn assemble_resisting_force(
-    domain: &mut Domain,
-    pos: &HashMap<Tag, usize>,
-) -> Result<Vec<f64>, FeaError> {
-    assemble_internal_force_inner(domain, pos, false)
-}
-
 fn assemble_internal_force_inner(
     domain: &mut Domain,
-    pos: &HashMap<Tag, usize>,
+    pos: &FxHashMap<Tag, usize>,
     update: bool,
 ) -> Result<Vec<f64>, FeaError> {
     let ndm = domain.ndm;
@@ -204,12 +294,13 @@ fn assemble_internal_force_inner(
             nodes, elements, ..
         } = domain;
         let mut ctx = ElemCtx { nodes, ndm, ndf };
+        let mut fe = Vector::zeros(0);
         for el in elements.values_mut() {
             if update {
                 el.update(&mut ctx)?;
             }
             let nd = el.num_dof();
-            let mut fe = Vector::zeros(nd);
+            fe.reset_zeros(nd);
             el.resisting_force(&mut ctx, &mut fe)?;
             let tags = el.node_tags();
             for a in 0..nd {
@@ -296,7 +387,7 @@ fn run_static_step_inner(
     }
 
     // tag → 节点在 order 里的位置
-    let pos: HashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
+    let pos: FxHashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
     let (free_of, nfree) = free_dof_map(domain, &order)?;
 
     // ---- 装配 K（完整 dof），再筛出自由 dof 的项 ----
@@ -405,7 +496,7 @@ fn run_newton_step_inner(
     if load_vector.iter().any(|v| !v.is_finite()) {
         return Err(FeaError::NonFinite("load vector".to_string()));
     }
-    let pos: HashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
+    let pos: FxHashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
     let (free_of, nfree) = free_dof_map(domain, &order)?;
 
     let mut iterations = 0usize;
@@ -588,7 +679,7 @@ where
     let ndf = domain.ndf;
     let order: Vec<Tag> = domain.node_order();
     let ndof = order.len() * ndf;
-    let pos: HashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
+    let pos: FxHashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
     let node_pos = *pos.get(&node).ok_or(FeaError::NotFound {
         kind: "node",
         tag: node,

@@ -32,36 +32,50 @@ fn pos(width: usize, kl: usize, i: usize, j: usize) -> usize {
     i * width + (j + kl - i)
 }
 
-/// 解 `A x = b`（`A` 带宽 `(kl, ku)`，`triplets` 重复项相加）。
+/// 解 `A x = b`（`A` 带宽 `(kl, ku)`，`triplets` 重复项相加），把解写入复用缓冲 `x`。
 ///
-/// - `Ok(Some(x))`：已解（保证 `x` 全有限；主元为 0 → `Singular`）；
-/// - `Ok(None)`：`n·(2kl+ku+1) > BAND_STORAGE_LIMIT` → 调用方回退。
-pub(crate) fn solve_banded_lu(
+/// - `Ok(true)`：已解（保证 `x` 全有限；主元为 0 → `Singular`）；
+/// - `Ok(false)`：`n·(2kl+ku+1) > BAND_STORAGE_LIMIT` → 调用方回退。
+///
+/// `band` / `piv` / `x` 为调用方复用的工作缓冲（M3-08：省每步分配；数值与逐次分配版本逐位一致）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn solve_banded_lu_into(
     n: usize,
     kl: usize,
     ku: usize,
     triplets: &[(usize, usize, f64)],
     rhs: &[f64],
-) -> Result<Option<Vec<f64>>, FeaError> {
+    band: &mut Vec<f64>,
+    piv: &mut Vec<usize>,
+    x: &mut Vec<f64>,
+) -> Result<bool, FeaError> {
     let width = 2 * kl + ku + 1;
     match n.checked_mul(width) {
         Some(size) if size <= BAND_STORAGE_LIMIT => {}
-        _ => return Ok(None),
+        _ => return Ok(false),
     }
-    let mut band = vec![0.0f64; n * width];
+    band.clear();
+    band.resize(n * width, 0.0);
     for &(i, j, v) in triplets {
         band[pos(width, kl, i, j)] += v;
     }
     // `piv[k]` = 第 k 步选中的主元行（LAPACK `dgbtrf` 语义：行交换只作用于列 ≥ k，
     // 早先的 L 乘子留在原位 → 前代时须按 k 顺序**交替**执行「交换 b」与「消去」）。
-    let mut piv: Vec<usize> = (0..n).collect();
+    piv.clear();
+    piv.resize(n, 0);
+    for (k, p) in piv.iter_mut().enumerate() {
+        *p = k;
+    }
+    // 行 i 的带状块占 `band[i·width .. (i+1)·width]`；列 j 在块内偏移 `j − i + kl`
+    //（M3-08：用按行切片替代每元素重复算 `pos`，算术顺序与逐次 `pos` 版本完全相同）。
     for k in 0..n {
         // ---- 部分主元：行 k..=min(k+kl, n−1) 中列 k 绝对值最大者 ----
         let imax = (k + kl).min(n - 1);
+        let col_k = k + kl;
         let mut p = k;
-        let mut best = band[pos(width, kl, k, k)].abs();
+        let mut best = band[k * width + kl].abs();
         for i in (k + 1)..=imax {
-            let v = band[pos(width, kl, i, k)].abs();
+            let v = band[i * width + col_k - i].abs();
             if v > best {
                 best = v;
                 p = i;
@@ -73,28 +87,34 @@ pub(crate) fn solve_banded_lu(
         let jmax = (k + kl + ku).min(n - 1);
         piv[k] = p;
         if p != k {
+            let k0 = k * width;
+            let p0 = p * width;
             for j in k..=jmax {
-                let a = pos(width, kl, k, j);
-                let b = pos(width, kl, p, j);
+                let a = k0 + ((j + kl) - k);
+                let b = p0 + ((j + kl) - p);
                 band.swap(a, b);
             }
         }
         // ---- 消元（乘子写入 L 位置）----
-        let pivot = band[pos(width, kl, k, k)];
+        let (head, tail) = band.split_at_mut((k + 1) * width);
+        let rk = &head[k * width..(k + 1) * width];
+        let pivot = rk[kl];
         for i in (k + 1)..=imax {
-            let ik = pos(width, kl, i, k);
-            let f = band[ik] / pivot;
-            band[ik] = f;
+            let ri = &mut tail[(i - k - 1) * width..(i - k) * width];
+            let ik = kl - (i - k);
+            let f = ri[ik] / pivot;
+            ri[ik] = f;
             if f != 0.0 {
                 for j in (k + 1)..=jmax {
-                    let akj = band[pos(width, kl, k, j)];
-                    band[pos(width, kl, i, j)] -= f * akj;
+                    let akj = rk[(j + kl) - k];
+                    ri[(j + kl) - i] -= f * akj;
                 }
             }
         }
     }
     // ---- 前代（LAPACK `dgbtrs` 式）：按步 k 先交换 b[k] ↔ b[piv[k]]，再减去列 k 的乘子 ----
-    let mut x = rhs.to_vec();
+    x.clear();
+    x.extend_from_slice(rhs);
     for k in 0..n {
         let p = piv[k];
         if p != k {
@@ -103,23 +123,46 @@ pub(crate) fn solve_banded_lu(
         let xk = x[k];
         let imax = (k + kl).min(n - 1);
         for i in (k + 1)..=imax {
-            let f = band[pos(width, kl, i, k)];
+            let f = band[i * width + k + kl - i];
             x[i] -= f * xk;
         }
     }
     // ---- 回代 U x = y（上带宽 kl+ku；对角在偏移 kl）----
     for i in (0..n).rev() {
+        let row = &band[i * width..(i + 1) * width];
         let jmax = (i + kl + ku).min(n - 1);
         let mut s = x[i];
         for j in (i + 1)..=jmax {
-            s -= band[pos(width, kl, i, j)] * x[j];
+            s -= row[(j + kl) - i] * x[j];
         }
-        x[i] = s / band[pos(width, kl, i, i)];
+        x[i] = s / row[kl];
     }
     if x.iter().any(|v| !v.is_finite()) {
         return Err(FeaError::Singular { stage: "solve" });
     }
-    Ok(Some(x))
+    Ok(true)
+}
+
+/// 解 `A x = b`（`A` 带宽 `(kl, ku)`，`triplets` 重复项相加）。
+///
+/// - `Ok(Some(x))`：已解（保证 `x` 全有限；主元为 0 → `Singular`）；
+/// - `Ok(None)`：`n·(2kl+ku+1) > BAND_STORAGE_LIMIT` → 调用方回退。
+#[allow(dead_code)]
+pub(crate) fn solve_banded_lu(
+    n: usize,
+    kl: usize,
+    ku: usize,
+    triplets: &[(usize, usize, f64)],
+    rhs: &[f64],
+) -> Result<Option<Vec<f64>>, FeaError> {
+    let mut band = Vec::new();
+    let mut piv = Vec::new();
+    let mut x = Vec::new();
+    if solve_banded_lu_into(n, kl, ku, triplets, rhs, &mut band, &mut piv, &mut x)? {
+        Ok(Some(x))
+    } else {
+        Ok(None)
+    }
 }
 
 #[cfg(test)]
@@ -267,5 +310,129 @@ mod tests {
         assert!(kl >= 1000);
         let out = solve_banded_lu(n, kl, ku, &t, &vec![0.0; n]).unwrap();
         assert!(out.is_none());
+    }
+
+    /// 旧版（逐元素 `pos` 计算）参考实现：锁定 M3-08 按行切片改写后逐位一致。
+    fn reference_banded_lu(
+        n: usize,
+        kl: usize,
+        ku: usize,
+        triplets: &[(usize, usize, f64)],
+        rhs: &[f64],
+    ) -> Vec<f64> {
+        let width = 2 * kl + ku + 1;
+        let mut band = vec![0.0f64; n * width];
+        for &(i, j, v) in triplets {
+            band[pos(width, kl, i, j)] += v;
+        }
+        let mut piv: Vec<usize> = (0..n).collect();
+        for k in 0..n {
+            let imax = (k + kl).min(n - 1);
+            let mut p = k;
+            let mut best = band[pos(width, kl, k, k)].abs();
+            for i in (k + 1)..=imax {
+                let v = band[pos(width, kl, i, k)].abs();
+                if v > best {
+                    best = v;
+                    p = i;
+                }
+            }
+            let jmax = (k + kl + ku).min(n - 1);
+            piv[k] = p;
+            if p != k {
+                for j in k..=jmax {
+                    let a = pos(width, kl, k, j);
+                    let b = pos(width, kl, p, j);
+                    band.swap(a, b);
+                }
+            }
+            let pivot = band[pos(width, kl, k, k)];
+            for i in (k + 1)..=imax {
+                let ik = pos(width, kl, i, k);
+                let f = band[ik] / pivot;
+                band[ik] = f;
+                if f != 0.0 {
+                    for j in (k + 1)..=jmax {
+                        let akj = band[pos(width, kl, k, j)];
+                        band[pos(width, kl, i, j)] -= f * akj;
+                    }
+                }
+            }
+        }
+        let mut x = rhs.to_vec();
+        for k in 0..n {
+            let p = piv[k];
+            if p != k {
+                x.swap(k, p);
+            }
+            let xk = x[k];
+            let imax = (k + kl).min(n - 1);
+            for i in (k + 1)..=imax {
+                let f = band[pos(width, kl, i, k)];
+                x[i] -= f * xk;
+            }
+        }
+        for i in (0..n).rev() {
+            let jmax = (i + kl + ku).min(n - 1);
+            let mut s = x[i];
+            for j in (i + 1)..=jmax {
+                s -= band[pos(width, kl, i, j)] * x[j];
+            }
+            x[i] = s / band[pos(width, kl, i, i)];
+        }
+        x
+    }
+
+    #[test]
+    fn optimized_indexing_matches_reference_bitwise() {
+        type BandedCase = (usize, usize, usize, Vec<(usize, usize, f64)>, Vec<f64>);
+        let mut cases: Vec<BandedCase> = Vec::new();
+        let n = 12;
+        let t = tridiag(n, 4.0, -1.0);
+        let rhs: Vec<f64> = (0..n).map(|i| (i as f64) * 0.25 - 3.0).collect();
+        cases.push((n, 1, 1, t, rhs));
+        cases.push((2, 1, 1, vec![(0, 1, 1.0), (1, 0, 1.0)], vec![2.0, 3.0]));
+
+        let mut seed = 987654321u64;
+        let mut rnd = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) as f64) / ((1u64 << 31) as f64) - 0.5
+        };
+        for &(kl, ku) in &[(0usize, 0usize), (1, 0), (0, 2), (2, 1), (3, 2), (1, 1)] {
+            let n = 20;
+            let mut t = Vec::new();
+            for i in 0..n {
+                t.push((i, i, 4.0 + rnd()));
+                for d in 1..=kl {
+                    if i >= d {
+                        t.push((i, i - d, rnd()));
+                    }
+                }
+                for d in 1..=ku {
+                    if i + d < n {
+                        t.push((i, i + d, rnd()));
+                    }
+                }
+            }
+            let rhs: Vec<f64> = (0..n).map(|_| rnd() * 10.0).collect();
+            let (bkl, bku) = bandwidth(n, &t);
+            cases.push((n, bkl, bku, t, rhs));
+        }
+
+        for (ci, (n, kl, ku, t, rhs)) in cases.iter().enumerate() {
+            let mut band = Vec::new();
+            let mut piv = Vec::new();
+            let mut x = Vec::new();
+            assert!(
+                solve_banded_lu_into(*n, *kl, *ku, t, rhs, &mut band, &mut piv, &mut x).unwrap()
+            );
+            let r = reference_banded_lu(*n, *kl, *ku, t, rhs);
+            assert_eq!(x.len(), r.len());
+            for i in 0..x.len() {
+                assert_eq!(x[i].to_bits(), r[i].to_bits(), "case {ci} x[{i}]");
+            }
+        }
     }
 }

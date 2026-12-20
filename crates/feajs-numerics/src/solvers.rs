@@ -134,6 +134,54 @@ fn is_symmetric(n: usize, triplets: &[(usize, usize, f64)]) -> bool {
     true
 }
 
+/// 输入校验 + 带宽检测（单遍，M3-08）：语义与 `check_input` + `bandwidth` 完全相同。
+fn check_input_and_bandwidth(
+    n: usize,
+    triplets: &[(usize, usize, f64)],
+    rhs: &[f64],
+) -> Result<(usize, usize), FeaError> {
+    if rhs.len() != n {
+        return Err(FeaError::bad_args(format!(
+            "solve: rhs length {} != n {n}",
+            rhs.len()
+        )));
+    }
+    let mut kl = 0usize;
+    let mut ku = 0usize;
+    for (k, &(i, j, v)) in triplets.iter().enumerate() {
+        if i >= n || j >= n {
+            return Err(FeaError::bad_args(format!(
+                "solve: triplet {k} index ({i},{j}) out of bounds for n={n}"
+            )));
+        }
+        if !v.is_finite() {
+            return Err(FeaError::NonFinite(format!(
+                "solve: triplet {k} value = {v}"
+            )));
+        }
+        kl = kl.max(i.saturating_sub(j));
+        ku = ku.max(j.saturating_sub(i));
+    }
+    if rhs.iter().any(|x| !x.is_finite()) {
+        return Err(FeaError::NonFinite("solve: rhs".to_string()));
+    }
+    Ok((kl, ku))
+}
+
+/// `BandGeneral` 快速路径的复用缓冲版本（M3-08）：输入校验与 [`solve`] 同语义；成功返回
+/// `Ok(true)` 并把解写入 `x`（全有限）；带宽超限需要回退 sparse LU 时返回 `Ok(false)`。
+pub fn solve_banded_general_into(
+    n: usize,
+    triplets: &[(usize, usize, f64)],
+    rhs: &[f64],
+    band: &mut Vec<f64>,
+    piv: &mut Vec<usize>,
+    x: &mut Vec<f64>,
+) -> Result<bool, FeaError> {
+    let (kl, ku) = check_input_and_bandwidth(n, triplets, rhs)?;
+    crate::banded::solve_banded_lu_into(n, kl, ku, triplets, rhs, band, piv, x)
+}
+
 /// 解 `A x = b`。
 ///
 /// `triplets` = 非零元 `(row, col, val)`（行/列 0-based；重复项相加）。
@@ -307,5 +355,48 @@ mod tests {
         for kind in [SolverKind::BandGeneral, SolverKind::FullGeneral] {
             assert_eq!(solve(kind, 0, &[], &[]).unwrap(), Vec::<f64>::new());
         }
+    }
+
+    #[test]
+    fn banded_scratch_matches_solve_bitwise() {
+        let n = 3usize;
+        let t = vec![
+            (0, 0, 4.0),
+            (0, 1, -1.0),
+            (1, 0, -1.0),
+            (1, 1, 3.0),
+            (1, 2, -2.0),
+            (2, 1, -2.0),
+            (2, 2, 5.0),
+        ];
+        let rhs = [1.0, 2.0, 3.0];
+        let x_ref = solve(SolverKind::BandGeneral, n, &t, &rhs).unwrap();
+        let mut band = Vec::new();
+        let mut piv = Vec::new();
+        let mut x = Vec::new();
+        assert!(solve_banded_general_into(n, &t, &rhs, &mut band, &mut piv, &mut x).unwrap());
+        assert_eq!(x.len(), x_ref.len());
+        for i in 0..n {
+            assert_eq!(x_ref[i].to_bits(), x[i].to_bits(), "x[{i}]");
+        }
+        // 复用缓冲再解一次仍逐位一致
+        for v in x.iter_mut() {
+            *v = f64::NAN;
+        }
+        assert!(solve_banded_general_into(n, &t, &rhs, &mut band, &mut piv, &mut x).unwrap());
+        for i in 0..n {
+            assert_eq!(x_ref[i].to_bits(), x[i].to_bits(), "reused x[{i}]");
+        }
+        // 错误语义与 solve 一致
+        let e = solve_banded_general_into(n, &t, &[1.0], &mut band, &mut piv, &mut x).unwrap_err();
+        assert_eq!(e.code(), "badArgs");
+        let e =
+            solve_banded_general_into(n, &[(0, 0, f64::NAN)], &rhs, &mut band, &mut piv, &mut x)
+                .unwrap_err();
+        assert_eq!(e.code(), "nonFinite");
+        // n = 0 空系统
+        x.clear();
+        assert!(solve_banded_general_into(0, &[], &[], &mut band, &mut piv, &mut x).unwrap());
+        assert!(x.is_empty());
     }
 }

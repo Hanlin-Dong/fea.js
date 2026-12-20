@@ -51,14 +51,12 @@
 //!
 //! 收敛后：写节点 `vel` / `accel`，反力，`commit_state`。
 
-use std::collections::HashMap;
-
-use feajs_core::{Domain, FeaError, Tag};
+use feajs_core::{Domain, FeaError, FxHashMap, Tag};
 use feajs_numerics::SolverKind;
 
 use crate::static_analysis::{
-    assemble_internal_force, assemble_mass_matrix, assemble_resisting_force, assemble_tangent,
-    assemble_tangent_and_resisting, free_dof_map, Algorithm, RunStats,
+    assemble_internal_force_map, assemble_mass_matrix, assemble_tangent,
+    assemble_tangent_and_resisting_map, free_dof_map, Algorithm, RunStats,
 };
 
 /// Newmark 积分参数（`γ, β`）；平均加速度法 `γ = 0.5, β = 0.25`。
@@ -236,40 +234,104 @@ pub struct DampingK<'a> {
     pub kc: Option<&'a [(usize, usize, f64)]>,
 }
 
-/// 时程分段上下文（M3-04 性能）：把**每步不变**的结构量算一次并缓存 ——
-/// `order`（节点 tag 升序）、`pos`（tag → 序号）、`free_of` / `nfree`（自由 dof 表）、
-/// `m_trip`（质量矩阵三元组）。
+/// 时程分段上下文（M3-04 性能；M3-08 增单元 dof 映射缓存与迭代缓冲复用）：把**每步不变**的结构量
+/// 算一次并缓存 —— `order`（节点 tag 升序）、`free_of` / `nfree`（自由 dof 表）、`m_trip`（质量矩阵
+/// 三元组）、`elem_offsets` / `elem_gmap`（每元素全局 dof 索引，免每步 `node_tags()` 分配与 `pos` 查表），
+/// 以及跨步复用的工作缓冲（`Scratch`：`f_int`、`k_trip`、`trip`、`rhs`、速度/加速度等）。
 ///
-/// 适用于同一分段内连续多步（模型拓扑 / 约束 / 质量 / 固定 dof 不变；`Session::run_transient`
-/// 即如此复用）。`run_transient_step` 是「每步新建上下文」的便捷包装。
+/// 适用于同一分段内连续多步（模型拓扑 / 约束 / 质量 / 固定 dof 不变；`Session::run_transient` /
+/// `run_transient_integrator` 即如此复用）。`run_transient_step` 是「每步新建上下文」的便捷包装。
 ///
 /// ⚠ 本对象不会自动感知建模变更：`run_*` 只做 O(1) 的节点/单元**数量**校验（增删节点或单元 →
 /// `badArgs`）；**改固定 dof、改质量、改单元参数/材料**不会被发现——这类变更之后必须重新
 /// `TransientContext::new(domain)`（或直接用 `run_transient_step`）。
+///
+/// 各 `run_*` 方法取 `&mut self`（M3-08：复用内部缓冲；输出与旧语义逐位一致）。
 pub struct TransientContext {
     order: Vec<Tag>,
-    pos: HashMap<Tag, usize>,
     free_of: Vec<Option<usize>>,
     nfree: usize,
     m_trip: Vec<(usize, usize, f64)>,
     n_elements: usize,
+    /// 每元素全局 dof 索引（按 `domain.elements` 的 `BTreeMap` 顺序；`elem_offsets.len() = n_elements + 1`）。
+    elem_offsets: Vec<usize>,
+    elem_gmap: Vec<usize>,
+    scratch: Scratch,
+}
+
+/// 跨步复用的工作缓冲（M3-08，`TransientContext` 私有）。
+#[derive(Default)]
+struct Scratch {
+    u_n: Vec<f64>,
+    v_n: Vec<f64>,
+    a_n: Vec<f64>,
+    u: Vec<f64>,
+    acc: Vec<f64>,
+    vel: Vec<f64>,
+    wv: Vec<f64>,
+    upred: Vec<f64>,
+    vpred: Vec<f64>,
+    f_int: Vec<f64>,
+    k_trip: Vec<(usize, usize, f64)>,
+    trip: Vec<(usize, usize, f64)>,
+    rhs: Vec<f64>,
+    cv: Vec<f64>,
+    ma: Vec<f64>,
+    tmp: Vec<f64>,
+    du: Vec<f64>,
+    solver_band: Vec<f64>,
+    solver_piv: Vec<usize>,
 }
 
 impl TransientContext {
-    /// 由当前 `domain` 建立分段上下文（装配一次质量矩阵 `M`、自由 dof 映射）。
+    /// 由当前 `domain` 建立分段上下文（装配一次质量矩阵 `M`、自由 dof 映射、单元 dof 映射）。
     pub fn new(domain: &mut Domain) -> Result<Self, FeaError> {
         let order = domain.node_order();
-        let pos: HashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
+        let pos: FxHashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
         let (free_of, nfree) = free_dof_map(domain, &order)?;
         let m_trip = assemble_mass_matrix(domain)?;
         let n_elements = domain.elements.len();
+        let ndf = domain.ndf;
+        let mut elem_offsets = Vec::with_capacity(n_elements + 1);
+        let mut elem_gmap: Vec<usize> = Vec::new();
+        let mut k_trip_cap = 0usize;
+        elem_offsets.push(0);
+        for el in domain.elements.values() {
+            let nd = el.num_dof();
+            let tags = el.node_tags();
+            if tags.len() * ndf != nd {
+                return Err(FeaError::bad_args(format!(
+                    "TransientContext: element {} node_tags {} × ndf {ndf} != num_dof {nd}",
+                    el.tag(),
+                    tags.len()
+                )));
+            }
+            for &tag in &tags {
+                let p = *pos
+                    .get(&tag)
+                    .ok_or(FeaError::NotFound { kind: "node", tag })?;
+                let base = p * ndf;
+                for d in 0..ndf {
+                    elem_gmap.push(base + d);
+                }
+            }
+            k_trip_cap = k_trip_cap.saturating_add(nd * nd);
+            elem_offsets.push(elem_gmap.len());
+        }
+        let mut scratch = Scratch::default();
+        scratch.k_trip.reserve(k_trip_cap);
+        scratch
+            .trip
+            .reserve(k_trip_cap.saturating_add(m_trip.len()));
         Ok(Self {
             order,
-            pos,
             free_of,
             nfree,
             m_trip,
             n_elements,
+            elem_offsets,
+            elem_gmap,
+            scratch,
         })
     }
 
@@ -294,7 +356,7 @@ impl TransientContext {
     /// 任何失败都会回滚到上一收敛步后返回错误。
     #[allow(clippy::too_many_arguments)]
     pub fn run_step(
-        &self,
+        &mut self,
         domain: &mut Domain,
         load_vector: &[f64],
         solver: SolverKind,
@@ -318,7 +380,7 @@ impl TransientContext {
     /// 一步 Newmark 时程（可带 `K_0`/`K_c` 阻尼项，M3-05）。
     #[allow(clippy::too_many_arguments)]
     pub fn run_newmark(
-        &self,
+        &mut self,
         domain: &mut Domain,
         load_vector: &[f64],
         solver: SolverKind,
@@ -349,7 +411,7 @@ impl TransientContext {
     /// 一步 HHT-α 时程（M3-05）：`load_new = P(t_{n+1})`、`load_old = P(t_n)`；`f_n` 在步首装配。
     #[allow(clippy::too_many_arguments)]
     pub fn run_hht(
-        &self,
+        &mut self,
         domain: &mut Domain,
         load_new: &[f64],
         load_old: &[f64],
@@ -374,7 +436,14 @@ impl TransientContext {
             if load_old.iter().any(|v| !v.is_finite()) {
                 return Err(FeaError::NonFinite("old load vector".to_string()));
             }
-            let f_old = assemble_internal_force(domain, &self.pos)?;
+            let mut f_old = vec![0.0f64; ndof];
+            assemble_internal_force_map(
+                domain,
+                &self.elem_offsets,
+                &self.elem_gmap,
+                true,
+                &mut f_old,
+            )?;
             newmark_family_inner(
                 self,
                 domain,
@@ -397,7 +466,7 @@ impl TransientContext {
     /// TRBDF2 的**梯形步**（= Newmark(0.5, 0.25) 整步；M3-05）。
     #[allow(clippy::too_many_arguments)]
     pub fn run_tr_trap(
-        &self,
+        &mut self,
         domain: &mut Domain,
         load_vector: &[f64],
         solver: SolverKind,
@@ -428,7 +497,7 @@ impl TransientContext {
     /// TRBDF2 的 **BDF2 步**（M3-05）：`prev_u` / `prev_v` = `n−1` 状态（全 dof）。
     #[allow(clippy::too_many_arguments)]
     pub fn run_tr_bdf2(
-        &self,
+        &mut self,
         domain: &mut Domain,
         load_vector: &[f64],
         solver: SolverKind,
@@ -530,23 +599,19 @@ fn validate_common(
     Ok((linear, tol, max_iter, modified))
 }
 
-/// 已提交节点状态（全 dof，节点 tag 升序 × ndf）：位移 / 速度 / 加速度。
-struct Committed {
-    u: Vec<f64>,
-    v: Vec<f64>,
-    a: Vec<f64>,
-}
-
-/// 收集已提交状态（全 dof，节点 tag 升序 × ndf）。
-fn gather_committed(
+/// 收集已提交状态到复用缓冲（全 dof，节点 tag 升序 × ndf）。
+fn gather_committed_into(
     order: &[Tag],
     domain: &Domain,
     ndf: usize,
     ndof: usize,
-) -> Result<Committed, FeaError> {
-    let mut u_n = vec![0.0f64; ndof];
-    let mut v_n = vec![0.0f64; ndof];
-    let mut a_n = vec![0.0f64; ndof];
+    u_n: &mut Vec<f64>,
+    v_n: &mut Vec<f64>,
+    a_n: &mut Vec<f64>,
+) -> Result<(), FeaError> {
+    reset_zero(u_n, ndof);
+    reset_zero(v_n, ndof);
+    reset_zero(a_n, ndof);
     for (i, tag) in order.iter().enumerate() {
         let n = domain.node(*tag)?;
         for d in 0..ndf {
@@ -556,11 +621,23 @@ fn gather_committed(
             a_n[g] = n.accel_commit[d];
         }
     }
-    Ok(Committed {
-        u: u_n,
-        v: v_n,
-        a: a_n,
-    })
+    Ok(())
+}
+
+/// 复用缓冲重置为长度 `n` 的全零向量（容量保留）。
+#[inline]
+fn reset_zero(v: &mut Vec<f64>, n: usize) {
+    v.clear();
+    v.resize(n, 0.0);
+}
+
+/// 仅当长度不符时重置为全零（随后由装配函数覆盖写，长度正确时免重复清零）。
+#[inline]
+fn ensure_len(v: &mut Vec<f64>, n: usize) {
+    if v.len() != n {
+        v.clear();
+        v.resize(n, 0.0);
+    }
 }
 
 /// `trip × factor` 累加进 `out`（自由 dof 缩减）。
@@ -577,48 +654,82 @@ fn push_scaled(
     }
 }
 
-/// `C·x`（全 dof）= `αM·M x + βK·K_t x + βKinit·K_0 x + βKcomm·K_c x`。
+/// 稀疏三元组乘向量写入复用缓冲：`y[i] = Σ_{(i,j,v)} v·x[j]`（重复项累加；不会自动补对称项）。
+fn matvec_into(n: usize, trip: &[(usize, usize, f64)], x: &[f64], y: &mut Vec<f64>) {
+    reset_zero(y, n);
+    for &(i, j, v) in trip {
+        y[i] += v * x[j];
+    }
+}
+
+/// `C·x`（全 dof）= `αM·M x + βK·K_t x + βKinit·K_0 x + βKcomm·K_c x`，写入复用缓冲 `y`
+/// （`tmp` 为中间缓冲）。
 #[allow(clippy::too_many_arguments)]
-fn damping_matvec(
+fn damping_matvec_into(
     ndof: usize,
     damping: Rayleigh,
     m_trip: &[(usize, usize, f64)],
     k_trip: &[(usize, usize, f64)],
     dk: DampingK,
     x: &[f64],
-) -> Result<Vec<f64>, FeaError> {
-    let mut y = vec![0.0f64; ndof];
+    y: &mut Vec<f64>,
+    tmp: &mut Vec<f64>,
+) -> Result<(), FeaError> {
+    reset_zero(y, ndof);
     if damping.alpha_m != 0.0 {
-        let mv = matvec(ndof, m_trip, x);
+        matvec_into(ndof, m_trip, x, tmp);
         for g in 0..ndof {
-            y[g] += damping.alpha_m * mv[g];
+            y[g] += damping.alpha_m * tmp[g];
         }
     }
     if damping.beta_k != 0.0 {
-        let kv = matvec(ndof, k_trip, x);
+        matvec_into(ndof, k_trip, x, tmp);
         for g in 0..ndof {
-            y[g] += damping.beta_k * kv[g];
+            y[g] += damping.beta_k * tmp[g];
         }
     }
     if damping.beta_k_init != 0.0 {
         let k0 = dk.k0.ok_or_else(|| {
             FeaError::Other("internal: betaKinit requires DampingK::k0".to_string())
         })?;
-        let kv = matvec(ndof, k0, x);
+        matvec_into(ndof, k0, x, tmp);
         for g in 0..ndof {
-            y[g] += damping.beta_k_init * kv[g];
+            y[g] += damping.beta_k_init * tmp[g];
         }
     }
     if damping.beta_k_comm != 0.0 {
         let kc = dk.kc.ok_or_else(|| {
             FeaError::Other("internal: betaKcomm requires DampingK::kc".to_string())
         })?;
-        let kv = matvec(ndof, kc, x);
+        matvec_into(ndof, kc, x, tmp);
         for g in 0..ndof {
-            y[g] += damping.beta_k_comm * kv[g];
+            y[g] += damping.beta_k_comm * tmp[g];
         }
     }
-    Ok(y)
+    Ok(())
+}
+
+/// 解 `K Δu = rhs` 写入复用缓冲 `du`（M3-08：`BandGeneral` 走带复用缓冲的带状 LU；
+/// 其余解法器 / 带宽超限回退走 [`feajs_numerics::solve`]）。错误语义与 `solve` 相同。
+#[allow(clippy::too_many_arguments)]
+fn solve_into(
+    solver: SolverKind,
+    n: usize,
+    trip: &[(usize, usize, f64)],
+    rhs: &[f64],
+    du: &mut Vec<f64>,
+    band: &mut Vec<f64>,
+    piv: &mut Vec<usize>,
+) -> Result<(), FeaError> {
+    if solver == SolverKind::BandGeneral {
+        if !feajs_numerics::solve_banded_general_into(n, trip, rhs, band, piv, du)? {
+            *du = feajs_numerics::solve(solver, n, trip, rhs)?;
+        }
+        Ok(())
+    } else {
+        *du = feajs_numerics::solve(solver, n, trip, rhs)?;
+        Ok(())
+    }
 }
 
 /// Newmark 族单步（Newmark / HHT / TRBDF2 的梯形步共用）。
@@ -627,7 +738,7 @@ fn damping_matvec(
 /// 与 `f_old`（`f_int(u_n)`）。`w = 1` 时二者忽略。
 #[allow(clippy::too_many_arguments)]
 fn newmark_family_inner(
-    ctx: &TransientContext,
+    ctx: &mut TransientContext,
     domain: &mut Domain,
     load_new: &[f64],
     load_old: Option<&[f64]>,
@@ -651,11 +762,8 @@ fn newmark_family_inner(
     )?;
 
     let ndf = domain.ndf;
-    let order = &ctx.order;
-    let pos = &ctx.pos;
-    let free_of = &ctx.free_of;
     let nfree = ctx.nfree;
-    let ndof = order.len() * ndf;
+    let ndof = ctx.order.len() * ndf;
     let w0 = 1.0 - w;
     if w != 1.0 {
         let lo = load_old.ok_or_else(|| {
@@ -674,7 +782,6 @@ fn newmark_family_inner(
             )));
         }
     }
-    let m_trip = &ctx.m_trip;
     let (am, bk) = (damping.alpha_m, damping.beta_k);
 
     let a0 = 1.0 / (beta * dt * dt);
@@ -684,20 +791,46 @@ fn newmark_family_inner(
     let c_v = 1.0 - gamma / beta;
     let c_a = dt * (1.0 - gamma / (2.0 * beta));
 
-    let Committed {
-        u: u_n,
-        v: v_n,
-        a: a_n,
-    } = gather_committed(order, domain, ndf, ndof)?;
+    let TransientContext {
+        order,
+        free_of,
+        m_trip,
+        elem_offsets,
+        elem_gmap,
+        scratch,
+        ..
+    } = ctx;
+    let Scratch {
+        u_n,
+        v_n,
+        a_n,
+        u,
+        acc,
+        vel,
+        wv,
+        f_int,
+        k_trip,
+        trip,
+        rhs,
+        cv,
+        ma,
+        tmp,
+        du,
+        solver_band,
+        solver_piv,
+        ..
+    } = scratch;
+    gather_committed_into(order, domain, ndf, ndof, u_n, v_n, a_n)?;
 
     // ---- 迭代（未知量 = u_{n+1}；局部 trial 位移 `u` 初值 = u_n，每迭代 `u += Δu` 并写回节点） ----
     let mut iterations = 0usize;
     let mut last_norm: f64;
     let mut converged = false;
     let mut k_first: Option<Vec<(usize, usize, f64)>> = None;
-    let mut u = u_n.clone();
-    let mut acc = vec![0.0f64; ndof];
-    let mut vel = vec![0.0f64; ndof];
+    reset_zero(u, ndof);
+    u.copy_from_slice(u_n);
+    reset_zero(acc, ndof);
+    reset_zero(vel, ndof);
 
     loop {
         // 由 u 得到 a, v
@@ -707,31 +840,75 @@ fn newmark_family_inner(
             vel[g] = a1 * du + c_v * v_n[g] + c_a * a_n[g];
         }
         // 非 modified（或 modified 首次迭代）：单遍装配 K + f_int（`update`→`tangent_stiff`→
-        // `resisting_force` 每单元一次，M3-04）；ModifiedNewton 复用旧切线时仅装配内力
-        let (k_trip, f_int): (Vec<(usize, usize, f64)>, Vec<f64>) = if modified {
+        // `resisting_force` 每单元一次，M3-04）；ModifiedNewton 复用旧切线时仅装配内力（M3-08 走
+        // 预计算 dof 映射 + 复用缓冲）
+        ensure_len(f_int, ndof);
+        if modified {
             match &k_first {
-                Some(k) => (k.clone(), assemble_internal_force(domain, pos)?),
+                Some(k) => {
+                    k_trip.clear();
+                    k_trip.extend_from_slice(k);
+                    assemble_internal_force_map(
+                        domain,
+                        elem_offsets.as_slice(),
+                        elem_gmap.as_slice(),
+                        true,
+                        f_int.as_mut_slice(),
+                    )?;
+                }
                 None => {
-                    let (k, f) = assemble_tangent_and_resisting(domain, pos)?;
-                    k_first = Some(k.clone());
-                    (k, f)
+                    assemble_tangent_and_resisting_map(
+                        domain,
+                        elem_offsets.as_slice(),
+                        elem_gmap.as_slice(),
+                        f_int.as_mut_slice(),
+                        k_trip,
+                    )?;
+                    k_first = Some(k_trip.clone());
                 }
             }
         } else {
-            assemble_tangent_and_resisting(domain, pos)?
-        };
+            assemble_tangent_and_resisting_map(
+                domain,
+                elem_offsets.as_slice(),
+                elem_gmap.as_slice(),
+                f_int.as_mut_slice(),
+                k_trip,
+            )?;
+        }
 
         // 阻尼速度：Newmark/TR `w = 1` → vel；HHT → alpha·vel + (1−alpha)·v_n
-        let cv = if w == 1.0 {
-            damping_matvec(ndof, damping, m_trip, &k_trip, dk, &vel)?
+        if w == 1.0 {
+            damping_matvec_into(
+                ndof,
+                damping,
+                m_trip.as_slice(),
+                k_trip.as_slice(),
+                dk,
+                vel.as_slice(),
+                cv,
+                tmp,
+            )?;
         } else {
-            let wv: Vec<f64> = (0..ndof).map(|g| w * vel[g] + w0 * v_n[g]).collect();
-            damping_matvec(ndof, damping, m_trip, &k_trip, dk, &wv)?
-        };
-        let ma = matvec(ndof, m_trip, &acc);
+            reset_zero(wv, ndof);
+            for g in 0..ndof {
+                wv[g] = w * vel[g] + w0 * v_n[g];
+            }
+            damping_matvec_into(
+                ndof,
+                damping,
+                m_trip.as_slice(),
+                k_trip.as_slice(),
+                dk,
+                wv.as_slice(),
+                cv,
+                tmp,
+            )?;
+        }
+        matvec_into(ndof, m_trip.as_slice(), acc.as_slice(), ma);
 
         // 残差（自由 dof）
-        let mut rhs = vec![0.0f64; nfree];
+        reset_zero(rhs, nfree);
         for g in 0..ndof {
             if let Some(f) = free_of[g] {
                 let (p_g, fint_g) = if w == 1.0 {
@@ -751,35 +928,40 @@ fn newmark_family_inner(
         let ck0 = w * a1 * damping.beta_k_init;
         let ckc = w * a1 * damping.beta_k_comm;
         let cm = a0 + w * a1 * am;
-        let mut trip: Vec<(usize, usize, f64)> = Vec::with_capacity(k_trip.len() + m_trip.len());
-        push_scaled(&mut trip, &k_trip, ck, free_of);
+        trip.clear();
+        trip.reserve(k_trip.len() + m_trip.len());
+        push_scaled(trip, k_trip.as_slice(), ck, free_of.as_slice());
         if ck0 != 0.0 {
             if let Some(k0) = dk.k0 {
-                push_scaled(&mut trip, k0, ck0, free_of);
+                push_scaled(trip, k0, ck0, free_of.as_slice());
             }
         }
         if ckc != 0.0 {
             if let Some(kc) = dk.kc {
-                push_scaled(&mut trip, kc, ckc, free_of);
+                push_scaled(trip, kc, ckc, free_of.as_slice());
             }
         }
-        push_scaled(&mut trip, m_trip, cm, free_of);
+        push_scaled(trip, m_trip.as_slice(), cm, free_of.as_slice());
 
-        let du = feajs_numerics::solve(solver, nfree, &trip, &rhs)?;
+        solve_into(
+            solver,
+            nfree,
+            trip.as_slice(),
+            rhs.as_slice(),
+            du,
+            solver_band,
+            solver_piv,
+        )?;
 
         // u += Δu（自由 dof），并把 trial 位移写回节点（元素 `update` 读 `node.disp`）
         let mut norm2 = 0.0f64;
-        for g in 0..ndof {
-            if let Some(f) = free_of[g] {
-                u[g] += du[f];
-                norm2 += du[f] * du[f];
-            }
-        }
         for (i, tag) in order.iter().enumerate() {
             let n = domain.node_mut(*tag)?;
             for (d, disp) in n.disp.iter_mut().enumerate() {
                 let g = i * ndf + d;
-                if free_of[g].is_some() {
+                if let Some(f) = free_of[g] {
+                    u[g] += du[f];
+                    norm2 += du[f] * du[f];
                     *disp = u[g];
                 }
             }
@@ -810,14 +992,6 @@ fn newmark_family_inner(
         acc[g] = a0 * du - a2 * v_n[g] - a3 * a_n[g];
         vel[g] = a1 * du + c_v * v_n[g] + c_a * a_n[g];
     }
-    for (i, tag) in order.iter().enumerate() {
-        let n = domain.node_mut(*tag)?;
-        for (d, (vv, aa)) in n.vel.iter_mut().zip(n.accel.iter_mut()).enumerate() {
-            let g = i * ndf + d;
-            *vv = vel[g];
-            *aa = acc[g];
-        }
-    }
     // 反力（最终状态的物理残差）：R = f_int + M a + C v − P_{n+1}。
     // 任何 K 项（βK / βKinit / βKcomm）非 0 时先装配切线（内部 update 刷新最终 u 下单元状态）。
     // 反力里的 `C v` 项：`αM ≠ 0` 或任一 `βK* ≠ 0` 都需计入（旧 Newmark 语义：αM 项一直参与）
@@ -828,25 +1002,41 @@ fn newmark_family_inner(
     } else {
         None
     };
-    let f_int = match &k_final {
-        Some(_) => assemble_resisting_force(domain, pos)?,
-        None => assemble_internal_force(domain, pos)?,
-    };
-    let cv_final = if need_damp {
+    ensure_len(f_int, ndof);
+    assemble_internal_force_map(
+        domain,
+        elem_offsets.as_slice(),
+        elem_gmap.as_slice(),
+        k_final.is_none(),
+        f_int.as_mut_slice(),
+    )?;
+    if need_damp {
         let kt: &[(usize, usize, f64)] = match &k_final {
             Some(k) => k.as_slice(),
             None => &[],
         };
-        damping_matvec(ndof, damping, m_trip, kt, dk, &vel)?
+        damping_matvec_into(
+            ndof,
+            damping,
+            m_trip.as_slice(),
+            kt,
+            dk,
+            vel.as_slice(),
+            cv,
+            tmp,
+        )?;
     } else {
-        vec![0.0f64; ndof]
-    };
-    let ma_final = matvec(ndof, m_trip, &acc);
+        reset_zero(cv, ndof);
+    }
+    matvec_into(ndof, m_trip.as_slice(), acc.as_slice(), ma);
+    // 一次遍历写回最终 vel / accel 与 reaction（M3-08：合并两遍节点查找）
     for (i, tag) in order.iter().enumerate() {
         let n = domain.node_mut(*tag)?;
-        for (d, r) in n.reaction.iter_mut().enumerate() {
+        for d in 0..ndf {
             let g = i * ndf + d;
-            *r = f_int[g] + ma_final[g] + cv_final[g] - load_new[g];
+            n.vel[d] = vel[g];
+            n.accel[d] = acc[g];
+            n.reaction[d] = f_int[g] + ma[g] + cv[g] - load_new[g];
         }
     }
     domain.commit_state()?;
@@ -862,7 +1052,7 @@ fn newmark_family_inner(
 /// TRBDF2 的 BDF2 三步格式单步（见模块文档）：`prev_u` / `prev_v` = `n−1` 状态（全 dof）。
 #[allow(clippy::too_many_arguments)]
 fn bdf2_inner(
-    ctx: &TransientContext,
+    ctx: &mut TransientContext,
     domain: &mut Domain,
     load_vector: &[f64],
     solver: SolverKind,
@@ -882,11 +1072,8 @@ fn bdf2_inner(
         damping.beta_k_comm,
     )?;
     let ndf = domain.ndf;
-    let order = &ctx.order;
-    let pos = &ctx.pos;
-    let free_of = &ctx.free_of;
     let nfree = ctx.nfree;
-    let ndof = order.len() * ndf;
+    let ndof = ctx.order.len() * ndf;
     if prev_u.len() != ndof || prev_v.len() != ndof {
         return Err(FeaError::bad_args(format!(
             "TRBDF2: previous state length {} / {} != ndof {ndof}",
@@ -897,13 +1084,42 @@ fn bdf2_inner(
     if prev_u.iter().any(|v| !v.is_finite()) || prev_v.iter().any(|v| !v.is_finite()) {
         return Err(FeaError::NonFinite("TRBDF2: previous state".to_string()));
     }
-    let m_trip = &ctx.m_trip;
     let (am, bk) = (damping.alpha_m, damping.beta_k);
     let k_h = 1.5 / dt; // v = k_h (u − u_p); a = k_h (v − v_p)
 
-    let Committed { u: u_n, v: v_n, .. } = gather_committed(order, domain, ndf, ndof)?;
-    let mut upred = vec![0.0f64; ndof];
-    let mut vpred = vec![0.0f64; ndof];
+    let TransientContext {
+        order,
+        free_of,
+        m_trip,
+        elem_offsets,
+        elem_gmap,
+        scratch,
+        ..
+    } = ctx;
+    let Scratch {
+        u_n,
+        v_n,
+        a_n,
+        u,
+        acc,
+        vel,
+        upred,
+        vpred,
+        f_int,
+        k_trip,
+        trip,
+        rhs,
+        cv,
+        ma,
+        tmp,
+        du,
+        solver_band,
+        solver_piv,
+        ..
+    } = scratch;
+    gather_committed_into(order, domain, ndf, ndof, u_n, v_n, a_n)?;
+    reset_zero(upred, ndof);
+    reset_zero(vpred, ndof);
     for g in 0..ndof {
         upred[g] = (4.0 * u_n[g] - prev_u[g]) / 3.0;
         vpred[g] = (4.0 * v_n[g] - prev_v[g]) / 3.0;
@@ -913,30 +1129,62 @@ fn bdf2_inner(
     let mut last_norm: f64;
     let mut converged = false;
     let mut k_first: Option<Vec<(usize, usize, f64)>> = None;
-    let mut u = u_n.clone();
-    let mut vel = vec![0.0f64; ndof];
-    let mut acc = vec![0.0f64; ndof];
+    reset_zero(u, ndof);
+    u.copy_from_slice(u_n);
+    reset_zero(vel, ndof);
+    reset_zero(acc, ndof);
 
     loop {
         for g in 0..ndof {
             vel[g] = k_h * (u[g] - upred[g]);
             acc[g] = k_h * (vel[g] - vpred[g]);
         }
-        let (k_trip, f_int): (Vec<(usize, usize, f64)>, Vec<f64>) = if modified {
+        ensure_len(f_int, ndof);
+        if modified {
             match &k_first {
-                Some(k) => (k.clone(), assemble_internal_force(domain, pos)?),
+                Some(k) => {
+                    k_trip.clear();
+                    k_trip.extend_from_slice(k);
+                    assemble_internal_force_map(
+                        domain,
+                        elem_offsets.as_slice(),
+                        elem_gmap.as_slice(),
+                        true,
+                        f_int.as_mut_slice(),
+                    )?;
+                }
                 None => {
-                    let (k, f) = assemble_tangent_and_resisting(domain, pos)?;
-                    k_first = Some(k.clone());
-                    (k, f)
+                    assemble_tangent_and_resisting_map(
+                        domain,
+                        elem_offsets.as_slice(),
+                        elem_gmap.as_slice(),
+                        f_int.as_mut_slice(),
+                        k_trip,
+                    )?;
+                    k_first = Some(k_trip.clone());
                 }
             }
         } else {
-            assemble_tangent_and_resisting(domain, pos)?
-        };
-        let cv = damping_matvec(ndof, damping, m_trip, &k_trip, dk, &vel)?;
-        let ma = matvec(ndof, m_trip, &acc);
-        let mut rhs = vec![0.0f64; nfree];
+            assemble_tangent_and_resisting_map(
+                domain,
+                elem_offsets.as_slice(),
+                elem_gmap.as_slice(),
+                f_int.as_mut_slice(),
+                k_trip,
+            )?;
+        }
+        damping_matvec_into(
+            ndof,
+            damping,
+            m_trip.as_slice(),
+            k_trip.as_slice(),
+            dk,
+            vel.as_slice(),
+            cv,
+            tmp,
+        )?;
+        matvec_into(ndof, m_trip.as_slice(), acc.as_slice(), ma);
+        reset_zero(rhs, nfree);
         for g in 0..ndof {
             if let Some(f) = free_of[g] {
                 rhs[f] = load_vector[g] - (ma[g] + cv[g] + f_int[g]);
@@ -947,33 +1195,38 @@ fn bdf2_inner(
         let ck0 = k_h * damping.beta_k_init;
         let ckc = k_h * damping.beta_k_comm;
         let cm = k_h * k_h + k_h * am;
-        let mut trip: Vec<(usize, usize, f64)> = Vec::with_capacity(k_trip.len() + m_trip.len());
-        push_scaled(&mut trip, &k_trip, ck, free_of);
+        trip.clear();
+        trip.reserve(k_trip.len() + m_trip.len());
+        push_scaled(trip, k_trip.as_slice(), ck, free_of.as_slice());
         if ck0 != 0.0 {
             if let Some(k0) = dk.k0 {
-                push_scaled(&mut trip, k0, ck0, free_of);
+                push_scaled(trip, k0, ck0, free_of.as_slice());
             }
         }
         if ckc != 0.0 {
             if let Some(kc) = dk.kc {
-                push_scaled(&mut trip, kc, ckc, free_of);
+                push_scaled(trip, kc, ckc, free_of.as_slice());
             }
         }
-        push_scaled(&mut trip, m_trip, cm, free_of);
+        push_scaled(trip, m_trip.as_slice(), cm, free_of.as_slice());
 
-        let du = feajs_numerics::solve(solver, nfree, &trip, &rhs)?;
+        solve_into(
+            solver,
+            nfree,
+            trip.as_slice(),
+            rhs.as_slice(),
+            du,
+            solver_band,
+            solver_piv,
+        )?;
         let mut norm2 = 0.0f64;
-        for g in 0..ndof {
-            if let Some(f) = free_of[g] {
-                u[g] += du[f];
-                norm2 += du[f] * du[f];
-            }
-        }
         for (i, tag) in order.iter().enumerate() {
             let n = domain.node_mut(*tag)?;
             for (d, disp) in n.disp.iter_mut().enumerate() {
                 let g = i * ndf + d;
-                if free_of[g].is_some() {
+                if let Some(f) = free_of[g] {
+                    u[g] += du[f];
+                    norm2 += du[f] * du[f];
                     *disp = u[g];
                 }
             }
@@ -1001,14 +1254,6 @@ fn bdf2_inner(
         vel[g] = k_h * (u[g] - upred[g]);
         acc[g] = k_h * (vel[g] - vpred[g]);
     }
-    for (i, tag) in order.iter().enumerate() {
-        let n = domain.node_mut(*tag)?;
-        for (d, (vv, aa)) in n.vel.iter_mut().zip(n.accel.iter_mut()).enumerate() {
-            let g = i * ndf + d;
-            *vv = vel[g];
-            *aa = acc[g];
-        }
-    }
     // 反力里的 `C v` 项：`αM ≠ 0` 或任一 `βK* ≠ 0` 都需计入（旧 Newmark 语义：αM 项一直参与）
     let need_damp =
         am != 0.0 || bk != 0.0 || damping.beta_k_init != 0.0 || damping.beta_k_comm != 0.0;
@@ -1017,25 +1262,41 @@ fn bdf2_inner(
     } else {
         None
     };
-    let f_int = match &k_final {
-        Some(_) => assemble_resisting_force(domain, pos)?,
-        None => assemble_internal_force(domain, pos)?,
-    };
-    let cv_final = if need_damp {
+    ensure_len(f_int, ndof);
+    assemble_internal_force_map(
+        domain,
+        elem_offsets.as_slice(),
+        elem_gmap.as_slice(),
+        k_final.is_none(),
+        f_int.as_mut_slice(),
+    )?;
+    if need_damp {
         let kt: &[(usize, usize, f64)] = match &k_final {
             Some(k) => k.as_slice(),
             None => &[],
         };
-        damping_matvec(ndof, damping, m_trip, kt, dk, &vel)?
+        damping_matvec_into(
+            ndof,
+            damping,
+            m_trip.as_slice(),
+            kt,
+            dk,
+            vel.as_slice(),
+            cv,
+            tmp,
+        )?;
     } else {
-        vec![0.0f64; ndof]
-    };
-    let ma_final = matvec(ndof, m_trip, &acc);
+        reset_zero(cv, ndof);
+    }
+    matvec_into(ndof, m_trip.as_slice(), acc.as_slice(), ma);
+    // 一次遍历写回最终 vel / accel 与 reaction（M3-08：合并两遍节点查找）
     for (i, tag) in order.iter().enumerate() {
         let n = domain.node_mut(*tag)?;
-        for (d, r) in n.reaction.iter_mut().enumerate() {
+        for d in 0..ndf {
             let g = i * ndf + d;
-            *r = f_int[g] + ma_final[g] + cv_final[g] - load_vector[g];
+            n.vel[d] = vel[g];
+            n.accel[d] = acc[g];
+            n.reaction[d] = f_int[g] + ma[g] + cv[g] - load_vector[g];
         }
     }
     domain.commit_state()?;
@@ -1062,17 +1323,8 @@ pub fn run_transient_step(
     damping: Rayleigh,
     algorithm: Algorithm,
 ) -> Result<RunStats, FeaError> {
-    let ctx = TransientContext::new(domain)?;
+    let mut ctx = TransientContext::new(domain)?;
     ctx.run_step(domain, load_vector, solver, dt, newmark, damping, algorithm)
-}
-
-/// 稀疏三元组乘向量：`y[i] = Σ_{(i,j,v)} v·x[j]`（重复项累加；调用方须传入完整条目——不会自动补对称项）。
-fn matvec(n: usize, trip: &[(usize, usize, f64)], x: &[f64]) -> Vec<f64> {
-    let mut y = vec![0.0f64; n];
-    for &(i, j, v) in trip {
-        y[i] += v * x[j];
-    }
-    y
 }
 
 #[cfg(test)]
@@ -1099,7 +1351,7 @@ mod tests {
         )
         .unwrap();
         d.add_element(Box::new(truss)).unwrap();
-        let ctx = TransientContext::new(&mut d).unwrap();
+        let mut ctx = TransientContext::new(&mut d).unwrap();
         // 未变拓扑 → OK（0 步负载 / 静默通过）
         ctx.run_step(
             &mut d,
@@ -1257,8 +1509,8 @@ mod tests {
         let mut d1 = mk();
         let mut d2 = mk();
         let p = [0.0, 10.0];
-        let ctx1 = TransientContext::new(&mut d1).unwrap();
-        let ctx2 = TransientContext::new(&mut d2).unwrap();
+        let mut ctx1 = TransientContext::new(&mut d1).unwrap();
+        let mut ctx2 = TransientContext::new(&mut d2).unwrap();
         let h1 = Hht::new(1.0).unwrap();
         let dk = DampingK::default();
         for _ in 0..3 {
@@ -1300,7 +1552,7 @@ mod tests {
         d.node_mut(2).unwrap().mass[0] = 1.0;
         let p = [0.0, 1.0];
         let dt = 0.1f64;
-        let ctx = TransientContext::new(&mut d).unwrap();
+        let mut ctx = TransientContext::new(&mut d).unwrap();
         let dk = DampingK::default();
         // 第 1 步 = 梯形（TR）：a=1, v=0.05, u=0.0025（=½ a dt²）
         ctx.run_tr_trap(
@@ -1368,8 +1620,8 @@ mod tests {
         let p = [0.0, 1.0];
         let (mut d1, r1) = mk(0.0, 0.02, 0.0, 0.0);
         let (mut d2, r2) = mk(0.0, 0.0, 0.01, 0.01);
-        let ctx1 = TransientContext::new(&mut d1).unwrap();
-        let ctx2 = TransientContext::new(&mut d2).unwrap();
+        let mut ctx1 = TransientContext::new(&mut d1).unwrap();
+        let mut ctx2 = TransientContext::new(&mut d2).unwrap();
         for _ in 0..3 {
             let k = assemble_tangent(&mut d2).unwrap();
             let dk = DampingK {
@@ -1445,5 +1697,138 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e.code(), "badArgs");
+    }
+
+    fn check_fast_assembly_matches_reference(d: &mut Domain) {
+        let ctx = TransientContext::new(d).unwrap();
+        let pos: FxHashMap<Tag, usize> =
+            ctx.order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
+        let (k_ref, f_ref) =
+            crate::static_analysis::assemble_tangent_and_resisting(d, &pos).unwrap();
+        let ndof = ctx.order.len() * d.ndf;
+        let mut f_fast = vec![0.0f64; ndof];
+        let mut k_fast: Vec<(usize, usize, f64)> = Vec::new();
+        assemble_tangent_and_resisting_map(
+            d,
+            &ctx.elem_offsets,
+            &ctx.elem_gmap,
+            &mut f_fast,
+            &mut k_fast,
+        )
+        .unwrap();
+        assert_eq!(k_ref.len(), k_fast.len());
+        for (a, b) in k_ref.iter().zip(k_fast.iter()) {
+            assert_eq!((a.0, a.1), (b.0, b.1), "triplet index mismatch");
+            assert_eq!(a.2.to_bits(), b.2.to_bits(), "triplet value mismatch");
+        }
+        assert_eq!(f_ref.len(), f_fast.len());
+        for g in 0..f_ref.len() {
+            assert_eq!(
+                f_ref[g].to_bits(),
+                f_fast[g].to_bits(),
+                "f_int[{g}] mismatch"
+            );
+        }
+        // 内力装配（update=true）也逐位一致
+        let f_ref = crate::static_analysis::assemble_internal_force(d, &pos).unwrap();
+        let mut f_fast = vec![0.0f64; ndof];
+        assemble_internal_force_map(d, &ctx.elem_offsets, &ctx.elem_gmap, true, &mut f_fast)
+            .unwrap();
+        for g in 0..f_ref.len() {
+            assert_eq!(
+                f_ref[g].to_bits(),
+                f_fast[g].to_bits(),
+                "internal force[{g}] mismatch"
+            );
+        }
+    }
+
+    #[test]
+    fn fast_assembly_matches_reference_bitwise() {
+        // 2D 桁架链（含倾斜杆 + 非零 trial 位移）
+        let mut d = Domain::new(2, 2).unwrap();
+        for tag in 1..=4i32 {
+            let coords = vec![(tag - 1) as f64, if tag % 2 == 0 { 0.5 } else { 0.0 }];
+            d.add_node(tag, coords).unwrap();
+        }
+        d.node_mut(1).unwrap().fix_dof(0);
+        d.node_mut(1).unwrap().fix_dof(1);
+        for tag in 2..=4i32 {
+            d.node_mut(tag).unwrap().mass = vec![1.0, 0.5];
+            d.node_mut(tag).unwrap().disp = vec![0.01 * tag as f64, -0.005];
+        }
+        for tag in 1..=3i32 {
+            let el = feajs_elements::Truss::new(
+                tag,
+                tag,
+                tag + 1,
+                1.0,
+                2,
+                2,
+                Box::new(feajs_materials::Elastic::new(1000.0).unwrap()),
+            )
+            .unwrap();
+            d.add_element(Box::new(el)).unwrap();
+        }
+        check_fast_assembly_matches_reference(&mut d);
+
+        // 2D 梁链（6 dof 单元 + 倾斜几何）
+        let mut d = Domain::new(2, 3).unwrap();
+        for tag in 1..=3i32 {
+            let coords = vec![(tag - 1) as f64, if tag == 2 { 0.3 } else { 0.0 }];
+            d.add_node(tag, coords).unwrap();
+        }
+        for d_i in 0..3 {
+            d.node_mut(1).unwrap().fix_dof(d_i);
+        }
+        for tag in 2..=3i32 {
+            d.node_mut(tag).unwrap().mass = vec![1.0, 1.0, 0.0];
+            d.node_mut(tag).unwrap().disp = vec![0.002 * tag as f64, -0.001, 1e-4];
+        }
+        for tag in 1..=2i32 {
+            let el = feajs_elements::ElasticBeamColumn2D::new(tag, tag, tag + 1, 1.0, 1000.0, 0.5)
+                .unwrap();
+            d.add_element(Box::new(el)).unwrap();
+        }
+        check_fast_assembly_matches_reference(&mut d);
+    }
+
+    #[test]
+    fn context_rejects_element_added() {
+        let mut d = Domain::new(1, 1).unwrap();
+        d.add_node(1, vec![0.0]).unwrap();
+        d.add_node(2, vec![1.0]).unwrap();
+        d.node_mut(1).unwrap().fix_dof(0);
+        d.node_mut(2).unwrap().mass = vec![1.0];
+        for tag in 1..=2i32 {
+            let el = feajs_elements::Truss::new(
+                tag,
+                1,
+                2,
+                1.0,
+                1,
+                1,
+                Box::new(feajs_materials::Elastic::new(100.0).unwrap()),
+            )
+            .unwrap();
+            if tag == 1 {
+                d.add_element(Box::new(el)).unwrap();
+            } else {
+                let mut ctx = TransientContext::new(&mut d).unwrap();
+                d.add_element(Box::new(el)).unwrap();
+                let e = ctx
+                    .run_step(
+                        &mut d,
+                        &[0.0, 0.0],
+                        SolverKind::BandGeneral,
+                        0.1,
+                        Newmark::default(),
+                        Rayleigh::default(),
+                        Algorithm::Linear,
+                    )
+                    .unwrap_err();
+                assert_eq!(e.code(), "badArgs");
+            }
+        }
     }
 }

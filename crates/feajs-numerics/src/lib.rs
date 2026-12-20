@@ -8,7 +8,7 @@
 mod banded;
 pub mod solvers;
 
-pub use solvers::{solve, SolverKind};
+pub use solvers::{solve, solve_banded_general_into, SolverKind};
 
 /// 内嵌的 faer（内部使用；对外不承诺这个 re-export）。
 pub use faer as raw;

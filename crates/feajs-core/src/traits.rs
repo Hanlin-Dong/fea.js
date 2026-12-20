@@ -6,13 +6,11 @@
 //! - `clone_box` 对应 OpenSees 的 `getCopy`；
 //! - 单元只存 `Tag`，不持有节点/材料引用；上下文由 `Domain` 拆字段借出。
 
-use std::collections::HashMap;
-
-use crate::{FeaError, Matrix, Node, Tag, Vector};
+use crate::{FeaError, Matrix, NodeMap, Tag, Vector};
 
 /// 元素求解上下文（可变：材料 trial 状态会变；节点位移可读可写）。
 pub struct ElemCtx<'a> {
-    pub nodes: &'a mut HashMap<Tag, Node>,
+    pub nodes: &'a mut NodeMap,
     pub ndm: usize,
     pub ndf: usize,
 }

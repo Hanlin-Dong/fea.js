@@ -13,10 +13,8 @@
 
 #![allow(clippy::needless_range_loop)]
 
-use std::collections::HashMap;
-
 use feajs_api::{Algorithm, Constant, IntegrationRule, Newmark, Session};
-use feajs_core::{ElemCtx, Element, FeaError, Matrix, Node, Section2D, Tag};
+use feajs_core::{ElemCtx, Element, FeaError, Matrix, Node, NodeMap, Section2D, Tag};
 use feajs_elements::{
     DispBeamColumn2D, ElasticBeamColumn2D, ElasticBeamColumn3D, ForceBeamColumn2D, Linear3D,
 };
@@ -311,8 +309,8 @@ fn beam3d_first_step_closed_forms() {
 // 2. 单元级：EB3D 局部 / 倾斜梁质量矩阵
 // ---------------------------------------------------------------------------
 
-fn nodes3d(p2: [f64; 3]) -> HashMap<Tag, Node> {
-    let mut m = HashMap::new();
+fn nodes3d(p2: [f64; 3]) -> NodeMap {
+    let mut m = NodeMap::default();
     m.insert(1, Node::new(1, vec![0.0, 0.0, 0.0], 6));
     m.insert(2, Node::new(2, p2.to_vec(), 6));
     m
@@ -652,7 +650,7 @@ fn eb3d_with_mass_validation_and_clone_preserves() {
 // 3. 纤维梁（Disp / Force）单元级 & Session 级
 // ---------------------------------------------------------------------------
 
-fn element_mass_2d(el: &mut dyn Element, ns: &mut HashMap<Tag, Node>) -> [[f64; 6]; 6] {
+fn element_mass_2d(el: &mut dyn Element, ns: &mut NodeMap) -> [[f64; 6]; 6] {
     let mut ctx = ElemCtx {
         nodes: ns,
         ndm: 2,
@@ -669,8 +667,8 @@ fn element_mass_2d(el: &mut dyn Element, ns: &mut HashMap<Tag, Node>) -> [[f64; 
     a
 }
 
-fn nodes2d(p2: [f64; 2]) -> HashMap<Tag, Node> {
-    let mut m = HashMap::new();
+fn nodes2d(p2: [f64; 2]) -> NodeMap {
+    let mut m = NodeMap::default();
     m.insert(1, Node::new(1, vec![0.0, 0.0], 3));
     m.insert(2, Node::new(2, p2.to_vec(), 3));
     m

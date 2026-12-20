@@ -578,11 +578,11 @@ mod tests {
     use super::*;
     use crate::integration::IntegrationRule;
     use feajs_core::Node;
+    use feajs_core::NodeMap;
     use feajs_materials::{Elastic, FiberSection2D};
-    use std::collections::HashMap;
 
-    fn nodes(x2: f64, y2: f64) -> HashMap<Tag, Node> {
-        let mut m = HashMap::new();
+    fn nodes(x2: f64, y2: f64) -> NodeMap {
+        let mut m = NodeMap::default();
         m.insert(1, Node::new(1, vec![0.0, 0.0], 3));
         m.insert(2, Node::new(2, vec![x2, y2], 3));
         m
@@ -603,7 +603,7 @@ mod tests {
         DispBeamColumn2D::new(1, 1, 2, elastic_section(), rule).unwrap()
     }
 
-    fn ctx_of(m: &mut HashMap<Tag, Node>) -> ElemCtx<'_> {
+    fn ctx_of(m: &mut NodeMap) -> ElemCtx<'_> {
         ElemCtx {
             nodes: m,
             ndm: 2,
@@ -839,7 +839,7 @@ mod tests {
         };
         assert!(matches!(el.update(&mut ctx2), Err(FeaError::BadArgs(_))));
         // 缺节点
-        let mut ns3 = HashMap::new();
+        let mut ns3 = NodeMap::default();
         ns3.insert(1, Node::new(1, vec![0.0, 0.0], 3));
         let mut ctx3 = ctx_of(&mut ns3);
         assert!(matches!(

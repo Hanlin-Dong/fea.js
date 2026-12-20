@@ -155,17 +155,6 @@ impl Truss {
         }
         Ok((l, c))
     }
-
-    /// 读取节点 trial 位移的前 ndm 个分量。
-    fn node_disp(&self, ctx: &ElemCtx, tag: Tag) -> Result<[f64; 3], FeaError> {
-        let n = ctx
-            .nodes
-            .get(&tag)
-            .ok_or(FeaError::NotFound { kind: "node", tag })?;
-        let mut u = [0.0f64; 3];
-        u[..self.ndm].copy_from_slice(&n.disp[..self.ndm]);
-        Ok(u)
-    }
 }
 
 impl Clone for Truss {
@@ -208,12 +197,35 @@ impl Element for Truss {
     }
 
     fn update(&mut self, ctx: &mut ElemCtx) -> Result<(), FeaError> {
-        let (l, c) = self.geometry(ctx)?;
-        let ui = self.node_disp(ctx, self.i)?;
-        let uj = self.node_disp(ctx, self.j)?;
+        // M3-08：一次查表取两节点（几何 + 位移），取代 geometry + node_disp 各两次 get
+        let ni = ctx.nodes.get(&self.i).ok_or(FeaError::NotFound {
+            kind: "node",
+            tag: self.i,
+        })?;
+        let nj = ctx.nodes.get(&self.j).ok_or(FeaError::NotFound {
+            kind: "node",
+            tag: self.j,
+        })?;
+        let mut d = [0.0f64; 3];
+        let mut l2 = 0.0;
+        for k in 0..self.ndm {
+            d[k] = nj.coords[k] - ni.coords[k];
+            l2 += d[k] * d[k];
+        }
+        let l = l2.sqrt();
+        if l <= 0.0 {
+            return Err(FeaError::bad_args(format!(
+                "Truss {}: zero length (nodes {} and {} at the same point)",
+                self.tag, self.i, self.j
+            )));
+        }
+        let mut c = [0.0f64; 3];
+        for k in 0..self.ndm {
+            c[k] = d[k] / l;
+        }
         let mut delta = 0.0;
         for k in 0..self.ndm {
-            delta += c[k] * (uj[k] - ui[k]);
+            delta += c[k] * (nj.disp[k] - ni.disp[k]);
         }
         self.length = l;
         self.dir = c;
@@ -356,11 +368,11 @@ mod tests {
     #![allow(clippy::needless_range_loop)]
     use super::*;
     use feajs_core::Node;
+    use feajs_core::NodeMap;
     use feajs_materials::Elastic;
-    use std::collections::HashMap;
 
-    fn nodes2d() -> HashMap<Tag, Node> {
-        let mut m = HashMap::new();
+    fn nodes2d() -> NodeMap {
+        let mut m = NodeMap::default();
         m.insert(1, Node::new(1, vec![0.0, 0.0], 2));
         m.insert(2, Node::new(2, vec![3.0, 4.0], 2));
         m
@@ -409,7 +421,7 @@ mod tests {
 
     #[test]
     fn zero_length_is_rejected() {
-        let mut nodes = HashMap::new();
+        let mut nodes = NodeMap::default();
         nodes.insert(1, Node::new(1, vec![1.0, 1.0], 2));
         nodes.insert(2, Node::new(2, vec![1.0, 1.0], 2));
         let mat = Elastic::new(1000.0).unwrap();
@@ -429,7 +441,7 @@ mod tests {
 
     #[test]
     fn missing_node_is_not_found() {
-        let mut nodes = HashMap::new();
+        let mut nodes = NodeMap::default();
         nodes.insert(1, Node::new(1, vec![0.0, 0.0], 2));
         let mat = Elastic::new(1000.0).unwrap();
         let mut t = Truss::new(7, 1, 2, 1.0, 2, 2, Box::new(mat)).unwrap();
@@ -450,7 +462,7 @@ mod tests {
     #[test]
     fn axial_force_tension_positive_3d() {
         // 3D bar along z, L = 2, A = 1, E = 200 → EA/L = 100
-        let mut nodes = HashMap::new();
+        let mut nodes = NodeMap::default();
         nodes.insert(1, Node::new(1, vec![0.0, 0.0, 0.0], 3));
         nodes.insert(2, Node::new(2, vec![0.0, 0.0, 2.0], 3));
         nodes.get_mut(&2).unwrap().disp[2] = 0.01; // uz = 0.01 → δ = 0.01

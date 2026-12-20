@@ -7,6 +7,7 @@
 
 pub mod domain;
 pub mod error;
+mod hash;
 pub mod log;
 pub mod matrix;
 pub mod node;
@@ -14,8 +15,9 @@ pub mod timeseries;
 pub mod traits;
 pub mod value;
 
-pub use domain::Domain;
+pub use domain::{Domain, NodeMap};
 pub use error::FeaError;
+pub use hash::{FxBuildHasher, FxHashMap, FxHasher};
 pub use log::{LogSink, MemoryLog, NullLog};
 pub use matrix::{Matrix, Vector};
 pub use node::Node;

@@ -10,7 +10,8 @@ use feajs_analysis::{
     TransientIntegrator, Trbdf2State,
 };
 use feajs_core::{
-    Domain, ElemCtx, FeaError, Linear, Section2D, Tag, TimeSeries, UniaxialMaterial, Vector,
+    Domain, ElemCtx, FeaError, FxHashMap, Linear, Section2D, Tag, TimeSeries, UniaxialMaterial,
+    Vector,
 };
 use feajs_elements::{
     DispBeamColumn2D, ElasticBeamColumn2D, ElasticBeamColumn3D, ForceBeamColumn2D, IntegrationRule,
@@ -96,7 +97,7 @@ fn load_vectors(
     uniform: &[UniformTerm],
     ndf: usize,
     order: &[Tag],
-    pos: &std::collections::HashMap<Tag, usize>,
+    pos: &FxHashMap<Tag, usize>,
     t: f64,
 ) -> (Vec<f64>, Vec<f64>) {
     let ndof = order.len() * ndf;
@@ -132,6 +133,40 @@ fn load_vectors(
         }
     }
     (p, dp)
+}
+
+/// 只装配 `P(t)`（transient 热路径用；不分配 `dP/dt`），写入复用缓冲 `p`。
+/// 算术与 [`load_vectors`] 的 `p` 部分逐位一致（同一模式 / 条目 / dof 顺序）。
+#[allow(clippy::too_many_arguments)]
+fn load_p_into(
+    patterns: &[PlainPattern],
+    uniform: &[UniformTerm],
+    ndf: usize,
+    order: &[Tag],
+    pos: &FxHashMap<Tag, usize>,
+    t: f64,
+    p: &mut Vec<f64>,
+) {
+    let ndof = order.len() * ndf;
+    p.clear();
+    p.resize(ndof, 0.0);
+    for pat in patterns {
+        let te = pat.frozen.unwrap_or(t);
+        let f = pat.load_factor * pat.series.factor_at(te);
+        for ld in &pat.loads {
+            let idx = pos[&ld.node];
+            for d in 0..ndf {
+                p[idx * ndf + d] += f * ld.values[d];
+            }
+        }
+    }
+    for (series, w, frozen) in uniform {
+        let te = frozen.unwrap_or(t);
+        let ag = series.factor_at(te);
+        for g in 0..ndof {
+            p[g] -= ag * w[g];
+        }
+    }
 }
 
 /// 节点标量响应类型（M3-04 记录器）。
@@ -803,8 +838,7 @@ impl Session {
     pub fn load_and_rate(&mut self, t: f64) -> Result<(Vec<f64>, Vec<f64>), FeaError> {
         let ndf = self.domain.ndf;
         let order = self.domain.node_order();
-        let pos: std::collections::HashMap<Tag, usize> =
-            order.iter().enumerate().map(|(i, &tg)| (tg, i)).collect();
+        let pos: FxHashMap<Tag, usize> = order.iter().enumerate().map(|(i, &tg)| (tg, i)).collect();
         let terms = self.uniform_terms()?;
         Ok(load_vectors(&self.patterns, &terms, ndf, &order, &pos, t))
     }
@@ -1089,8 +1123,21 @@ impl Session {
         if !matches!(integrator, TransientIntegrator::Trbdf2(_)) {
             self.trbdf2 = Trbdf2State::default(); // 非 TRBDF2 步打断交替链
         }
-        // 分段上下文（M3-04 性能）：order/pos/free_of/M 只在段首算一次（拓扑/约束/质量不变）
-        let ctx = TransientContext::new(&mut self.domain)?;
+        // 分段上下文（M3-04 性能）：order/pos/free_of/M 只在段首算一次（拓扑/约束/质量不变）；
+        // M3-08：单元 dof 映射与工作缓冲也在此缓存；荷载（UniformExcitation 预乘 w、Plain 模式的
+        // 节点位置）在段内不变 → 段首算一次，每步只按 t 求值（不再每步重建 order/pos/M）
+        let mut ctx = TransientContext::new(&mut self.domain)?;
+        let ndf = self.domain.ndf;
+        let load_order = self.domain.node_order();
+        let load_pos: FxHashMap<Tag, usize> = load_order
+            .iter()
+            .enumerate()
+            .map(|(i, &tg)| (tg, i))
+            .collect();
+        let uniform = self.uniform_terms()?;
+        let ndof = load_order.len() * ndf;
+        let mut p_new = vec![0.0f64; ndof];
+        let mut p_old = vec![0.0f64; ndof];
         let res = (|| -> Result<(), FeaError> {
             for _ in 0..steps {
                 // K_c 懒刷新：上一步成功后缓存为 None → 此刻按最新已提交状态装（失败则本步尚未开始）
@@ -1099,7 +1146,15 @@ impl Session {
                 }
                 let t_old = self.time;
                 let t_new = t_old + dt;
-                let p_new = self.load_and_rate(t_new)?.0;
+                load_p_into(
+                    &self.patterns,
+                    &uniform,
+                    ndf,
+                    &load_order,
+                    &load_pos,
+                    t_new,
+                    &mut p_new,
+                );
                 // TRBDF2 成功后才写入（失败时 None → 奇偶 / 历史不变）
                 let mut snap: Option<(Vec<f64>, Vec<f64>)> = None;
                 let s: RunStats = match integrator {
@@ -1133,7 +1188,15 @@ impl Session {
                                 algorithm,
                             )?
                         } else {
-                            let p_old = self.load_and_rate(t_old)?.0;
+                            load_p_into(
+                                &self.patterns,
+                                &uniform,
+                                ndf,
+                                &load_order,
+                                &load_pos,
+                                t_old,
+                                &mut p_old,
+                            );
                             ctx.run_hht(
                                 &mut self.domain,
                                 &p_new,
@@ -1264,8 +1327,7 @@ impl Session {
     ) -> Result<(), FeaError> {
         let ndf = self.domain.ndf;
         let order = self.domain.node_order();
-        let pos: std::collections::HashMap<Tag, usize> =
-            order.iter().enumerate().map(|(i, &tg)| (tg, i)).collect();
+        let pos: FxHashMap<Tag, usize> = order.iter().enumerate().map(|(i, &tg)| (tg, i)).collect();
         let terms = self.uniform_terms()?;
         // 克隆一份 Plain 模式（负载轻），使闭包不借用 self → 循环内可 `self.record_step()`
         let patterns = self.patterns.clone();
@@ -1442,5 +1504,41 @@ impl Session {
             )));
         }
         Ok(n.fixed[dof])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_p_into_matches_load_vectors_bitwise() {
+        let mut s = Session::new(1, 1).unwrap();
+        s.add_node(1, &[0.0]).unwrap();
+        s.add_node(2, &[1.0]).unwrap();
+        s.fix_node(1, &[0]).unwrap();
+        s.set_node_mass(2, &[1.5]).unwrap();
+        let p0 = s.plain_pattern(); // 默认 Linear{factor:1} → P(t) 随 t 变
+        s.nodal_load(p0, 2, vec![2.0]).unwrap();
+        s.add_uniform_excitation(0, Box::new(feajs_core::Constant::new(0.75)))
+            .unwrap();
+        let ndf = s.domain.ndf;
+        let order = s.domain.node_order();
+        let pos: FxHashMap<Tag, usize> = order.iter().enumerate().map(|(i, &tg)| (tg, i)).collect();
+        let terms = s.uniform_terms().unwrap();
+        for &t in &[0.0, 0.5, 2.25] {
+            let (p_ref, _) = load_vectors(&s.patterns, &terms, ndf, &order, &pos, t);
+            let mut p = Vec::new();
+            load_p_into(&s.patterns, &terms, ndf, &order, &pos, t, &mut p);
+            assert_eq!(p_ref.len(), p.len());
+            for g in 0..p.len() {
+                assert_eq!(p_ref[g].to_bits(), p[g].to_bits(), "t={t} g={g}");
+            }
+            // 复用缓冲再算一次仍一致
+            load_p_into(&s.patterns, &terms, ndf, &order, &pos, t, &mut p);
+            for g in 0..p.len() {
+                assert_eq!(p_ref[g].to_bits(), p[g].to_bits(), "reuse t={t} g={g}");
+            }
+        }
     }
 }

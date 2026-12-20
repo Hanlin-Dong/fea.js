@@ -27,7 +27,10 @@ pub struct ElasticBeamColumn2D {
     // 质量参数（M3-02）：rho = 质量密度（0 = 无质量），consistent = 一致质量（false = 集中，默认）
     rho: f64,
     consistent: bool,
-    // update() 缓存（查询 / 抗力用）
+    // update() 缓存（查询 / 抗力 / 切线用）
+    length: f64,
+    dir_c: f64,
+    dir_s: f64,
     basic_deformation: [f64; 3],
     basic_force: [f64; 3],
     force_global: [f64; NDOF],
@@ -35,22 +38,6 @@ pub struct ElasticBeamColumn2D {
     c_basic_deformation: [f64; 3],
     c_basic_force: [f64; 3],
     c_force_global: [f64; NDOF],
-}
-
-/// 2×2 旋转的 6×6 变换矩阵 `T`（`u_local = T u_global`）。
-fn transform_matrix(c: f64, s: f64) -> [[f64; NDOF]; NDOF] {
-    let mut t = [[0.0; NDOF]; NDOF];
-    t[0][0] = c;
-    t[0][1] = s;
-    t[1][0] = -s;
-    t[1][1] = c;
-    t[2][2] = 1.0;
-    t[3][3] = c;
-    t[3][4] = s;
-    t[4][3] = -s;
-    t[4][4] = c;
-    t[5][5] = 1.0;
-    t
 }
 
 /// `u_local = T d`
@@ -102,6 +89,9 @@ impl ElasticBeamColumn2D {
             pdelta: false,
             rho: 0.0,
             consistent: false,
+            length: 0.0,
+            dir_c: 0.0,
+            dir_s: 0.0,
             basic_deformation: [0.0; 3],
             basic_force: [0.0; 3],
             force_global: [0.0; NDOF],
@@ -141,14 +131,6 @@ impl ElasticBeamColumn2D {
             )));
         }
         Ok((l, dx / l, dy / l))
-    }
-
-    fn node_disp(&self, ctx: &ElemCtx, tag: Tag) -> Result<[f64; 3], FeaError> {
-        let n = ctx
-            .nodes
-            .get(&tag)
-            .ok_or(FeaError::NotFound { kind: "node", tag })?;
-        Ok([n.disp[0], n.disp[1], n.disp[2]])
     }
 
     /// 局部刚度 `k_l`（6×6，Euler–Bernoulli）。
@@ -231,6 +213,9 @@ impl Clone for ElasticBeamColumn2D {
             pdelta: self.pdelta,
             rho: self.rho,
             consistent: self.consistent,
+            length: self.length,
+            dir_c: self.dir_c,
+            dir_s: self.dir_s,
             basic_deformation: self.basic_deformation,
             basic_force: self.basic_force,
             force_global: self.force_global,
@@ -260,10 +245,32 @@ impl Element for ElasticBeamColumn2D {
 
     fn update(&mut self, ctx: &mut ElemCtx) -> Result<(), FeaError> {
         self.require_frame(ctx)?;
-        let (l, c, s) = self.geometry(ctx)?;
-        let ui = self.node_disp(ctx, self.i)?;
-        let uj = self.node_disp(ctx, self.j)?;
-        let d = [ui[0], ui[1], ui[2], uj[0], uj[1], uj[2]];
+        // M3-08：一次查表取两节点（几何 + 位移），并缓存 (l, c, s) 供 tangent_stiff 复用
+        let ni = ctx.nodes.get(&self.i).ok_or(FeaError::NotFound {
+            kind: "node",
+            tag: self.i,
+        })?;
+        let nj = ctx.nodes.get(&self.j).ok_or(FeaError::NotFound {
+            kind: "node",
+            tag: self.j,
+        })?;
+        let dx = nj.coords[0] - ni.coords[0];
+        let dy = nj.coords[1] - ni.coords[1];
+        let l = (dx * dx + dy * dy).sqrt();
+        if l <= 0.0 {
+            return Err(FeaError::bad_args(format!(
+                "ElasticBeamColumn2D {}: zero length (nodes {} and {} at the same point)",
+                self.tag, self.i, self.j
+            )));
+        }
+        let c = dx / l;
+        let s = dy / l;
+        self.length = l;
+        self.dir_c = c;
+        self.dir_s = s;
+        let d = [
+            ni.disp[0], ni.disp[1], ni.disp[2], nj.disp[0], nj.disp[1], nj.disp[2],
+        ];
         let ul = to_local(c, s, &d);
 
         let delta = ul[3] - ul[0];
@@ -303,7 +310,12 @@ impl Element for ElasticBeamColumn2D {
 
     fn tangent_stiff(&mut self, ctx: &mut ElemCtx, out: &mut Matrix) -> Result<(), FeaError> {
         self.require_frame(ctx)?;
-        let (l, c, s) = self.geometry(ctx)?;
+        // update 之后复用缓存的 (l, c, s)（M3-08：省 2 次节点查找）；未 update 过则现算
+        let (l, c, s) = if self.length > 0.0 {
+            (self.length, self.dir_c, self.dir_s)
+        } else {
+            self.geometry(ctx)?
+        };
         if out.rows() != NDOF || out.cols() != NDOF {
             return Err(FeaError::bad_args(format!(
                 "ElasticBeamColumn2D {}: tangent_stiff expects a {NDOF}x{NDOF} matrix, got {}x{}",
@@ -313,28 +325,53 @@ impl Element for ElasticBeamColumn2D {
             )));
         }
         let k = self.k_local(l);
-        let t = transform_matrix(c, s);
-        // kt = k · T
+        // kt = k · T；K_g = Tᵀ · kt（M3-08：按 T 的稀疏结构只累加非零列/行项，
+        // 求和顺序与原 6×6 全乘（p = 0..6，跳过 0 项）逐位一致）
         let mut kt = [[0.0f64; NDOF]; NDOF];
         for a in 0..NDOF {
-            for b in 0..NDOF {
-                let mut sum = 0.0;
-                for p in 0..NDOF {
-                    sum += k[a][p] * t[p][b];
-                }
-                kt[a][b] = sum;
-            }
+            let row = &k[a];
+            let mut s0 = 0.0;
+            s0 += row[0] * c;
+            s0 += row[1] * (-s);
+            let mut s1 = 0.0;
+            s1 += row[0] * s;
+            s1 += row[1] * c;
+            let mut s2 = 0.0;
+            s2 += row[2] * 1.0;
+            let mut s3 = 0.0;
+            s3 += row[3] * c;
+            s3 += row[4] * (-s);
+            let mut s4 = 0.0;
+            s4 += row[3] * s;
+            s4 += row[4] * c;
+            let mut s5 = 0.0;
+            s5 += row[5] * 1.0;
+            kt[a] = [s0, s1, s2, s3, s4, s5];
         }
-        // K_g = Tᵀ · (k · T)
         out.zero();
-        for a in 0..NDOF {
-            for b in 0..NDOF {
-                let mut sum = 0.0;
-                for p in 0..NDOF {
-                    sum += t[p][a] * kt[p][b];
-                }
-                out[a][b] = sum;
-            }
+        for b in 0..NDOF {
+            let mut s0 = 0.0;
+            s0 += c * kt[0][b];
+            s0 += (-s) * kt[1][b];
+            let mut s1 = 0.0;
+            s1 += s * kt[0][b];
+            s1 += c * kt[1][b];
+            let mut s2 = 0.0;
+            s2 += 1.0 * kt[2][b];
+            let mut s3 = 0.0;
+            s3 += c * kt[3][b];
+            s3 += (-s) * kt[4][b];
+            let mut s4 = 0.0;
+            s4 += s * kt[3][b];
+            s4 += c * kt[4][b];
+            let mut s5 = 0.0;
+            s5 += 1.0 * kt[5][b];
+            out[0][b] = s0;
+            out[1][b] = s1;
+            out[2][b] = s2;
+            out[3][b] = s3;
+            out[4][b] = s4;
+            out[5][b] = s5;
         }
         if self.pdelta {
             let h = [s, -c, 0.0, -s, c, 0.0];
@@ -443,10 +480,10 @@ mod tests {
     #![allow(clippy::needless_range_loop)]
     use super::*;
     use feajs_core::Node;
-    use std::collections::HashMap;
+    use feajs_core::NodeMap;
 
-    fn nodes(x2: f64, y2: f64) -> HashMap<Tag, Node> {
-        let mut m = HashMap::new();
+    fn nodes(x2: f64, y2: f64) -> NodeMap {
+        let mut m = NodeMap::default();
         m.insert(1, Node::new(1, vec![0.0, 0.0], 3));
         m.insert(2, Node::new(2, vec![x2, y2], 3));
         m
@@ -457,7 +494,7 @@ mod tests {
         ElasticBeamColumn2D::new(1, 1, 2, 10.0, 30000.0, 100.0).unwrap()
     }
 
-    fn ctx_of(m: &mut HashMap<Tag, Node>) -> ElemCtx<'_> {
+    fn ctx_of(m: &mut NodeMap) -> ElemCtx<'_> {
         ElemCtx {
             nodes: m,
             ndm: 2,
@@ -671,7 +708,7 @@ mod tests {
 
     #[test]
     fn missing_node_is_not_found() {
-        let mut ns = HashMap::new();
+        let mut ns = NodeMap::default();
         ns.insert(1, Node::new(1, vec![0.0, 0.0], 3));
         let mut el = beam_2d();
         let mut ctx = ctx_of(&mut ns);

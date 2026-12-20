@@ -4,15 +4,18 @@
 //! 0.1 阶段用 `BTreeMap<Tag, …>`：按 tag 排序迭代（== plain 编号顺序），
 //! 足够小且可复现。M1 之后若性能需要再换 `slotmap`。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
-use crate::{Element, FeaError, Node, Tag};
+use crate::{Element, FeaError, FxHashMap, Node, Tag};
+
+/// 节点表（M3-08：FxHash；整数 tag 键的内部热表，顺序无关，迭代一律走 `node_order()`）。
+pub type NodeMap = FxHashMap<Tag, Node>;
 
 pub struct Domain {
     pub ndm: usize,
     pub ndf: usize,
-    /// 节点表（M3-04 起 `HashMap`：热路径按 tag 查节点是每步最大常数项；顺序无关，迭代一律走 `node_order()`）。
-    pub nodes: HashMap<Tag, Node>,
+    /// 节点表（M3-04 起 `HashMap`，M3-08 换 FxHash 以压低热路径查表常数）。
+    pub nodes: NodeMap,
     pub elements: BTreeMap<Tag, Box<dyn Element>>,
     /// 结构改动计数（增删节点/单元 → +1）。
     pub stamp: u64,
@@ -29,7 +32,7 @@ impl Domain {
         Ok(Self {
             ndm,
             ndf,
-            nodes: HashMap::new(),
+            nodes: NodeMap::default(),
             elements: BTreeMap::new(),
             stamp: 0,
         })

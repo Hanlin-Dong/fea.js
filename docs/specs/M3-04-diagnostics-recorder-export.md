@@ -127,5 +127,5 @@
 - `EnvelopeRecorder`、单元记录器更多字段（`basicForce` / `basicDeformation` / `force` / `sectionForce` / `sectionDeformation`）、多 dof 记录、每步自定义时间采样、文本/二进制 sink 抽象；
 - `systemMatrix` / `massMatrix` 二进制（ArrayBuffer）导出与 `writeSystemMatrix` 文件写（Node 端）；
 - 时程分段上下文（`TransientContext`）的局限：改固定 dof / 质量 / 单元参数后旧上下文不会自动报错（仅拓扑增删会 `badArgs`）→ 须重新 `new()`；
-- 性能：目标 native < 1 s / wasm < 1 s 尚未达到（实测 wasm 1.2–1.6 s）；下一步方向：`Domain` 改「按位置存节点（`Vec<Node>` + tag→idx 表）」消掉元素热路径的全部 HashMap 查表、缓存单元全局 dof 索引与单元矩阵缓冲、稀疏 LU 复用 symbolic（或 banded LU 分块）等 —— 预计可再降 2–3×；
+- 性能：M3-08 已实施部分优化（见 M3-08 spec：FxHash、单元 dof 映射缓存、跨步缓冲复用、带状 LU 复用缓冲/按行切片、段内荷载缓存、Truss/EB2D 热路径）——truss 中位 710 ms / frame 中位 649 ms（wasm release）；原「目标 native < 1 s / wasm < 1 s 未达」已更新为实现；后续方向（`Domain` 节点位置数组 + 元素 dof 视图、带状 LU 符号缓存等）见 `docs/specs/M3-08-performance.md` §5；
 - `HHT` / `TRBDF2`、`betaKinit` / `betaKcomm`、`numberer: "rcm"`、`constraints` 选项（仍按原计划暂缓）。
