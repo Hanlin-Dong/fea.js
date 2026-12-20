@@ -49,6 +49,21 @@ new LoadControl({ stepSize: 0.25 });  // 每步 t += 0.25
 - `ConstantSeries`：荷载恒定，每步都是同一个平衡解（常用于先加恒载再位移控制）。
 - 每步都不收敛 → 抛 `FeaError("convergence")` 并回滚，`t` 不前进。
 
+### `PlainPattern.eleLoad(el, opts)` — 单元荷载（2D 连续体）
+
+```js
+const p = m.plainPattern(new ConstantSeries());
+p.nodalLoad(n3, { fx: 1 });
+p.eleLoad(quad, { type: "bodyForce", values: [0, -1] });              // 单位体积力 [bx, by]
+p.eleLoad(quad, { type: "surfaceLoad", edge: 2, values: [0, -2] });   // 1-based 边号；全局面力（乘厚度）
+```
+
+- 等价节点荷载由单元换算（体荷载 `∫Nᵀ b dV`；边荷载 `∫Nᵀ t̄ dS`，2D 乘厚度；边 k = 局部节点 k→k+1，循环；
+  quad 1..4、tri31 1..3），追加到该 Plain 模式的节点荷载，因此与 `nodalLoad` 同样参与
+  `load_factor · series.factor_at(t)`、`loadConst`、`setTime`、位移控制。
+- `edge` 越界 / `values` 长度 ≠ `ndm` / `bodyForce` 带 `edge` / `surfaceLoad` 在 2D 带 `face` → `badArgs`；
+  非有限值 → `nonFinite`；不支持 `eleLoad` 的单元（`Truss` / 梁等）→ `unimplemented`。
+
 ## `DisplacementControl`
 
 ```js
@@ -95,7 +110,7 @@ const res = a.run(1);   // 跑 1 步
 
 任何失败（不收敛、求解奇异、状态确定错误）都会：
 
-1. 把节点位移、材料/截面状态、`time` 以及**所有单元查询结果**（`basicForce()` / `basicDeformation()` / `force()` / `sectionForce()` / `sectionDeformation()` / `axialForce()`）**回滚到上一收敛步**；
+1. 把节点位移、材料/截面状态、`time` 以及**所有单元查询结果**（`basicForce()` / `basicDeformation()` / `force()` / `sectionForce()` / `sectionDeformation()` / `axialForce()` / `stress()` / `strain()`）**回滚到上一收敛步**；
 2. 抛出 `FeaError`；
 3. 模型停留在「最后一个收敛步」，可以继续调 `a.run(...)`（换小步长 / 更多迭代）接着算。
 

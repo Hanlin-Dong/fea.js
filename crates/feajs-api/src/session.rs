@@ -10,12 +10,13 @@ use feajs_analysis::{
     TransientIntegrator, Trbdf2State,
 };
 use feajs_core::{
-    Domain, ElemCtx, FeaError, FxHashMap, Linear, Section2D, Tag, TimeSeries, UniaxialMaterial,
-    Vector,
+    Domain, ElemCtx, FeaError, FxHashMap, Linear, NDMaterial, Section2D, StressForm, Tag,
+    TimeSeries, UniaxialMaterial, Vector,
 };
 use feajs_elements::{
-    DispBeamColumn2D, ElasticBeamColumn2D, ElasticBeamColumn3D, ForceBeamColumn2D, IntegrationRule,
-    Linear3D, Truss, ZeroLengthSection,
+    check_quad_geometry, check_tri_geometry, DispBeamColumn2D, ElasticBeamColumn2D,
+    ElasticBeamColumn3D, ForceBeamColumn2D, FourNodeQuad, IntegrationRule, Linear3D, Tri31, Truss,
+    ZeroLengthSection,
 };
 use feajs_numerics::SolverKind;
 
@@ -52,6 +53,16 @@ pub fn coo_to_bytes(n: usize, trip: &[(usize, usize, f64)]) -> Result<Vec<u8>, F
 pub struct NodalLoad {
     pub node: Tag,
     pub values: Vec<f64>,
+}
+
+/// 单元荷载（M4-01）：`EleLoad` 在调用时换算为等价节点荷载并追加到所属 Plain 模式的 `loads`
+/// （因此自动参与 `load_factor · series.factor_at(t)`、`loadConst` 冻结、`load_p_into` 等全部路径）。
+#[derive(Clone, Debug, PartialEq)]
+pub enum EleLoad {
+    /// 体荷载：`values = [bx, by]`（2D；单位体积力）。
+    BodyForce { values: Vec<f64> },
+    /// 边荷载：`edge` = 1-based 边号（2D：1..=4 / 1..=3）；`values = [tx, ty]`（全局面力，2D 乘厚度）。
+    SurfaceLoad { edge: usize, values: Vec<f64> },
 }
 
 /// Plain 荷载模式：`P(t) = load_factor · series.factor_at(t) · p_load`。
@@ -621,6 +632,67 @@ impl Session {
         Ok(tag)
     }
 
+    /// 添加 `FourNodeQuad` 4 节点平面连续体单元（M4-01；要求 `ndm = 2, ndf ≥ 2`；自动分配 tag）。
+    ///
+    /// `thickness > 0`；`form = PlaneStress | PlaneStrain`（`ThreeD` → `badArgs`）；`material` 为母本
+    /// （如 `ElasticIsotropic`），单元按 `clone_for_form(form)` 克隆并按 4 个 Gauss 点各持一份独立状态。
+    /// 节点须存在且按逆时针（CCW）编号（`detJ > 0` 于全部 Gauss 点），否则 `badArgs`。
+    pub fn add_four_node_quad(
+        &mut self,
+        nodes: [Tag; 4],
+        thickness: f64,
+        form: StressForm,
+        material: Box<dyn NDMaterial>,
+    ) -> Result<Tag, FeaError> {
+        let (ndm, ndf) = (self.domain.ndm, self.domain.ndf);
+        if ndm != 2 || !(2..=6).contains(&ndf) {
+            return Err(FeaError::bad_args(format!(
+                "FourNodeQuad requires ndm=2 and ndf in 2..=6 (model has ndm={ndm}, ndf={ndf})"
+            )));
+        }
+        let tag = self.next_elem_tag;
+        let mut coords = [[0.0f64; 2]; 4];
+        for (i, &nt) in nodes.iter().enumerate() {
+            let n = self.domain.node(nt)?;
+            coords[i] = [n.coords[0], n.coords[1]];
+        }
+        check_quad_geometry(tag, &coords)?;
+        let el = FourNodeQuad::new(tag, nodes, thickness, form, material, ndm, ndf)?;
+        self.domain.add_element(Box::new(el))?;
+        self.next_elem_tag += 1;
+        Ok(tag)
+    }
+
+    /// 添加 `Tri31` 3 节点常应变三角形连续体单元（M4-01；要求 `ndm = 2, ndf ≥ 2`；自动分配 tag）。
+    ///
+    /// `thickness > 0`；`form = PlaneStress | PlaneStrain`；`material` 为母本；节点须按逆时针 CCW
+    /// 编号（有向面积 `> 0`），否则 `badArgs`；单积分点一份独立材料状态。
+    pub fn add_tri31(
+        &mut self,
+        nodes: [Tag; 3],
+        thickness: f64,
+        form: StressForm,
+        material: Box<dyn NDMaterial>,
+    ) -> Result<Tag, FeaError> {
+        let (ndm, ndf) = (self.domain.ndm, self.domain.ndf);
+        if ndm != 2 || !(2..=6).contains(&ndf) {
+            return Err(FeaError::bad_args(format!(
+                "Tri31 requires ndm=2 and ndf in 2..=6 (model has ndm={ndm}, ndf={ndf})"
+            )));
+        }
+        let tag = self.next_elem_tag;
+        let mut coords = [[0.0f64; 2]; 3];
+        for (i, &nt) in nodes.iter().enumerate() {
+            let n = self.domain.node(nt)?;
+            coords[i] = [n.coords[0], n.coords[1]];
+        }
+        check_tri_geometry(tag, &coords)?;
+        let el = Tri31::new(tag, nodes, thickness, form, material, ndm, ndf)?;
+        self.domain.add_element(Box::new(el))?;
+        self.next_elem_tag += 1;
+        Ok(tag)
+    }
+
     /// 新建一个 Plain 荷载模式（默认时间序列 `Linear{factor:1}`），返回其下标。
     pub fn plain_pattern(&mut self) -> usize {
         self.plain_pattern_with(Box::new(Linear::default()))
@@ -742,6 +814,70 @@ impl Session {
             .ok_or_else(|| FeaError::bad_args(format!("unknown pattern {pattern}")))?
             .loads
             .push(NodalLoad { node, values });
+        Ok(())
+    }
+
+    /// 在某个 Plain 模式上加单元荷载（M4-01 `eleLoad`）：`EleLoad::BodyForce` / `SurfaceLoad`。
+    ///
+    /// 等价节点荷载由单元换算（`∫Nᵀ f dV` / `∫Nᵀ t dS`，2D 已乘厚度）并立即追加为该模式下的节点荷载
+    /// 条目（每个单元节点一条 `NodalLoad`），因此与 `nodal_load` 完全同路：`load_factor · series.factor_at(t)`、
+    /// `loadConst` 冻结、`loadAndRate` / `load_p_into` / 位移控制全部一致生效。
+    /// 模式不存在 → `badArgs`；单元不存在 → `notFound`；值长度 ≠ ndm / 边号越界 → `badArgs`；
+    /// 非有限值 → `nonFinite`；不支持 `eleLoad` 的单元 → `unimplemented`。
+    pub fn ele_load(
+        &mut self,
+        pattern: usize,
+        element: Tag,
+        load: EleLoad,
+    ) -> Result<(), FeaError> {
+        if pattern >= self.patterns.len() {
+            return Err(FeaError::bad_args(format!("unknown pattern {pattern}")));
+        }
+        let entries: Vec<(Tag, Vec<f64>)> = {
+            let Domain {
+                nodes,
+                elements,
+                ndm,
+                ndf,
+                ..
+            } = &mut self.domain;
+            let (ndm_v, ndf_v) = (*ndm, *ndf);
+            let el = elements.get(&element).ok_or(FeaError::NotFound {
+                kind: "element",
+                tag: element,
+            })?;
+            let ctx = ElemCtx {
+                nodes,
+                ndm: ndm_v,
+                ndf: ndf_v,
+            };
+            let f = match &load {
+                EleLoad::BodyForce { values } => el.body_force_load(&ctx, values)?,
+                EleLoad::SurfaceLoad { edge, values } => el.surface_load(&ctx, *edge, values)?,
+            };
+            let tags = el.node_tags();
+            if f.len() != tags.len() * ndf_v {
+                return Err(FeaError::Other(format!(
+                    "eleLoad: element {element} ({}) returned {} equivalent nodal forces, expected {}",
+                    el.type_name(),
+                    f.len(),
+                    tags.len() * ndf_v
+                )));
+            }
+            let mut entries = Vec::with_capacity(tags.len());
+            for (i, &tag) in tags.iter().enumerate() {
+                let mut values = vec![0.0f64; ndf_v];
+                for (d, v) in values.iter_mut().enumerate() {
+                    *v = f[i * ndf_v + d];
+                }
+                entries.push((tag, values));
+            }
+            entries
+        };
+        let pat = &mut self.patterns[pattern];
+        for (node, values) in entries {
+            pat.loads.push(NodalLoad { node, values });
+        }
         Ok(())
     }
 
@@ -1445,6 +1581,28 @@ impl Session {
         })
     }
 
+    /// 连续体单元各积分点应力（M4-01：2D 每点 `[σ11, σ22, τ12]` 展平）；非连续体单元 → `unimplemented`。
+    pub fn element_stress(&self, tag: Tag) -> Result<Vec<f64>, FeaError> {
+        let el = self.domain.elements.get(&tag).ok_or(FeaError::NotFound {
+            kind: "element",
+            tag,
+        })?;
+        el.stress().ok_or_else(|| {
+            FeaError::Unimplemented(format!("element {tag} ({}) has no stress", el.type_name()))
+        })
+    }
+
+    /// 连续体单元各积分点应变（M4-01：2D 每点 `[ε11, ε22, γ12]` 展平）；非连续体单元 → `unimplemented`。
+    pub fn element_strain(&self, tag: Tag) -> Result<Vec<f64>, FeaError> {
+        let el = self.domain.elements.get(&tag).ok_or(FeaError::NotFound {
+            kind: "element",
+            tag,
+        })?;
+        el.strain().ok_or_else(|| {
+            FeaError::Unimplemented(format!("element {tag} ({}) has no strain", el.type_name()))
+        })
+    }
+
     /// 单元的全局节点力向量（`K_e d`，长度 `2·ndf`；仅前 `ndm` 个平动分量非零）。
     ///
     /// 对 `Truss`：`[−N c; +N c]`（与 `axialForce()` 同状态）。
@@ -1510,6 +1668,8 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use feajs_core::Constant;
+    use feajs_materials::ElasticIsotropic;
 
     #[test]
     fn load_p_into_matches_load_vectors_bitwise() {
@@ -1538,6 +1698,148 @@ mod tests {
             load_p_into(&s.patterns, &terms, ndf, &order, &pos, t, &mut p);
             for g in 0..p.len() {
                 assert_eq!(p_ref[g].to_bits(), p[g].to_bits(), "reuse t={t} g={g}");
+            }
+        }
+    }
+
+    /// M4-01：`eleLoad`（bodyForce + surfaceLoad）换算成 Plain 模式节点荷载后，
+    /// `load_p_into`（transient 热路径）与 `load_vectors` 逐位一致，且冻结/缩放语义与节点荷载一致。
+    #[test]
+    fn load_p_into_matches_load_vectors_bitwise_with_ele_loads() {
+        let mut s = Session::new(2, 2).unwrap();
+        for (i, (x, y)) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+            .into_iter()
+            .enumerate()
+        {
+            s.add_node((i + 1) as i32, &[x, y]).unwrap();
+        }
+        let quad = s
+            .add_four_node_quad(
+                [1, 2, 3, 4],
+                2.0,
+                StressForm::PlaneStress,
+                Box::new(ElasticIsotropic::new(1000.0, 0.3).unwrap()),
+            )
+            .unwrap();
+        let p0 = s.plain_pattern(); // Linear
+        s.ele_load(
+            p0,
+            quad,
+            EleLoad::BodyForce {
+                values: vec![1.0, -0.5],
+            },
+        )
+        .unwrap();
+        s.ele_load(
+            p0,
+            quad,
+            EleLoad::SurfaceLoad {
+                edge: 2,
+                values: vec![0.3, -0.7],
+            },
+        )
+        .unwrap();
+        s.nodal_load(p0, 2, vec![0.25, -0.4]).unwrap();
+        let p1 = s.plain_pattern_with(Box::new(Constant::new(1.5)));
+        s.ele_load(
+            p1,
+            quad,
+            EleLoad::SurfaceLoad {
+                edge: 4,
+                values: vec![-0.2, 0.6],
+            },
+        )
+        .unwrap();
+        let ndf = s.domain.ndf;
+        let order = s.domain.node_order();
+        let pos: FxHashMap<Tag, usize> = order.iter().enumerate().map(|(i, &tg)| (tg, i)).collect();
+        let terms = s.uniform_terms().unwrap();
+        let check = |s: &Session, t: f64| {
+            let (p_ref, dp_ref) = load_vectors(&s.patterns, &terms, ndf, &order, &pos, t);
+            let mut p = Vec::new();
+            load_p_into(&s.patterns, &terms, ndf, &order, &pos, t, &mut p);
+            assert_eq!(p_ref.len(), p.len());
+            for g in 0..p.len() {
+                assert_eq!(p_ref[g].to_bits(), p[g].to_bits(), "eleLoad t={t} g={g}");
+            }
+            (p_ref, dp_ref)
+        };
+        for &t in &[0.0, 0.5, 2.25] {
+            check(&s, t);
+        }
+        // 冻结后仍逐位一致，且 dP/dt = 0
+        s.set_time(0.75).unwrap();
+        s.load_const(None).unwrap();
+        for &t in &[0.75, 3.0] {
+            let (_, dp) = check(&s, t);
+            assert!(dp.iter().all(|&v| v == 0.0));
+        }
+        // 与等价的显式 nodal_load 模型比较（bodyForce 矩形 → 每节点 (t·A/4)·b = (0.5,-0.25)；
+        // edge2 → 节点 2,3 各 t·L/2·t̄ = (0.3,-0.7)；另加节点 2 的 nodal (0.25,-0.4)）
+        let mut s3 = Session::new(2, 2).unwrap();
+        let mut s4 = Session::new(2, 2).unwrap();
+        for (i, (x, y)) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+            .into_iter()
+            .enumerate()
+        {
+            s3.add_node((i + 1) as i32, &[x, y]).unwrap();
+            s4.add_node((i + 1) as i32, &[x, y]).unwrap();
+        }
+        s3.add_four_node_quad(
+            [1, 2, 3, 4],
+            2.0,
+            StressForm::PlaneStress,
+            Box::new(ElasticIsotropic::new(1000.0, 0.3).unwrap()),
+        )
+        .unwrap();
+        let p3 = s3.plain_pattern_with(Box::new(Constant::new(1.5)));
+        s3.ele_load(
+            p3,
+            quad,
+            EleLoad::BodyForce {
+                values: vec![1.0, -0.5],
+            },
+        )
+        .unwrap();
+        s3.ele_load(
+            p3,
+            quad,
+            EleLoad::SurfaceLoad {
+                edge: 2,
+                values: vec![0.3, -0.7],
+            },
+        )
+        .unwrap();
+        s3.nodal_load(p3, 2, vec![0.25, -0.4]).unwrap();
+        let p4 = s4.plain_pattern_with(Box::new(Constant::new(1.5)));
+        for n in 1..=4 {
+            s4.nodal_load(p4, n, vec![0.5, -0.25]).unwrap();
+        }
+        for n in [2, 3] {
+            s4.nodal_load(p4, n, vec![0.3, -0.7]).unwrap();
+        }
+        s4.nodal_load(p4, 2, vec![0.25, -0.4]).unwrap();
+        let order4 = s4.domain.node_order();
+        let pos4: FxHashMap<Tag, usize> =
+            order4.iter().enumerate().map(|(i, &tg)| (tg, i)).collect();
+        let terms4 = s4.uniform_terms().unwrap();
+        let order3 = s3.domain.node_order();
+        let pos3: FxHashMap<Tag, usize> =
+            order3.iter().enumerate().map(|(i, &tg)| (tg, i)).collect();
+        let terms3 = s3.uniform_terms().unwrap();
+        for &t in &[0.0, 0.5, 2.25] {
+            let mut a = Vec::new();
+            let mut b = Vec::new();
+            load_p_into(&s3.patterns, &terms3, ndf, &order3, &pos3, t, &mut a);
+            load_p_into(&s4.patterns, &terms4, ndf, &order4, &pos4, t, &mut b);
+            assert_eq!(a.len(), b.len());
+            for g in 0..a.len() {
+                assert!(
+                    (a[g] - b[g]).abs() < 1e-14,
+                    "t={t} g={g}: {} vs {}",
+                    a[g],
+                    b[g]
+                );
             }
         }
     }

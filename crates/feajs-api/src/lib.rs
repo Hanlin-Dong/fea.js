@@ -6,8 +6,8 @@
 pub mod session;
 
 pub use session::{
-    coo_to_bytes, Envelope, NodalLoad, NodeResponse, PlainPattern, Recorder, RecorderSpec, Session,
-    SystemMatrix, UniformExcitation,
+    coo_to_bytes, EleLoad, Envelope, NodalLoad, NodeResponse, PlainPattern, Recorder, RecorderSpec,
+    Session, SystemMatrix, UniformExcitation,
 };
 
 // 静力算法 / 积分器（M2-02 / M2-03）；动力时程（M3-01）
@@ -19,5 +19,6 @@ pub use feajs_analysis::{
 // 时间序列（M1 静力用）
 pub use feajs_core::{Constant, Linear, Path, TimeSeries, Trig};
 
-// 梁积分规则（M2-04）
-pub use feajs_elements::{IntegrationRule, Linear3D};
+// 梁积分规则（M2-04）与 2D 连续体单元（M4-01）
+pub use feajs_core::{NDMaterial, StressForm};
+pub use feajs_elements::{FourNodeQuad, IntegrationRule, Linear3D, Tri31};

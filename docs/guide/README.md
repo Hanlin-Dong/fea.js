@@ -10,14 +10,13 @@
 | [getting-started.md](getting-started.md) | 安装、import、第一个模型（跑通 Example 1.1） |
 | [concepts.md](concepts.md) | 核心概念：`ndm`/`ndf`、dof、tag、状态提交、错误模型、数值约定 |
 | [api-model.md](api-model.md) | `Model` · `Node` |
-| [api-materials.md](api-materials.md) | `Elastic` · `Steel01` · `Concrete01` |
-| [api-elements.md](api-elements.md) | `Truss` · `ElasticBeamColumn2D` · `DispBeamColumn2D` · `ZeroLengthSection` · `FiberSection`/`RectPatch`/`CircPatch`/`StraightLayer` · `Legendre`/`Lobatto` · `ElementRef` |
-| [api-analysis.md](api-analysis.md) | `analysis("static")` · `Analysis.run()` · solvers · 结果读取 |
+| [api-materials.md](api-materials.md) | `Elastic` · `ElasticIsotropic` · `Steel01` · `Concrete01` |
+| [api-elements.md](api-elements.md) | `Truss` · `ElasticBeamColumn2D` · `DispBeamColumn2D` · `ZeroLengthSection` · `FourNodeQuad` / `Tri31` · `FiberSection`/`RectPatch`/`CircPatch`/`StraightLayer` · `Legendre`/`Lobatto` · `ElementRef` |
+| [api-analysis.md](api-analysis.md) | `analysis("static")` · `Analysis.run()` · solvers · `eleLoad` · 结果读取 |
 | [examples.md](examples.md) | 可运行示例与预期输出 |
 
-**当前覆盖范围**：**M1 · M2 · M3 完成**（`v0.1.0-dev`）—— 线弹性静力（2D/3D `Truss`、`ElasticBeamColumn2D`、`ElasticBeamColumn3D`）· 非线性静力（`Steel01`/`Steel02`/`ElasticPP`/`Concrete01`/`Concrete02` + 纤维截面 + `NewtonRaphson`/`ModifiedNewton` + `DisplacementControl` + `DispBeamColumn2D`/`ForceBeamColumn2D`/`ZeroLengthSection` + `PDelta2D`）· 动力时程（`Newmark` / `HHT` / `TRBDF2`、节点/单元质量、`rayleigh`（4 项）、`uniformExcitation`、`Path`/`Trig`、`loadConst`/`setTime`）· 诊断与记录（`a.iterations()`/`a.testNorms()`/`a.time`、`recorder`、`envelopeRecorder`、`massMatrix()`、二进制矩阵 `systemMatrix({binary:true})`/`massMatrix({binary:true})`）。里程碑报告：[`../MILESTONE-M1.md`](../MILESTONE-M1.md) · [`../MILESTONE-M2.md`](../MILESTONE-M2.md) · [`../MILESTONE-M3.md`](../MILESTONE-M3.md)。
-连续体（M4）、插件 / JSON（M6）、更多 recorder 字段等在后续里程碑加入。
-别的类（连续体、JSON、插件）在后续里程碑加入；文档里会标 `M4+` / `M6`。
+**当前覆盖范围**：**M1 · M2 · M3 完成 + M4-01（2D 连续体）**（`v0.1.0-dev`）—— 线弹性静力（2D/3D `Truss`、`ElasticBeamColumn2D`、`ElasticBeamColumn3D`）· 非线性静力（`Steel01`/`Steel02`/`ElasticPP`/`Concrete01`/`Concrete02` + 纤维截面 + `NewtonRaphson`/`ModifiedNewton` + `DisplacementControl` + `DispBeamColumn2D`/`ForceBeamColumn2D`/`ZeroLengthSection` + `PDelta2D`）· 2D 连续体（`ElasticIsotropic` + `FourNodeQuad` / `Tri31` + `eleLoad` 体/边荷载 + `stress()/strain()`）· 动力时程（`Newmark` / `HHT` / `TRBDF2`、节点/单元质量、`rayleigh`（4 项）、`uniformExcitation`、`Path`/`Trig`、`loadConst`/`setTime`）· 诊断与记录（`a.iterations()`/`a.testNorms()`/`a.time`、`recorder`、`envelopeRecorder`、`massMatrix()`、二进制矩阵 `systemMatrix({binary:true})`/`massMatrix({binary:true})`）。里程碑报告：[`../MILESTONE-M1.md`](../MILESTONE-M1.md) · [`../MILESTONE-M2.md`](../MILESTONE-M2.md) · [`../MILESTONE-M3.md`](../MILESTONE-M3.md)。
+3D 实体 / 壳 / 插件 / JSON（M6）等在后续里程碑加入。
 
 **版本**：
 

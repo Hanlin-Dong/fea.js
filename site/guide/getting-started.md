@@ -87,10 +87,10 @@ const el = m.addElement(new Truss({ i: n1, j: n2, A: 2, material: new Elastic({ 
 | 方面 | 支持 |
 |---|---|
 | 模型维度 | 2D / 3D；`ndm` 1–3、`ndf` 1–6（按单元要求选择） |
-| 单元 | `Truss` · `ElasticBeamColumn2D` · `ElasticBeamColumn3D` · `ZeroLengthSection` · `DispBeamColumn2D` · `ForceBeamColumn2D` |
-| 材料 | `Elastic` · `Steel01` · `Steel02` · `ElasticPP` · `Concrete01` · `Concrete02` |
+| 单元 | `Truss` · `ElasticBeamColumn2D` · `ElasticBeamColumn3D` · `ZeroLengthSection` · `DispBeamColumn2D` · `ForceBeamColumn2D` · `FourNodeQuad` · `Tri31` |
+| 材料 | `Elastic` · `ElasticIsotropic` · `Steel01` · `Steel02` · `ElasticPP` · `Concrete01` · `Concrete02` |
 | 截面 | `FiberSection` + `RectPatch` / `CircPatch` / `StraightLayer`；积分 `Legendre` / `Lobatto` |
-| 分析 | 静力：`LoadControl` / `DisplacementControl`；`Linear` / `NewtonRaphson` / `ModifiedNewton` |
-| 结果 | `node.disp()` · `m.reactions()` · `m.systemMatrix()` · `ElementRef` 查询（`axialForce` / `force` / `basicForce` / `basicDeformation` / `sectionForce` / `sectionDeformation`） |
+| 分析 | 静力：`LoadControl` / `DisplacementControl`；`Linear` / `NewtonRaphson` / `ModifiedNewton`；单元荷载 `eleLoad`（体/边） |
+| 结果 | `node.disp()` · `m.reactions()` · `m.systemMatrix()` · `ElementRef` 查询（`axialForce` / `force` / `basicForce` / `basicDeformation` / `sectionForce` / `sectionDeformation` / `stress` / `strain`） |
 
 下一步：[核心概念](concepts.md) · [API 参考](model.md) · [示例集合](examples.md)

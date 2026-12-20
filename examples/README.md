@@ -23,6 +23,8 @@
 | [`hht_trbdf2_rayleigh.js`](hht_trbdf2_rayleigh.js) | **M3-05** · 积分器对比：`HHT({ alpha: 0.9 })` / `TRBDF2()` vs `Newmark()` + Rayleigh 4 项（αM / βK / βKinit / βKcomm；SDOF，dt=0.05，40 步） | `tests/js/l3_integrators.test.ts` | `tests/golden/L3_integrators.json` |
 | [`envelope_export.js`](envelope_export.js) | **M3-06** · `envelopeRecorder`（`max/min/absMax` + 首次时刻，节点 & 单元轴力）+ 二进制矩阵导出 `systemMatrix({ binary: true })` / `massMatrix({ binary: true })`（ArrayBuffer，COO） | `tests/js/l3_envelope_export.test.ts` | —（字节布局自洽） |
 | [`element_mass_3d_fiber.js`](element_mass_3d_fiber.js) | **M3-07** · 单元质量补全：`ElasticBeamColumn3D` 悬臂（`rho` 集中 / 一致首步表）+ 纤维梁 `DispBeamColumn2D` / `ForceBeamColumn2D`（`rho` 集中 / 一致，响应一致） | `tests/js/l3_element_mass_completion.test.ts` | `tests/golden/L3_element_mass_completion.json` |
+| [`example6_1_solid_beam.js`](example6_1_solid_beam.js) | **M4-01** · Example 6.1 · 2D 实体简支梁：`FourNodeQuad`（8×2，`PlaneStrain`）+ `ElasticIsotropic` + `ConstantSeries` 节点荷载 | `tests/js/l4_continuum_2d.test.ts` | `tests/golden/L4_continuum_2d.json` |
+| [`continuum_eleload.js`](continuum_eleload.js) | **M4-01** · 2D 连续体 `eleLoad`（quad `bodyForce` + tri31 `surfaceLoad`）+ `stress()/strain()` | `tests/js/l4_continuum_2d.test.ts` | `tests/golden/L4_continuum_2d.json` |
 
 ## 运行
 
@@ -50,6 +52,8 @@ node examples/diagnostics_recorder.js
 node examples/hht_trbdf2_rayleigh.js
 node examples/envelope_export.js
 node examples/element_mass_3d_fiber.js
+node examples/example6_1_solid_beam.js
+node examples/continuum_eleload.js
 ```
 
 ## 预期输出
@@ -194,4 +198,29 @@ step      u        N(σ)      t=荷载因子
   60  -5.0000e-3   -3.416667   -3.416667
   76   3.0000e-3    0.000000    0.000000
 total steps = 76; final u = 0.003, N = 0
+```
+
+```
+$ node examples/example6_1_solid_beam.js
+run(1): ok=true steps=1 iterations=[1]
+bottom centre (node 5) disp : [1.045290e-2, -3.235626e-2]
+top centre    (node 23) disp : [1.045290e-2, -3.235861e-2]
+reaction sum (all nodes)       : [-4.198031e-16, 2.000000e+0]  (total load = [0, -2])
+R at pin node 1                : [-9.270362e-15, 1.000000e+0]
+R at roller node 9            : [1.536965e-15, 1.000000e+0]
+element 1 GP0 stress [s11,s22,t12]: [8.791108e-2, -2.908244e-1, -1.355968e-1]
+element 1 GP0 strain [e11,e22,g12]: [1.732993e-4, -3.001201e-4, -3.389921e-4]
+```
+
+```
+$ node examples/continuum_eleload.js
+FourNodeQuad bodyForce:
+  node 3 disp      : [1.167273e-3, -4.968283e-5]
+  el.stress() GP0  : [8.142229e-1, 2.007370e-1, -4.570254e-2]
+  el.strain() GP0  : [7.540018e-4, -4.352986e-5, -1.188266e-4]
+
+Tri31 surfaceLoad (edge 2 + edge 3):
+  node 3 disp      : [-2.220665e-4, 5.234597e-4]
+  el.stress()      : [-6.708204e-1, 3.222136e-1, -8.541020e-2]
+  el.strain()      : [-7.674845e-4, 5.234597e-4, -2.220665e-4]
 ```

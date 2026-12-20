@@ -3,14 +3,15 @@
 材料对象是**可复用的规格**：同一个实例可以传给多个单元 / 截面的多个 patch/layer（内部各自独立演化状态）。
 
 ```js
-import { Elastic, Steel01, Steel02, ElasticPP, Concrete01, Concrete02 } from "fea.js";
+import { Elastic, ElasticIsotropic, Steel01, Steel02, ElasticPP, Concrete01, Concrete02 } from "fea.js";
 ```
 
 所有材料的共同约定：
 
 - 全部参数必须是有限数：`NaN` / `Infinity` → `FeaError("nonFinite")`；越界 → `FeaError("badArgs")`。
 - 每个类都有 `kind` getter（如 `"Steel01"`）与各参数字段的只读 getter。
-- 可作为 `Truss` 的 `material`，也可作为 `FiberSection` 的 `RectPatch` / `CircPatch` / `StraightLayer` 的 `material`。
+- 单轴材料（`Elastic` / `Steel01` / `Steel02` / `ElasticPP` / `Concrete01` / `Concrete02`）可作为 `Truss` 的 `material`，也可作为 `FiberSection` 的 `RectPatch` / `CircPatch` / `StraightLayer` 的 `material`。
+- 连续体材料（`ElasticIsotropic`）作为 `FourNodeQuad` / `Tri31` 的 `material`（见[单元](elements.md)）。
 
 ---
 
@@ -25,6 +26,21 @@ new Elastic({ E: 29000 });
 | `E` | `> 0` | 弹性模量 |
 
 `σ = E·ε`，切线恒为 `E`。
+
+## `ElasticIsotropic` — 线弹性各向同性连续体材料
+
+```js
+new ElasticIsotropic({ E: 1000, nu: 0.25 });
+```
+
+| 选项 | 约束 | 说明 |
+|---|---|---|
+| `E` | `> 0` | 弹性模量 |
+| `nu` | `−1 < nu < 0.5` | 泊松比 |
+
+getters：`E` · `nu` · `kind = "ElasticIsotropic"`。用于 2D 连续体单元（`FourNodeQuad` / `Tri31`）：按单元选项
+`type`（`"PlaneStress"` / `"PlaneStrain"`）自动使用对应应力形式（3 分量 `[ε11, ε22, γ12]`，工程剪应变）。
+每个单元/积分点持有一份独立材料状态。
 
 ## `Steel01` — 双线性随动硬化钢
 

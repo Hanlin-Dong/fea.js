@@ -131,6 +131,23 @@ const r = a.run(1);   // 受控 dof 位移 +2e-5；r.time = 荷载因子（≈ �
 > 示例：`examples/moment_curvature.js`（纤维截面 + `ZeroLengthSection` + 轴压 + 30 步 DC）。
 > 完整公式见 [`docs/specs/M2-03-fiber-section-moment-curvature.md`](../specs/M2-03-fiber-section-moment-curvature.md) §4。
 
+### `PlainPattern.eleLoad(elRef, opts)` — 单元荷载（**M4-01**）
+
+```js
+const p = m.plainPattern(new ConstantSeries());
+p.nodalLoad(n3, { fx: 1 });
+p.eleLoad(quad, { type: "bodyForce", values: [0, -1] });              // 单位体积力（2D: [bx, by]）
+p.eleLoad(quad, { type: "surfaceLoad", edge: 2, values: [0, -2] });   // 1-based 边号；全局面力（乘厚度）
+```
+
+- 等价节点荷载由单元换算：体荷载 `∫Nᵀ b dV`；边荷载 `∫Nᵀ t̄ dS`（2D 乘厚度；边 k = 局部节点 k→k+1，循环；
+  quad 1..4、tri31 1..3）。换算后追加为该模式的节点荷载条目，因此与 `nodalLoad` 完全同路：
+  `P(t) = pattern_factor · series.factor_at(t) · (p_nodal + p_eleLoad)`，`loadConst` 冻结 / `setTime` /
+  `loadAndRate` / `load_p_into` / `DisplacementControl` 全部一致。
+- `edge` 越界 / `values` 长度 ≠ `ndm` / `bodyForce` 带 `edge` / `surfaceLoad` 在 2D 带 `face` → `badArgs`；
+  非有限值 → `nonFinite`；不支持的单元（`Truss` / 梁等）→ `unimplemented`；`elRef` 非 `ElementRef` → `badArgs`。
+- 目前仅 `FourNodeQuad` / `Tri31`（2D）支持；3D 实体 / 壳在后续里程碑扩展 `edge/face`。
+
 ## 读结果（成功 `run` 之后）
 
 ```js
@@ -138,6 +155,8 @@ n4.disp();              // Float64Array(ndf)   节点位移
 m.reactions();          // Float64Array(n·ndf) 支座反力（节点 tag 升序）
 e1.axialForce();        // number             杆轴力（受拉为正）
 e1.force();             // Float64Array(2·ndf) 单元杆端力
+e1.stress();            // 连续体：Float64Array(12/3) 各 GP [σ11, σ22, τ12]
+e1.strain();            // 连续体：Float64Array(12/3) 各 GP [ε11, ε22, γ12]
 m.systemMatrix();       // { n, values, rowIndices, colIndices } 全局切线刚度 COO
 ```
 

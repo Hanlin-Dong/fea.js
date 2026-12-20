@@ -15,6 +15,46 @@ pub struct ElemCtx<'a> {
     pub ndf: usize,
 }
 
+/// 连续体材料的应力形式（M4-01）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StressForm {
+    /// 平面应力（3 分量 `[ε11, ε22, γ12]` / `[σ11, σ22, τ12]`）。
+    PlaneStress,
+    /// 平面应变（3 分量，`ε33 = 0`）。
+    PlaneStrain,
+    /// 三维（6 分量 `[ε11, ε22, ε33, γ12, γ23, γ31]` / `[σ11, σ22, σ33, τ12, τ23, τ31]`）。
+    ThreeD,
+}
+
+/// 连续体（多轴）材料（M4-01 `ElasticIsotropic`；M4-02 3D 实体复用）。
+///
+/// 约定：
+/// - `dim()` = 3（平面形式 `[ε11, ε22, γ12]`，**工程剪应变** `γ12`）或 6（三维
+///   `[ε11, ε22, ε33, γ12, γ23, γ31]`）；
+/// - `stress()` 顺序与应变对应：`[σ11, σ22, τ12]` / `[σ11, σ22, σ33, τ12, τ23, τ31]`；
+/// - `tangent()` = `dim × dim` 行主序切线矩阵 `D = ∂σ/∂ε`（工程剪应变约定下 `τ12 = G·γ12`）；
+/// - 单元在构造时自行用 `clone_for_form(StressForm)` 生成所需形式并按积分点 `clone_box` 克隆
+///   （每积分点独立状态）；原型本身不绑定 tag、不消耗。
+pub trait NDMaterial: Send {
+    fn type_name(&self) -> &'static str;
+    /// 应变/应力分量数：平面 3 · 三维 6。
+    fn dim(&self) -> usize;
+    /// 设 trial 应变（长度须 = `dim()`；非有限 → `nonFinite`；刷新缓存应力/切线）。
+    fn set_trial_strain(&mut self, strain: &[f64]) -> Result<(), FeaError>;
+    /// 当前 trial 应变（长度 = `dim()`）。
+    fn strain(&self) -> &[f64];
+    /// 当前 trial 应力（最近一次 `set_trial_strain` 之后有效）。
+    fn stress(&self) -> &[f64];
+    /// 切线矩阵（`dim × dim` 行主序）。
+    fn tangent(&self) -> &[f64];
+    fn commit_state(&mut self) -> Result<(), FeaError>;
+    fn revert_to_last_commit(&mut self) -> Result<(), FeaError>;
+    fn revert_to_start(&mut self) -> Result<(), FeaError>;
+    /// 生成指定应力形式的新材料（初始状态为空；用于单元构造）。
+    fn clone_for_form(&self, form: StressForm) -> Result<Box<dyn NDMaterial>, FeaError>;
+    fn clone_box(&self) -> Box<dyn NDMaterial>;
+}
+
 /// 单轴材料（Elastic / Steel01 / Concrete01 / …）。
 pub trait UniaxialMaterial: Send {
     fn type_name(&self) -> &'static str;
@@ -64,6 +104,39 @@ pub trait Element: Send {
     /// 截面变形（M2-04 纤维梁：各积分点 `[ε0, κ]` 展平）；无截面的单元返回 None。
     fn section_deformation(&self) -> Option<Vec<f64>> {
         None
+    }
+    /// 连续体单元各积分点应力（M4-01：2D 每点 `[σ11, σ22, τ12]` 按 GP 顺序展平；
+    /// 3D 每点 6 元）；非连续体单元返回 None。
+    fn stress(&self) -> Option<Vec<f64>> {
+        None
+    }
+    /// 连续体单元各积分点应变（M4-01：2D 每点 `[ε11, ε22, γ12]` 按 GP 顺序展平；
+    /// 3D 每点 6 元）；非连续体单元返回 None。
+    fn strain(&self) -> Option<Vec<f64>> {
+        None
+    }
+    /// `eleLoad` 体荷载的等价节点荷载（长度 `num_dof`；全局坐标；`values` 长度 = ndm，
+    /// 单位体积力；仅平动 dof 非零）。不支持体荷载的单元返回 `unimplemented`。
+    fn body_force_load(&self, ctx: &ElemCtx, values: &[f64]) -> Result<Vec<f64>, FeaError> {
+        let _ = (ctx, values);
+        Err(FeaError::Unimplemented(format!(
+            "{} has no eleLoad bodyForce support",
+            self.type_name()
+        )))
+    }
+    /// `eleLoad` 面/边荷载的等价节点荷载（长度 `num_dof`；全局坐标；`edge` 为 1-based
+    /// 边/面编号；`values` 长度 = ndm，单位面积力——2D 已乘厚度）。不支持的单元返回 `unimplemented`。
+    fn surface_load(
+        &self,
+        ctx: &ElemCtx,
+        edge: usize,
+        values: &[f64],
+    ) -> Result<Vec<f64>, FeaError> {
+        let _ = (ctx, edge, values);
+        Err(FeaError::Unimplemented(format!(
+            "{} has no eleLoad surfaceLoad support",
+            self.type_name()
+        )))
     }
     /// 是否带单元质量（M3-02 / M3-07：`rho > 0` 的 `Truss` / `ElasticBeamColumn2D` /
     /// `ElasticBeamColumn3D` / `DispBeamColumn2D` / `ForceBeamColumn2D`）。默认 `false`。

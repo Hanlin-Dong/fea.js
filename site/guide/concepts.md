@@ -45,7 +45,7 @@ new Model({ ndm, ndf })
 
 ## 6. 荷载与伪时间 t（静态）
 
-- `m.plainPattern(series?)` 建一个 Plain 荷载模式；`p.nodalLoad(node, { fx?, fy?, fz?, mx?, my?, mz? })` 加节点荷载（未给的分量 = 0）。
+- `m.plainPattern(series?)` 建一个 Plain 荷载模式；`p.nodalLoad(node, { fx?, fy?, fz?, mx?, my?, mz? })` 加节点荷载（未给的分量 = 0）；连续体单元可用 `p.eleLoad(el, { type: "bodyForce" | "surfaceLoad", values, edge? })` 加体荷载 / 边荷载（等价节点荷载；见[分析](analysis.md)）。
 - 静力 `LoadControl`：**每调用一次 `a.run(1)`，伪时间 `t += stepSize`（默认 1）**；本步荷载
   `P(t) = pattern_factor · series.factor_at(t) · p_load`（没有额外的 λ 乘子）。
 - `series` 是时间序列，默认 `new LinearSeries()`（`factor(t) = t`）：

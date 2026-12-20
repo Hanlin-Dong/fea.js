@@ -24,6 +24,8 @@
 | `hht_trbdf2_rayleigh.js` | 积分器对比：`HHT({ alpha })` / `TRBDF2()` + `rayleigh` 4 项（αM / βK / βKinit / βKcomm） |
 | `envelope_export.js` | `envelopeRecorder`（包络极值 + 首次时刻）与二进制矩阵导出（`systemMatrix/massMatrix({ binary: true })`） |
 | `element_mass_3d_fiber.js` | 单元质量补全：`ElasticBeamColumn3D` 悬臂（`rho` 集中 / 一致）+ 纤维梁 `DispBeamColumn2D` / `ForceBeamColumn2D`（`rho` 集中 / 一致） |
+| `example6_1_solid_beam.js` | Example 6.1 · 2D 实体简支梁：`FourNodeQuad`（8×2，`PlaneStrain`）+ `ElasticIsotropic` |
+| `continuum_eleload.js` | 2D 连续体 `eleLoad`（quad `bodyForce` + tri31 `surfaceLoad`）与 `stress()` / `strain()` |
 
 ## 示例 A：`Steel01` 单杆拉伸 + Newton 迭代
 
@@ -95,3 +97,40 @@ for (let k = 0; k < 80; k++) {
 ```
 
 `ForceBeamColumn2D` 的用法完全一样，只是把 `new DispBeamColumn2D(...)` 换成 `new ForceBeamColumn2D(...)`（默认积分 `Lobatto({ points: 3 })`）。
+
+## 示例 C：Example 6.1 · 2D 实体简支梁（`FourNodeQuad`）
+
+```js
+import { Model, ElasticIsotropic, FourNodeQuad, ConstantSeries } from "fea.js";
+
+const nx = 8, ny = 2, L = 40, H = 10;
+const m = new Model({ ndm: 2, ndf: 2 });
+const nodes = [];
+for (let j = 0; j <= ny; j++)
+  for (let i = 0; i <= nx; i++) nodes.push(m.addNode(1 + j * (nx + 1) + i, (L * i) / nx, (H * j) / ny));
+
+nodes[0].fix("ux", "uy");          // 左下铰支
+nodes[nx].fix("uy");               // 右下滚动
+
+const mat = new ElasticIsotropic({ E: 1000, nu: 0.25 });
+for (let j = 0; j < ny; j++)
+  for (let i = 0; i < nx; i++) {
+    const a = 1 + j * (nx + 1) + i;
+    m.addElement(new FourNodeQuad({
+      nodes: [nodes[a - 1], nodes[a], nodes[a + nx + 1], nodes[a + nx]],
+      material: mat, thickness: 1, type: "PlaneStrain",
+    }));
+  }
+
+const l1 = nx / 2 + 1, l2 = l1 + ny * (nx + 1);
+const p = m.plainPattern(new ConstantSeries());
+p.nodalLoad(nodes[l1 - 1], { fy: -1 });   // 底中节点 5
+p.nodalLoad(nodes[l2 - 1], { fy: -1 });   // 顶中节点 23
+
+m.analysis("static", { solver: "bandGeneral" }).run(1);
+console.log(nodes[l1 - 1].disp());        // [1.045290e-2, -3.235626e-2]
+console.log(m.reactions());               // 总反力 [0, +2]（每个支座 +1）
+```
+
+实体单元用 `el.stress()` / `el.strain()` 读取各 Gauss 点应力 / 应变；`p.eleLoad(el, ...)` 可施加体荷载
+（`bodyForce`）或边荷载（`surfaceLoad`，`edge` 为 1-based 边号，`values` 为全局坐标面力，2D 乘厚度）。

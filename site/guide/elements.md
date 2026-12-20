@@ -12,6 +12,8 @@
 | `ZeroLengthSection` | `ndm=2, ndf=3` | 零长度截面单元（纤维截面本构） |
 | `DispBeamColumn2D` | `ndm=2, ndf=3` | 位移法纤维梁柱（沿杆长数值积分） |
 | `ForceBeamColumn2D` | `ndm=2, ndf=3` | 力法纤维梁柱（基于柔度的状态确定） |
+| `FourNodeQuad` | `ndm=2, ndf ≥ 2` | 2D 4 节点等参连续体（平面应力 / 平面应变） |
+| `Tri31` | `ndm=2, ndf ≥ 2` | 2D 3 节点常应变三角形连续体（平面应力 / 平面应变） |
 
 ---
 
@@ -30,6 +32,40 @@ new Truss({ i: n1, j: n2, A: 10, material: new Elastic({ E: 3000 }) });
 | `consistent` | 可选：`true` = 一致质量；缺省 `false` = 集中（每节点每平动 dof `m/2`，各向同性） |
 
 只使用前 `ndm` 个平动 dof。轴向应变 = 节点相对位移在杆轴方向的投影 / 原长；`axialForce()` = `σ·A`（受拉为正）。
+
+## 2D 连续体：`FourNodeQuad` / `Tri31`
+
+```js
+import { ElasticIsotropic, FourNodeQuad, Tri31 } from "fea.js";
+
+const mat = new ElasticIsotropic({ E: 1000, nu: 0.25 });
+
+const q = m.addElement(new FourNodeQuad({
+  nodes: [n1, n2, n3, n4],      // 逆时针（CCW）4 个 Node 句柄
+  material: mat,
+  thickness: 1,                 // 可选，缺省 1（> 0）
+  type: "PlaneStress",          // 可选，缺省 "PlaneStress"；或 "PlaneStrain"
+}));
+
+const t = m.addElement(new Tri31({
+  nodes: [n1, n2, n3],          // 逆时针 3 个 Node 句柄
+  material: mat, thickness: 2, type: "PlaneStrain",
+}));
+```
+
+| 选项 | 说明 |
+|---|---|
+| `nodes` | 4（quad）/ 3（tri31）个 `Node` 句柄，按逆时针 CCW 编号 |
+| `material` | `ElasticIsotropic`（连续体材料） |
+| `thickness` | 可选，缺省 `1`（有限且 `> 0`） |
+| `type` | 可选，`"PlaneStress"`（缺省）或 `"PlaneStrain"` |
+
+- 要求模型 `ndm=2, ndf ≥ 2`；节点缺失 → `notFound`；顺时针 / 退化 / 重复节点 → `badArgs`。
+- `FourNodeQuad`：双线性形函数 + 2×2 Gauss；`Tri31`：常应变三角形（单点积分）。
+- 查询：`el.stress()` / `el.strain()` 返回各积分点 `[σ11, σ22, τ12]` / `[ε11, ε22, γ12]` 展平（quad 12 元，GP 顺序 `(−,−),(+,−),(+,+,),(−,+)`；tri31 3 元）；`el.force()` 返回全局节点力 `K_e d`。
+- 体荷载 / 边荷载用 `p.eleLoad(el, {...})`（见[分析](analysis.md)）：
+  `{ type: "bodyForce", values: [bx, by] }`（单位体积力）；`{ type: "surfaceLoad", edge, values: [tx, ty] }`
+  （1-based 边号：quad 1..4 / tri31 1..3，局部节点 k→k+1 循环；全局面力，2D 乘厚度）。
 
 ## 几何变换对象（2D 梁柱）
 
@@ -198,6 +234,8 @@ el.tag;               // 自动分配的单元 tag
 | `basicDeformation()` | `Float64Array` | 基本变形：2D 梁 `[δ, θ_i′, θ_j′]`（`δ` = 轴向伸长）；`ZeroLengthSection` `[Δux, Δrz]` |
 | `sectionForce()` | `Float64Array` | 纤维梁：各积分点 `[N_k, M_k]` 依次展平 `[N₀, M₀, N₁, M₁, …]`；其他单元 → `unimplemented` |
 | `sectionDeformation()` | `Float64Array` | 纤维梁：各积分点 `[ε0_k, κ_k]` 展平；其他单元 → `unimplemented` |
+| `stress()` | `Float64Array` | `FourNodeQuad` / `Tri31`：各 GP `[σ11, σ22, τ12]` 展平（quad 12 元、tri31 3 元）；其他单元 → `unimplemented` |
+| `strain()` | `Float64Array` | `FourNodeQuad` / `Tri31`：各 GP `[ε11, ε22, γ12]` 展平；其他单元 → `unimplemented` |
 
 - 所有查询读的是**最近一次成功提交**的状态；`a.run(...)` 失败回滚后查询值也回到上一收敛步。
 - 查询不支持该单元类型时抛 `FeaError`，`code = "unimplemented"`（不返回 `null` / `undefined`）。

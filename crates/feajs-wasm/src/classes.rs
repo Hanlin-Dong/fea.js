@@ -11,18 +11,19 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use feajs_api::{
-    Algorithm, Envelope, Hht as CoreHht, IntegrationRule, Integrator, Linear3D as CoreLinear3D,
-    Newmark as CoreNewmark, NodeResponse, Rayleigh as CoreRayleigh, RecorderSpec, RunStats,
-    Session, TransientIntegrator,
+    Algorithm, EleLoad, Envelope, Hht as CoreHht, IntegrationRule, Integrator,
+    Linear3D as CoreLinear3D, Newmark as CoreNewmark, NodeResponse, Rayleigh as CoreRayleigh,
+    RecorderSpec, RunStats, Session, StressForm, TransientIntegrator,
 };
 use feajs_core::{
-    Constant as CoreConstant, FeaError, Linear as CoreLinear, Path as CorePath, TimeSeries,
-    Trig as CoreTrig, UniaxialMaterial,
+    Constant as CoreConstant, FeaError, Linear as CoreLinear, NDMaterial, Path as CorePath,
+    TimeSeries, Trig as CoreTrig, UniaxialMaterial,
 };
 use feajs_materials::{
     circ_patch_fibers, rect_patch_fibers, straight_layer_fibers, Concrete01 as CoreConcrete01,
-    Concrete02 as CoreConcrete02, Elastic as CoreElastic, ElasticPP as CoreElasticPP, FiberInput,
-    FiberSection2D, Steel01 as CoreSteel01, Steel02 as CoreSteel02,
+    Concrete02 as CoreConcrete02, Elastic as CoreElastic, ElasticIsotropic as CoreElasticIsotropic,
+    ElasticPP as CoreElasticPP, FiberInput, FiberSection2D, Steel01 as CoreSteel01,
+    Steel02 as CoreSteel02,
 };
 use feajs_numerics::SolverKind;
 use wasm_bindgen::prelude::*;
@@ -242,6 +243,36 @@ impl Model {
             .inner
             .borrow_mut()
             .add_force_beam2d_with_mass(i.tag, j.tag, Box::new(sec), rule, pdelta, rho, consistent)
+            .map_err(to_js_err)?;
+        Ok(ElementRef {
+            model: Rc::clone(&self.inner),
+            tag,
+        })
+    }
+
+    /// `m.addFourNodeQuad(new FourNodeQuad({...})) → ElementRef`（M4-01；facade 分派）
+    #[wasm_bindgen(js_name = addFourNodeQuad)]
+    pub fn add_four_node_quad_el(&self, el: &FourNodeQuad) -> Result<ElementRef, JsValue> {
+        let mat = el.mat.build().map_err(to_js_err)?;
+        let tag = self
+            .inner
+            .borrow_mut()
+            .add_four_node_quad(el.nodes, el.thickness, el.stress_form, mat)
+            .map_err(to_js_err)?;
+        Ok(ElementRef {
+            model: Rc::clone(&self.inner),
+            tag,
+        })
+    }
+
+    /// `m.addTri31(new Tri31({...})) → ElementRef`（M4-01；facade 分派）
+    #[wasm_bindgen(js_name = addTri31)]
+    pub fn add_tri31_el(&self, el: &Tri31) -> Result<ElementRef, JsValue> {
+        let mat = el.mat.build().map_err(to_js_err)?;
+        let tag = self
+            .inner
+            .borrow_mut()
+            .add_tri31(el.nodes, el.thickness, el.stress_form, mat)
             .map_err(to_js_err)?;
         Ok(ElementRef {
             model: Rc::clone(&self.inner),
@@ -974,6 +1005,45 @@ impl Elastic {
     }
 }
 
+// ---------------------------------------------------------------------------
+// ElasticIsotropic（M4-01：连续体材料）
+// ---------------------------------------------------------------------------
+
+/// `new ElasticIsotropic({ E, nu })` — 线弹性各向同性连续体材料（M4-01；3D 母本，单元按应力形式克隆）。
+#[wasm_bindgen]
+pub struct ElasticIsotropic {
+    e: f64,
+    nu: f64,
+}
+
+#[wasm_bindgen]
+impl ElasticIsotropic {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<ElasticIsotropic, JsValue> {
+        check_opts_keys(&opts, "ElasticIsotropic", &["E", "nu"]).map_err(to_js_err)?;
+        let e = get_f64(&opts, "E").map_err(to_js_err)?;
+        let nu = get_f64(&opts, "nu").map_err(to_js_err)?;
+        CoreElasticIsotropic::new(e, nu).map_err(to_js_err)?; // 校验 E / nu
+        Ok(ElasticIsotropic { e, nu })
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn E(&self) -> f64 {
+        self.e
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn nu(&self) -> f64 {
+        self.nu
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "ElasticIsotropic".to_string()
+    }
+}
+
 /// `new Steel01({ Fy, E, b })` — 单轴双线性随动硬化钢（bilinear kinematic hardening）。
 #[wasm_bindgen]
 pub struct Steel01 {
@@ -1507,6 +1577,186 @@ impl Truss {
 }
 
 // ---------------------------------------------------------------------------
+// 2D 连续体单元规格（M4-01）：FourNodeQuad / Tri31
+// ---------------------------------------------------------------------------
+
+/// 连续体材料规格（M4-01：目前仅 `ElasticIsotropic`；从 JS 材料对象读取，`build()` 生成内核材料）。
+#[derive(Clone, Debug)]
+struct NDMaterialSpec {
+    e: f64,
+    nu: f64,
+}
+
+impl NDMaterialSpec {
+    fn from_js(v: &JsValue) -> Result<Self, FeaError> {
+        let kind = get_prop(v, "kind")
+            .and_then(|k| k.as_string())
+            .ok_or_else(|| {
+                FeaError::bad_args("material: expected ElasticIsotropic ({ kind, E, nu })")
+            })?;
+        if kind != "ElasticIsotropic" {
+            return Err(FeaError::bad_args(format!(
+                "material: unsupported kind {kind:?} (expected ElasticIsotropic)"
+            )));
+        }
+        let e = get_f64(v, "E")?;
+        let nu = get_f64(v, "nu")?;
+        CoreElasticIsotropic::new(e, nu)?;
+        Ok(Self { e, nu })
+    }
+
+    fn build(&self) -> Result<Box<dyn NDMaterial>, FeaError> {
+        Ok(Box::new(CoreElasticIsotropic::new(self.e, self.nu)?))
+    }
+}
+
+fn node_array_from(v: &JsValue, what: &str, n: usize) -> Result<Vec<i32>, FeaError> {
+    if !js_sys::Array::is_array(v) {
+        return Err(FeaError::bad_args(format!(
+            "{what}: expected an array of {n} Node handles"
+        )));
+    }
+    let arr = js_sys::Array::from(v);
+    if arr.length() as usize != n {
+        return Err(FeaError::bad_args(format!(
+            "{what}: expected {n} Node handles, got {}",
+            arr.length()
+        )));
+    }
+    let mut out = Vec::with_capacity(n);
+    for (i, x) in arr.iter().enumerate() {
+        out.push(node_tag_from(&x, &format!("{what}[{i}]"))?);
+    }
+    Ok(out)
+}
+
+fn parse_thickness(opts: &JsValue, what: &str) -> Result<f64, FeaError> {
+    let t = opt_f64(opts, "thickness")?.unwrap_or(1.0);
+    if !t.is_finite() {
+        return Err(FeaError::NonFinite(format!("{what}: thickness = {t}")));
+    }
+    if t <= 0.0 {
+        return Err(FeaError::bad_args(format!(
+            "{what}: thickness must be > 0, got {t}"
+        )));
+    }
+    Ok(t)
+}
+
+fn parse_stress_form(opts: &JsValue, what: &str) -> Result<(StressForm, String), FeaError> {
+    let Some(v) = get_prop(opts, "type") else {
+        return Ok((StressForm::PlaneStress, "PlaneStress".to_string()));
+    };
+    let s = v.as_string().ok_or_else(|| {
+        FeaError::bad_args(format!(
+            "{what}: option \"type\" must be \"PlaneStress\" or \"PlaneStrain\""
+        ))
+    })?;
+    match s.as_str() {
+        "PlaneStress" => Ok((StressForm::PlaneStress, s)),
+        "PlaneStrain" => Ok((StressForm::PlaneStrain, s)),
+        other => Err(FeaError::bad_args(format!(
+            "{what}: unknown type {other:?} (expected \"PlaneStress\" or \"PlaneStrain\")"
+        ))),
+    }
+}
+
+/// `new FourNodeQuad({ nodes: [n1,n2,n3,n4], material, thickness?, type? })` — 4 节点平面连续体规格对象。
+#[wasm_bindgen]
+pub struct FourNodeQuad {
+    nodes: [i32; 4],
+    thickness: f64,
+    stress_form: StressForm,
+    mat: NDMaterialSpec,
+}
+
+#[wasm_bindgen]
+impl FourNodeQuad {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<FourNodeQuad, JsValue> {
+        check_opts_keys(
+            &opts,
+            "FourNodeQuad",
+            &["nodes", "material", "thickness", "type"],
+        )
+        .map_err(to_js_err)?;
+        let nodes_js = get_prop(&opts, "nodes").ok_or_else(|| {
+            to_js_err(FeaError::bad_args(
+                "FourNodeQuad: option \"nodes\" is required",
+            ))
+        })?;
+        let nodes = node_array_from(&nodes_js, "FourNodeQuad: nodes", 4).map_err(to_js_err)?;
+        let mat_js = get_prop(&opts, "material").ok_or_else(|| {
+            to_js_err(FeaError::bad_args(
+                "FourNodeQuad: option \"material\" is required",
+            ))
+        })?;
+        let mat = NDMaterialSpec::from_js(&mat_js).map_err(to_js_err)?;
+        let thickness = parse_thickness(&opts, "FourNodeQuad").map_err(to_js_err)?;
+        let (stress_form, _) = parse_stress_form(&opts, "FourNodeQuad").map_err(to_js_err)?;
+        Ok(FourNodeQuad {
+            nodes: [nodes[0], nodes[1], nodes[2], nodes[3]],
+            thickness,
+            stress_form,
+            mat,
+        })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "FourNodeQuad".to_string()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn thickness(&self) -> f64 {
+        self.thickness
+    }
+}
+
+/// `new Tri31({ nodes: [n1,n2,n3], material, thickness?, type? })` — 3 节点常应变三角形规格对象。
+#[wasm_bindgen]
+pub struct Tri31 {
+    nodes: [i32; 3],
+    thickness: f64,
+    stress_form: StressForm,
+    mat: NDMaterialSpec,
+}
+
+#[wasm_bindgen]
+impl Tri31 {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<Tri31, JsValue> {
+        check_opts_keys(&opts, "Tri31", &["nodes", "material", "thickness", "type"])
+            .map_err(to_js_err)?;
+        let nodes_js = get_prop(&opts, "nodes")
+            .ok_or_else(|| to_js_err(FeaError::bad_args("Tri31: option \"nodes\" is required")))?;
+        let nodes = node_array_from(&nodes_js, "Tri31: nodes", 3).map_err(to_js_err)?;
+        let mat_js = get_prop(&opts, "material").ok_or_else(|| {
+            to_js_err(FeaError::bad_args("Tri31: option \"material\" is required"))
+        })?;
+        let mat = NDMaterialSpec::from_js(&mat_js).map_err(to_js_err)?;
+        let thickness = parse_thickness(&opts, "Tri31").map_err(to_js_err)?;
+        let (stress_form, _) = parse_stress_form(&opts, "Tri31").map_err(to_js_err)?;
+        Ok(Tri31 {
+            nodes: [nodes[0], nodes[1], nodes[2]],
+            thickness,
+            stress_form,
+            mat,
+        })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "Tri31".to_string()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn thickness(&self) -> f64 {
+        self.thickness
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Linear2D（几何变换）
 // ---------------------------------------------------------------------------
 
@@ -1898,6 +2148,71 @@ impl PlainPattern {
         self.model
             .borrow_mut()
             .nodal_load(self.index, node.tag, values)
+            .map_err(to_js_err)
+    }
+
+    /// `p.eleLoad(elRef, { type: "bodyForce", values: [bx, by] })` /
+    /// `p.eleLoad(elRef, { type: "surfaceLoad", edge, values: [tx, ty] })`（M4-01）
+    #[wasm_bindgen(js_name = eleLoad)]
+    pub fn ele_load(&self, el: JsValue, opts: JsValue) -> Result<(), JsValue> {
+        let element_tag = element_tag_from(&el, "eleLoad: el").map_err(to_js_err)?;
+        check_opts_keys(&opts, "eleLoad", &["type", "values", "edge", "face"])
+            .map_err(to_js_err)?;
+        let type_js = get_prop(&opts, "type")
+            .ok_or_else(|| to_js_err(FeaError::bad_args("eleLoad: option \"type\" is required")))?;
+        let typ = type_js.as_string().ok_or_else(|| {
+            to_js_err(FeaError::bad_args(
+                "eleLoad: option \"type\" must be \"bodyForce\" or \"surfaceLoad\"",
+            ))
+        })?;
+        let values_js = get_prop(&opts, "values").ok_or_else(|| {
+            to_js_err(FeaError::bad_args("eleLoad: option \"values\" is required"))
+        })?;
+        let values = to_f64_array(&values_js, "eleLoad: values")?;
+        let load = match typ.as_str() {
+            "bodyForce" => {
+                if get_prop(&opts, "edge").is_some() || get_prop(&opts, "face").is_some() {
+                    return Err(to_js_err(FeaError::bad_args(
+                        "eleLoad: bodyForce does not accept \"edge\"/\"face\"",
+                    )));
+                }
+                EleLoad::BodyForce { values }
+            }
+            "surfaceLoad" => {
+                if get_prop(&opts, "face").is_some() {
+                    return Err(to_js_err(FeaError::bad_args(
+                        "eleLoad: 2D surfaceLoad uses \"edge\" (1-based), not \"face\"",
+                    )));
+                }
+                let edge_js = get_prop(&opts, "edge").ok_or_else(|| {
+                    to_js_err(FeaError::bad_args(
+                        "eleLoad: surfaceLoad requires option \"edge\" (1-based)",
+                    ))
+                })?;
+                let edge_f = edge_js.as_f64().ok_or_else(|| {
+                    to_js_err(FeaError::bad_args(
+                        "eleLoad: option \"edge\" must be an integer >= 1",
+                    ))
+                })?;
+                if !edge_f.is_finite() || edge_f.fract() != 0.0 || edge_f < 1.0 {
+                    return Err(to_js_err(FeaError::bad_args(format!(
+                        "eleLoad: option \"edge\" must be an integer >= 1, got {edge_f}"
+                    ))));
+                }
+                EleLoad::SurfaceLoad {
+                    edge: edge_f as usize,
+                    values,
+                }
+            }
+            other => {
+                return Err(to_js_err(FeaError::bad_args(format!(
+                    "eleLoad: unknown type {other:?} (expected bodyForce / surfaceLoad)"
+                ))))
+            }
+        };
+        self.model
+            .borrow_mut()
+            .ele_load(self.index, element_tag, load)
             .map_err(to_js_err)
     }
 }
@@ -2387,6 +2702,22 @@ impl ElementRef {
         self.model
             .borrow()
             .section_deformation(self.tag)
+            .map_err(to_js_err)
+    }
+
+    /// `el.stress() → Float64Array`（M4-01 连续体：各 GP `[σ11, σ22, τ12]` 展平；quad 12 元、tri31 3 元）
+    pub fn stress(&self) -> Result<Vec<f64>, JsValue> {
+        self.model
+            .borrow()
+            .element_stress(self.tag)
+            .map_err(to_js_err)
+    }
+
+    /// `el.strain() → Float64Array`（M4-01 连续体：各 GP `[ε11, ε22, γ12]` 展平；quad 12 元、tri31 3 元）
+    pub fn strain(&self) -> Result<Vec<f64>, JsValue> {
+        self.model
+            .borrow()
+            .element_strain(self.tag)
             .map_err(to_js_err)
     }
 }

@@ -1,6 +1,6 @@
-# API · 材料（`Elastic` · `Steel01` · `Steel02` · `ElasticPP` · `Concrete01`）
+# API · 材料（`Elastic` · `ElasticIsotropic` · `Steel01` · `Steel02` · `ElasticPP` · `Concrete01`）
 
-材料是**可复用的规格对象**：`new Elastic({ E })` / `new Steel01({ Fy, E, b })` / `new Steel02({...})` / `new ElasticPP({...})` / `new Concrete01({ fpc, epsc0, fpcu, epsU })` 不消耗、不绑 tag，
+材料是**可复用的规格对象**：`new Elastic({ E })` / `new ElasticIsotropic({ E, nu })` / `new Steel01({ Fy, E, b })` / `new Steel02({...})` / `new ElasticPP({...})` / `new Concrete01({ fpc, epsc0, fpcu, epsU })` 不消耗、不绑 tag，
 可以同时传给任意多个单元（每个单元在 `addElement` 时拿一份自己的克隆，提交/回滚状态互不影响）。
 
 ## `Elastic` — 线弹性单轴材料
@@ -21,6 +21,28 @@ const steel = new Elastic({ E: 3000 });
 **错误**：`E = NaN / Infinity` → `FeaError("nonFinite")`；`E ≤ 0` → `FeaError("badArgs")`。
 
 **本构**：`σ = E · ε`（Hooke）。`tangent = initial_tangent = E`，与历史无关。
+
+## `ElasticIsotropic` — 线弹性各向同性连续体材料（**M4-01**）
+
+```js
+const mat = new ElasticIsotropic({ E: 1000, nu: 0.25 });
+```
+
+| 选项 | 类型 | 说明 |
+|---|---|---|
+| `E` | `number` | 弹性模量，有限且 `> 0` |
+| `nu` | `number` | 泊松比，有限且 `-1 < nu < 0.5` |
+
+getters：`E` · `nu` · `kind = "ElasticIsotropic"`。这是**连续体（多轴）材料**（`NDMaterial`），供
+`FourNodeQuad` / `Tri31` 使用（见 [api-elements.md](api-elements.md)）；按单元选项 `type` 自动生成
+平面应力 / 平面应变形式（3 分量 `[ε11, ε22, γ12]`，工程剪应变）或后续三维形式（6 分量）。
+
+- 平面应力：`σ = E/(1−ν²)·[[1,ν,0],[ν,1,0],[0,0,(1−ν)/2]]·ε`
+- 平面应变：`σ = E/((1+ν)(1−2ν))·[[1−ν,ν,0],[ν,1−ν,0],[0,0,(1−2ν)/2]]·ε`
+- 三维：`σ = λ tr(ε) I + 2μ ε`（`σ = [σ11, σ22, σ33, τ12, τ23, τ31]`）
+
+**错误**：`E = NaN/Inf` 或 `nu = NaN/Inf` → `FeaError("nonFinite")`；`E ≤ 0` 或 `nu ∉ (−1, 0.5)` → `FeaError("badArgs")`；
+未知选项键 / 缺参数 → `badArgs`。每个单元/积分点持有一份独立材料状态（在 `addElement` 时克隆）。
 
 ## `Steel01` — 单轴双线性随动硬化钢（**M2-02**）
 
@@ -220,4 +242,4 @@ const c = new Truss({ i: n1, j: n2, A: 4, material: new Concrete01({ fpc: -4, ep
 
 - `Hysteretic`（三线性骨架 + 捏缩/损伤）→ backlog
 - 材料应变探针（`setTrialStrain` / `stress()` / `tangent()` 直接调）→ 未暴露
-- `Parallel` / `Series` 组合、截面/连续体材料 → M2+ / M4
+- `Parallel` / `Series` 组合、更多 `NDMaterial`（三维 `Brick` 等）→ 后续里程碑

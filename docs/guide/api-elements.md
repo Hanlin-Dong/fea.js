@@ -1,4 +1,4 @@
-# API · 单元（`Truss` · `ElasticBeamColumn2D` · `ElasticBeamColumn3D` · `DispBeamColumn2D` · `ForceBeamColumn2D` · `ZeroLengthSection` · `ElementRef`）
+# API · 单元（`Truss` · `ElasticBeamColumn2D` · `ElasticBeamColumn3D` · `DispBeamColumn2D` · `ForceBeamColumn2D` · `ZeroLengthSection` · `FourNodeQuad` · `Tri31` · `ElementRef`）
 
 ## `Truss` — 2D/3D 线弹性桁架单元
 
@@ -296,6 +296,48 @@ const el = m.addElement(new ZeroLengthSection({ i: n1, j: n2, section: sec }));
 - 通常与 `ConstantSeries` 轴压步 + `DisplacementControl`（见 api-analysis.md）一起做弯矩–曲率分析：
   `examples/moment_curvature.js`。
 
+## `FourNodeQuad` / `Tri31` — 2D 连续体单元（**M4-01**）
+
+```js
+import { ElasticIsotropic, FourNodeQuad, Tri31 } from "fea.js";
+
+const mat = new ElasticIsotropic({ E: 1000, nu: 0.25 });
+const q = m.addElement(new FourNodeQuad({
+  nodes: [n1, n2, n3, n4],     // 逆时针（CCW）4 个 Node 句柄
+  material: mat,
+  thickness: 1,                // 可选，缺省 1（> 0）
+  type: "PlaneStress",         // 可选，缺省 "PlaneStress"；或 "PlaneStrain"
+}));
+const t = m.addElement(new Tri31({
+  nodes: [n1, n2, n3],         // 逆时针 3 个 Node 句柄
+  material: mat, thickness: 2, type: "PlaneStrain",
+}));
+```
+
+| 选项 | 类型 | 说明 |
+|---|---|---|
+| `nodes` | `Node[]` | 4（quad）/ 3（tri31）个 `Node` 句柄，按逆时针 CCW 编号；逐项校验（拒裸对象） |
+| `material` | `ElasticIsotropic` | 连续体材料（按 `material.kind` 判别；单元构造时按 GP 克隆独立状态） |
+| `thickness` | `number` | 可选，缺省 `1`；有限且 `> 0` |
+| `type` | `"PlaneStress"` \| `"PlaneStrain"` | 可选，缺省 `"PlaneStress"` |
+
+**要求模型 `ndm = 2, ndf ≥ 2`**；节点不存在 → `notFound`；节点 tag 重复 / 顺时针 / 退化
+（quad `detJ ≤ 0`、tri `2A ≤ 0`）→ `badArgs`；未知键 / 非法 `type` / `thickness ≤ 0` → `badArgs`；
+NaN/Inf → `nonFinite`。
+
+- `FourNodeQuad`：4 节点等参（双线性形函数）+ 2×2 Gauss；`K = t Σ detJ BᵀDB`、`f_int = t Σ detJ Bᵀσ`；
+  GP 顺序 `(−,−),(+,−),(+,+),(−,+)`。
+- `Tri31`：3 节点常应变三角形（单点积分）；`K = t·A·BᵀDB`、`f_int = t·A·Bᵀσ`。
+- 应力/应变（工程剪应变）：`el.stress()` = 各 GP `[σ11, σ22, τ12]` 展平（quad 12 元 / tri 3 元）；
+  `el.strain()` = 各 GP `[ε11, ε22, γ12]` 展平（quad 12 元 / tri 3 元）；`el.force()` = 全局节点力 `K_e d`
+  （quad 8 元 / tri 6 元）。
+- 体荷载 / 边荷载用 `p.eleLoad(elRef, {...})`（`bodyForce` 单位体积力 / `surfaceLoad` 逐边全局面力，
+  2D 乘厚度；见 [api-analysis.md](api-analysis.md)）。`eleLoad` 换算为等价节点荷载追加到该 Plain 模式，
+  与 `nodalLoad` 同样参与 `load_factor · series.factor_at(t)`、`loadConst`、`setTime`、`DisplacementControl`。
+- 公式与验证见 [`docs/specs/M4-01-ndmaterial-2d-continuum.md`](../specs/M4-01-ndmaterial-2d-continuum.md)；
+  golden `tests/golden/L4_continuum_2d.json`（Example 6.1 + 体/边荷载 + Tri31 共 9 case）；
+  示例 `examples/example6_1_solid_beam.js` / `examples/continuum_eleload.js`。
+
 ## `ElementRef` — 单元句柄
 
 ```js
@@ -316,6 +358,8 @@ b.basicDeformation(); // Float64Array(3) = [δ, θ_i', θ_j']
 | `el.basicForce()` | 梁 / `ZeroLengthSection` | 梁 `[N, M_i, M_j]`；`ZeroLengthSection` `[N, M]`；`Truss` → `unimplemented` |
 | `el.sectionForce()` | `DispBeamColumn2D`（M2-04）· `ForceBeamColumn2D`（M2-05b） | 各积分点 `[N, M]` 展平 `[N0, M0, N1, M1, …]`；其他单元 → `unimplemented` |
 | `el.sectionDeformation()` | `DispBeamColumn2D`（M2-04）· `ForceBeamColumn2D`（M2-05b） | 各积分点 `[ε0, κ]` 展平；其他单元 → `unimplemented` |
+| `el.stress()` | `FourNodeQuad` / `Tri31`（M4-01） | 各 GP `[σ11, σ22, τ12]` 展平（quad 12 元、tri31 3 元）；其他单元 → `unimplemented` |
+| `el.strain()` | `FourNodeQuad` / `Tri31`（M4-01） | 各 GP `[ε11, ε22, γ12]` 展平（quad 12 元、tri31 3 元）；其他单元 → `unimplemented` |
 | `el.basicDeformation()` | 梁 / `ZeroLengthSection` | 梁 `[δ, θ_i', θ_j']`；`ZeroLengthSection` `[Δux, Δrz]`；`Truss` → `unimplemented` |
 
 > 为什么不是返回 `Truss` 本身？wasm 侧 `addElement(spec)` 会把规格 move 进模型，

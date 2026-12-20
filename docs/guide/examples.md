@@ -23,6 +23,8 @@ node examples/diagnostics_recorder.js
 node examples/hht_trbdf2_rayleigh.js
 node examples/envelope_export.js
 node examples/element_mass_3d_fiber.js
+node examples/example6_1_solid_beam.js
+node examples/continuum_eleload.js
 ```
 
 | 示例 | 内容 | 测试（读同一个 golden） | golden |
@@ -46,6 +48,8 @@ node examples/element_mass_3d_fiber.js
 | [`hht_trbdf2_rayleigh.js`](../../examples/hht_trbdf2_rayleigh.js) | **M3-05** · `HHT({ alpha })` / `TRBDF2()` 积分器对比 + `rayleigh` 4 项（αM / βK / βKinit / βKcomm） | `tests/js/l3_integrators.test.ts` | `tests/golden/L3_integrators.json` |
 | [`envelope_export.js`](../../examples/envelope_export.js) | **M3-06** · `envelopeRecorder`（包络极值 + 首次时刻）· 二进制矩阵导出 `systemMatrix/massMatrix({ binary: true })` | `tests/js/l3_envelope_export.test.ts` | —（字节布局自洽） |
 | [`element_mass_3d_fiber.js`](../../examples/element_mass_3d_fiber.js) | **M3-07** · 单元质量补全：`ElasticBeamColumn3D`（`rho` 集中 / 一致）+ 纤维梁 `DispBeamColumn2D` / `ForceBeamColumn2D`（`rho` 集中 / 一致） | `tests/js/l3_element_mass_completion.test.ts` | `tests/golden/L3_element_mass_completion.json` |
+| [`example6_1_solid_beam.js`](../../examples/example6_1_solid_beam.js) | **M4-01** · Example 6.1 · 2D 实体简支梁：`FourNodeQuad`（8×2，`PlaneStrain`）+ `ElasticIsotropic` + `ConstantSeries` 节点荷载 | `tests/js/l4_continuum_2d.test.ts` | `tests/golden/L4_continuum_2d.json` |
+| [`continuum_eleload.js`](../../examples/continuum_eleload.js) | **M4-01** · 2D 连续体 `eleLoad`（quad `bodyForce` + tri31 两边 `surfaceLoad`）+ `stress()/strain()` | `tests/js/l4_continuum_2d.test.ts` | `tests/golden/L4_continuum_2d.json` |
 
 ## 1. `example1_1.js` · 2D 三杆桁架
 
@@ -188,7 +192,19 @@ a.run(1);
 
 全部 76 步 `{u, N, t}` 与 `tests/golden/L2_concrete02.json`（openseespy 3.8.0）一致。
 
-## 10. 这些数字怎么来的
+## 10. `example6_1_solid_beam.js` / `continuum_eleload.js` · 2D 连续体（M4-01）
+
+- **Example 6.1**：梁 `40×10`，`8×2` 四边形（27 节点 / 16 单元），`ElasticIsotropic(E=1000, nu=0.25)`，
+  `PlaneStrain`，`thickness=1`；节点 1 固定、节点 9（右下）竖向约束；节点 5（底中）与 23（顶中）各 `fy=−1`
+  （`ConstantSeries`，单静力步）。
+  - 底中节点 5 位移：`[1.045290e−2, −3.235626e−2]`；顶中节点 23：`[1.045290e−2, −3.235861e−2]`
+  - 反力总和：`[0, +2]`（pin 1 = `[0, 1]`、roller 9 = `[0, 1]`）
+  - 单元 1 GP0 应力 `[σ11, σ22, τ12] = [8.791108e−2, −2.908244e−1, −1.355968e−1]`；
+    应变 `[ε11, ε22, γ12] = [1.732993e−4, −3.001201e−4, −3.389921e−4]`
+- **`continuum_eleload.js`**：畸变四边形 `bodyForce [1, 0.5]`（`el.stress()`/`strain()` 4 GP）+ 三角形
+  `Tri31` 在 edge 2 / edge 3 上 `surfaceLoad`；打印位移、应力、应变。
+
+## 11. 这些数字怎么来的
 
 - `oracle/cases/L1_*.py` 用 OpenSeesPy 3.8.0 建同一个模型 → `oracle/gen.py` 写出 `tests/golden/*.json`（仅开发机，不入发布物）。
 - Rust 集成测试 `crates/feajs-api/tests/l1_*.rs` 与 JS 测试 `tests/js/l1_*.test.ts`（`pnpm test` / vitest）都读同一份 golden 做断言。

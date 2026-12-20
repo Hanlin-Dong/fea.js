@@ -22,7 +22,7 @@ pub use log::{LogSink, MemoryLog, NullLog};
 pub use matrix::{Matrix, Vector};
 pub use node::Node;
 pub use timeseries::{Constant, Linear, Path, TimeSeries, Trig};
-pub use traits::{ElemCtx, Element, Section2D, UniaxialMaterial};
+pub use traits::{ElemCtx, Element, NDMaterial, Section2D, StressForm, UniaxialMaterial};
 pub use value::Response;
 
 /// 对象 tag（i32；与结构工程常见的整数编号一致）。
