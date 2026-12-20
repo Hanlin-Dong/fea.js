@@ -2089,7 +2089,8 @@ impl Analysis {
     }
 }
 
-/// 解析矩阵导出选项 `opts?`：`undefined`/`null`/`{}` → `false`；`{ binary: boolean }`；其他 → `badArgs`。
+/// 解析矩阵导出选项 `opts?`：`undefined`/`null`/`{}`/`{ binary: undefined }` → `false`；`{ binary: boolean }`；
+/// 其他（含 `{ binary: null }` 等非布尔）→ `badArgs`。
 fn parse_binary_flag(opts: &Option<JsValue>, what: &str) -> Result<bool, JsValue> {
     let Some(o) = opts else { return Ok(false) };
     if o.is_undefined() || o.is_null() {
@@ -2101,19 +2102,21 @@ fn parse_binary_flag(opts: &Option<JsValue>, what: &str) -> Result<bool, JsValue
         ))));
     }
     check_opts_keys(o, what, &["binary"]).map_err(to_js_err)?;
-    match get_prop(o, "binary") {
-        None => Ok(false),
-        Some(v) => {
-            if v.is_undefined() {
-                return Ok(false);
-            }
-            v.as_bool().ok_or_else(|| {
-                to_js_err(FeaError::bad_args(format!(
-                    "{what}: option \"binary\" must be a boolean"
-                )))
-            })
-        }
+    // 显式检查属性是否存在：`{ binary: undefined }` 视为缺省；`{ binary: null }` 等非布尔 → badArgs
+    let key = JsValue::from_str("binary");
+    let has = js_sys::Reflect::has(o, &key).unwrap_or(false);
+    if !has {
+        return Ok(false);
     }
+    let v = js_sys::Reflect::get(o, &key).unwrap_or(JsValue::UNDEFINED);
+    if v.is_undefined() {
+        return Ok(false);
+    }
+    v.as_bool().ok_or_else(|| {
+        to_js_err(FeaError::bad_args(format!(
+            "{what}: option \"binary\" must be a boolean"
+        )))
+    })
 }
 
 // ---------------------------------------------------------------------------

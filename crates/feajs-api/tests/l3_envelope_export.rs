@@ -187,10 +187,6 @@ fn system_matrix_binary_matches_coo_and_layout() {
     check_coo_bytes(&bytes, n, &trip);
     // 直接调用 coo_to_bytes 与 Session 方法一致
     assert_eq!(coo_to_bytes(n, &trip).unwrap(), bytes);
-    // 偏移对齐：values 起始于 8（8 字节对齐），rows/cols 4 字节对齐
-    assert_eq!(8 % 8, 0);
-    assert_eq!((8 + 8 * trip.len()) % 4, 0);
-    assert_eq!((8 + 12 * trip.len()) % 4, 0);
 }
 
 #[test]

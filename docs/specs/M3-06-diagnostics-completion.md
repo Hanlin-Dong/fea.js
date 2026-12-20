@@ -39,7 +39,7 @@ const mbuf = m.massMatrix({ binary: true });
 **校验 / 错误码**
 
 - `envelopeRecorder`：与 `recorder` 同契约 —— `node`/`element` 二选一（否则 `badArgs`）、`dof` 仅节点、`field` 仅单元、未知键/未知 `response`/未知 `field`/错类型句柄 → `badArgs`；节点或单元不存在 → `notFound`；节点 dof 越界 → `badArgs`；单元不支持 `axialForce` → 同 `axialForce()` 的错误。
-- 矩阵导出选项：`opts` 非对象/数组（如 `3`、`"binary"`、`[]`）→ `badArgs`；未知键 → `badArgs`；`binary` 非布尔（`"yes"` / `1`）→ `badArgs`。
+- 矩阵导出选项：`opts` 缺省 / `undefined` / `null` / `{}` → 默认 COO 对象；`opts` 非对象/数组（如 `3`、`"binary"`、`[]`）→ `badArgs`；未知键 → `badArgs`；`binary` 非布尔（`"yes"` / `1` / `null`）→ `badArgs`（`{ binary: undefined }` 视为缺省）。
 
 ## 3. 语义细节
 

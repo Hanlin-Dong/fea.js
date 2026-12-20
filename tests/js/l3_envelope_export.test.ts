@@ -188,5 +188,11 @@ describe("L3 · EnvelopeRecorder + binary matrix export (M3-06)", () => {
     expectFeaError(() => m.massMatrix({ binary: 1 } as any), "badArgs");
     expectFeaError(() => m.massMatrix({ bogus: 1 } as any), "badArgs");
     expectFeaError(() => (m as any).massMatrix("binary"), "badArgs");
+    // null / undefined 边界：{ binary: null } → badArgs；{ binary: undefined } 缺省；顶层 null 视为无选项
+    expectFeaError(() => m.systemMatrix({ binary: null } as any), "badArgs");
+    expectFeaError(() => m.massMatrix({ binary: null } as any), "badArgs");
+    expect((m.systemMatrix({ binary: undefined } as any) as any).n).toBe(coo.n);
+    expect((m.systemMatrix(null as any) as any).n).toBe(coo.n);
+    expect((m.massMatrix(null as any) as any).n).toBe(coo.n);
   });
 });

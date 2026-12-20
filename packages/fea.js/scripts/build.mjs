@@ -200,12 +200,14 @@ export declare class Model {
   setTime(t: number): void;
   massMatrix(): MatrixCOO;
   massMatrix(opts: { binary: true }): ArrayBuffer;
+  massMatrix(opts: { binary?: false }): MatrixCOO;
   massMatrix(opts?: { binary?: boolean }): MatrixCOO | ArrayBuffer;
   recorder(opts: { node: Node; dof: string | number; response?: "disp" | "vel" | "accel" | "reaction" } | { element: ElementRef; field: "axialForce" }): Recorder;
   envelopeRecorder(opts: { node: Node; dof: string | number; response?: "disp" | "vel" | "accel" | "reaction" } | { element: ElementRef; field: "axialForce" }): EnvelopeRecorder;
   reactions(): Float64Array;
   systemMatrix(): MatrixCOO;
   systemMatrix(opts: { binary: true }): ArrayBuffer;
+  systemMatrix(opts: { binary?: false }): MatrixCOO;
   systemMatrix(opts?: { binary?: boolean }): MatrixCOO | ArrayBuffer;
 }
 export type SolverName = "bandGeneral" | "bandSPD" | "fullGeneral" | "profileSPD" | "sparseGeneral" | "sparseSYM" | "diagonal";
