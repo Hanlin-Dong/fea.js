@@ -22,6 +22,7 @@ function serializeError(err) {
 }
 
 // 只回传结构化数据：TypedArray → 普通数组，丢弃函数/undefined/symbol。
+// 深度上限 16：防深层递归/循环（不限制宽度/超大数组，超大结果仍会完整序列化）。
 function toPlain(value, depth = 0) {
   if (depth > 16) return null;
   if (value === null) return null;

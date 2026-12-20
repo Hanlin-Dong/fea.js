@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Playwright E2E 配置：使用系统 Edge（channel: "msedge"，不下载浏览器）；vite preview 提供构建产物。
+// Playwright E2E 配置：默认使用系统 Edge（channel: "msedge"，不下载浏览器）；
+// 可用环境变量 PLAYWRIGHT_CHANNEL 覆盖（如 "chrome"、"chromium"——后者需先安装 Playwright 浏览器）；
+// vite preview 提供构建产物。
 import { defineConfig } from "@playwright/test";
+
+const channel = process.env.PLAYWRIGHT_CHANNEL || "msedge";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -10,7 +14,7 @@ export default defineConfig({
   workers: 1,
   reporter: [["list"]],
   use: {
-    channel: "msedge",
+    channel,
     headless: true,
     viewport: { width: 1440, height: 900 },
     baseURL: "http://127.0.0.1:4173",

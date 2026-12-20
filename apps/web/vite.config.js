@@ -2,6 +2,8 @@
 import { defineConfig } from "vite";
 
 export default defineConfig({
+  // 生产构建默认 base = "/"（dist/index.html 以 /assets/... 绝对路径引用资源，仅适合站点根路径部署）。
+  // 部署到子路径时需显式配置 base（如 `vite build --base=/sub/` 或在此设 base: "/sub/"）。
   server: {
     // fea.js is a workspace package (symlinked): let Vite read the wasm from packages/fea.js/dist.
     fs: { allow: ["../.."] },

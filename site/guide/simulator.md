@@ -6,7 +6,7 @@ fea.js 自带一个纯前端模拟器：不需要服务器，在浏览器里写�
 
 ```bash
 pnpm install
-pnpm --filter fea.js build:release     # 生成 release wasm（体积预算按 release 计）
+pnpm build:js:release                  # = pnpm --filter fea.js build:release；生成 release wasm（体积预算按 release 计）
 pnpm dev:web                           # 打开 Vite 输出的本地地址（默认 http://localhost:5173）
 ```
 
@@ -17,7 +17,7 @@ pnpm build:web
 pnpm --filter feajs-web preview
 ```
 
-> 仓库里的 wasm 体积预算：raw ≤ 1.5 MiB、gzip ≤ 500 KB。用 `pnpm check:budget` 复核；如果当前是开发构建（wasm 会大很多），先运行 `pnpm --filter fea.js build:release`。
+> 生产构建默认 `base` 为 `/`（根路径部署）；部署到子路径时需显式配置 `base`。仓库里的 wasm 体积预算：raw ≤ 1.5 MiB、gzip ≤ 500 KB，用 `pnpm check:budget` 复核；如果当前是开发构建（wasm 会大很多），先运行 `pnpm build:js:release`。
 
 ## 界面一览
 
@@ -60,28 +60,38 @@ return { /* 场景对象，见下 */ };
 | `title` | `string` | 结果面板与视口标题 |
 | `ndm` / `ndf` | `2 \| 3` / `number` | 空间维数与每节点自由度数 |
 | `mesh.nodes` | `{ tag, x, y, z? }[]` | 节点数组；**`frames[].u` 必须按此顺序展平**（`z` 缺省 0） |
-| `mesh.elements` | `{ type, nodes: tag[], group? }[]` | `type`: `"truss" \| "beam" \| "quad" \| "tri" \| "shell" \| "brick"`；`group: "column"` 用靛蓝色 |
+| `mesh.elements` | `{ type, nodes: tag[], group? }[]` | `type`: `"truss" \| "beam" \| "quad" \| "tri" \| "shell" \| "brick" \| "sspquad" \| "sspbrick"`；`group: "column"` 用靛蓝色 |
 | `supports` | `{ node, fixed: number[] }[]` | `fixed` = 被固定的**局部 dof 下标**（0=ux, 1=uy, 2=uz(3D), 3=rx…） |
-| `loads` | `{ node, values: number[] }[]` | 前 `ndm` 个分量，用于绘制荷载箭头 |
+| `loads` | `{ node, values: number[] }[]` | 前 `ndm` 个分量。表示**参考/组合荷载**，仅用于绘制方向箭头；`DisplacementControl` / `LinearSeries` 等分析下各帧实际荷载可能不同，箭头不代表逐帧实际值 |
 | `frames` | `{ label?, u: number[] }[]` | 至少 1 帧；`u.length = nodes.length × ndf`；多帧自动往返播放 |
 | `summary` | `{ ok, steps?, iterations?, maxDisp?, extra? }` | `extra` 键值逐行显示在结果面板 |
 | `logs` | `string[]?` | 折叠显示的求解日志 |
 
 `frames[].u` 的布局：按 `mesh.nodes` 顺序，每节点依次为 `[ux, uy, (uz), (rx, ry, rz)]` 的前 `ndf` 个分量。2D 常见 `ndf=2`（ux,uy）或 `3`（ux,uy,rz）；3D 常见 `ndf=6`。
 
+校验规则：`mesh.nodes` 的 `x/y/z` 必须有限（`z` 缺省 0）；`ndm` 为 2 或 3；`ndf` 为 1..6 的正整数；每帧 `u.length === nodes.length × ndf` 且每个值有限；不合法时错误框显示 `FeaError` / `badArgs`，应用不崩溃。
+
 ## 变形动画与颜色
 
 - **自动缩放**：取所有帧中最大节点平动位移 `|u|max`，`自动缩放系数 = 0.10 × 模型最大尺寸 / |u|max`，使最大位移约占模型尺寸 10%；滑杆再乘 ×0–×3（默认 ×1.00）。
 - **播放**：帧间线性插值、往返循环（约 3.6 s 单程）；暂停后仍可旋转、缩放或拖动滑杆（立即重绘）。
 - **支座**：沿主要被约束平动方向画琥珀色小锥 + 底盘。
-- **荷载**：粉色箭头，箭头尖落在节点上，长度按全局最大荷载归一。
-- **颜色**：桁架橙、梁柱蓝（柱靛蓝）、quad/tri 绿、壳青、brick 青绿、支座琥珀、荷载粉。
+- **荷载**：粉色箭头，箭头尖落在节点上，长度按全局最大荷载归一。箭头显示 `loads` 中的**参考/组合荷载**（方向示意），不随帧变化，不代表 `DisplacementControl` / `LinearSeries` 等分析下逐帧实际荷载。
+- **颜色**：桁架橙、梁柱蓝（柱靛蓝）、quad/tri/sspquad 绿、壳青、brick/sspbrick 青绿、支座琥珀、荷载粉。
 - 连续体与壳只画**线框**（梁柱为圆柱），不做实体面、应力云图或内力图。
+
+## 调试与测试
+
+- `window.__feajsDebug`：`{ ready, editorReady, workerReady, lastRun, framesRendered, sceneFramesRendered, view3d, playing, frame, frameCount, title, error, workerVersion }`；`ready` 在页面初始化完成后才为 true；`framesRendered` 仅在活动场景渲染时递增，`sceneFramesRendered` 仅在播放多帧动画时递增（暂停冻结、恢复后继续）。
+- `window.__feajsEditor`：`getValue()` / `setValue(code)` / `focus()` / `run()` / `getEditor()`。
+- 自动化测试（E2E）默认使用 Windows 系统 Edge（不下载浏览器；可用 `PLAYWRIGHT_CHANNEL` 覆盖）；干净检出的顺序：`pnpm install` → `pnpm build:js:release` → `pnpm --filter feajs-web test:e2e`。缺少构建产物时脚本会给出明确的前置命令。
+- 默认截图写 `apps/web/test-results/m5-simulator.png`；设置 `FEAJS_DOCS_SCREENSHOT=1` 时才更新 `docs/images/m5-simulator.png`。
 
 ## 已知限制
 
-- 示例脚本在 Worker 内全权执行，不是安全沙箱；只运行可信脚本。
-- 单文件脚本（无多文件/模块导入）；`return` 不合法会报错 `badResult` 并显示错误框。
-- WebGL 不可用时视口给出提示并禁用动画，数值结果/错误面板仍可用。
+- 示例脚本在 Worker 内全权执行，不是安全沙箱；只运行可信脚本。运行默认 30 s 超时（可用 `window.__feajsTimeoutMs` 覆盖），超时会终止并重建 Worker，错误框报 `FeaError` / `timeout`。
+- 单文件脚本（无多文件/模块导入）；`return` 不合法（含非有限 z、位移数组长度不符/非有限等）会报 `badArgs` 并显示错误框。
+- WebGL 不可用时视口给出降级提示并禁用动画控件；数值结果面板、错误框与成功状态仍正常工作。
+- 荷载箭头显示参考/组合荷载，不代表逐帧实际荷载。
 - 仅线框 + 变形动画，无应力云图、时程曲线或图表。
 - 3.1 / 3.3 为自建演示模型，不新增对拍 golden；1.1 / 6.1 与既有 golden 对齐。

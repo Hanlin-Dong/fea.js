@@ -941,14 +941,29 @@ details.err-stack pre {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .viewport-controls {
-    gap: 8px;
+    gap: 6px 8px;
     padding: 6px 8px;
+    flex-wrap: wrap;
+    justify-content: center;
+    white-space: normal;
+    width: max-content;
+    max-width: calc(100% - 16px);
+  }
+  .ctrl-btn {
+    height: 26px;
+    padding: 0 8px;
+  }
+  #play-btn {
+    min-width: 64px;
+  }
+  .frame-label {
+    min-width: 0;
   }
   .scale-ctrl > span:first-child {
     display: none;
   }
   .scale-ctrl input[type="range"] {
-    width: 76px;
+    width: 72px;
   }
   .brand-text p {
     display: none;

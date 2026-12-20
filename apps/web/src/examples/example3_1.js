@@ -97,6 +97,8 @@ for (let i = 0; i < r.length; i += 3) {
 }
 const fmt = (v) => Array.from(v, (x) => x.toFixed(6)).join(", ");
 
+// 仅用于视图箭头：参考/组合荷载（侧向为 DisplacementControl 的参考荷载，随加载步按比例放大；
+// 竖向为重力常量）；不是逐帧实际荷载值。
 const loads = [];
 for (let c = 0; c < 3; c++) loads.push({ node: grid[1][c].tag, values: [100, -120] });
 for (let c = 0; c < 3; c++) loads.push({ node: grid[2][c].tag, values: [200, -120] });

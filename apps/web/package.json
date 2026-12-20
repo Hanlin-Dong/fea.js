@@ -7,7 +7,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "check:budget": "node scripts/check-budget.mjs",
-    "test:e2e": "pnpm build && playwright test"
+    "test:e2e": "node scripts/ensure-fea-dist.mjs && pnpm build && playwright test"
   },
   "dependencies": {
     "fea.js": "workspace:*",

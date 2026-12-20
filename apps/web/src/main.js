@@ -8,12 +8,14 @@ import { EXAMPLES } from "./examples/index.js";
 import { createViewer } from "./viewer.js";
 
 // 调试钩子（E2E 用）；字段语义见 docs/specs/M5-wasm-web-simulator.md。
+// ready 在 boot() 完成（编辑器 / 视口 / Worker 启动流程都已走完）后才置 true。
 const debug = {
-  ready: true,
+  ready: false,
   editorReady: false,
   workerReady: false,
   lastRun: null,
   framesRendered: 0,
+  sceneFramesRendered: 0,
   view3d: false,
   playing: false,
   frame: 0,
@@ -58,6 +60,20 @@ let activeRunId = null;
 let lastPlaying = null;
 let lastFrameKey = "";
 let lastRunInfo = null;
+let runTimer = 0;
+const DEFAULT_RUN_TIMEOUT_MS = 30000;
+
+function clearRunTimer() {
+  if (runTimer) {
+    clearTimeout(runTimer);
+    runTimer = 0;
+  }
+}
+
+function runTimeoutMs() {
+  const v = Number(window.__feajsTimeoutMs);
+  return Number.isFinite(v) && v > 0 ? v : DEFAULT_RUN_TIMEOUT_MS;
+}
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -101,13 +117,8 @@ function clearSceneView() {
   debug.frame = 0;
   debug.frameCount = 0;
   if (frameLabel) frameLabel.textContent = "帧 — / —";
-  if (playBtn) {
-    playBtn.disabled = true;
-    playBtn.dataset.playing = "false";
-    playBtn.textContent = "▶ 播放";
-  }
+  syncPlayButton(false);
   if (scaleSlider) scaleSlider.disabled = true;
-  if (canvas) canvas.dataset.playing = "false";
   if (sceneTitleEl) sceneTitleEl.textContent = "尚未运行";
   if (sceneMetaEl) sceneMetaEl.textContent = "运行脚本后在此显示变形动画";
 }
@@ -134,12 +145,13 @@ function fillSummaryEmpty(text) {
 
 function computeMaxDisp(result, ndm, ndf) {
   const nodes = result.mesh.nodes;
+  const comps = Math.min(Number(ndm) || 2, Number(ndf) || 2);
   let best = { value: 0, node: nodes[0]?.tag ?? "—" };
   for (const f of result.frames || []) {
     const u = f.u;
     for (let i = 0; i < nodes.length; i++) {
       let s = 0;
-      for (let d = 0; d < ndm; d++) {
+      for (let d = 0; d < comps; d++) {
         const v = Number(u[i * ndf + d]) || 0;
         s += v * v;
       }
@@ -166,22 +178,37 @@ function validateScene(r) {
       !Number.isFinite(Number(n.x)) ||
       !Number.isFinite(Number(n.y))
     ) {
-      return { ok: false, message: "mesh.nodes 每项必须含有限的 tag / x / y（z 可选）" };
+      return { ok: false, message: "mesh.nodes 每项必须含有限的 tag / x / y（z 可选，缺省 0）" };
+    }
+    const z = n.z === undefined ? 0 : Number(n.z);
+    if (!Number.isFinite(z)) {
+      return { ok: false, message: "mesh.nodes 的 z 必须是有限数值（缺省 0）" };
     }
   }
   if (!Array.isArray(r.mesh.elements)) return { ok: false, message: "mesh.elements 必须是数组" };
+  const ndf = Number(r.ndf);
+  if (!Number.isInteger(ndf) || ndf < 1 || ndf > 6) {
+    return { ok: false, message: "ndf 必须是 1..6 的整数" };
+  }
+  const ndm = Number(r.ndm);
+  if (ndm !== 2 && ndm !== 3) return { ok: false, message: "ndm 必须是 2 或 3" };
   if (!Array.isArray(r.frames) || r.frames.length === 0) {
     return { ok: false, message: "frames 必须是非空数组（至少 1 帧）" };
   }
+  const need = r.mesh.nodes.length * ndf;
   for (const f of r.frames) {
     if (!f || (!Array.isArray(f.u) && !ArrayBuffer.isView(f.u))) {
       return { ok: false, message: "frames 每帧必须含位移数组 u（按 mesh.nodes 顺序 × ndf 展平）" };
     }
+    if (f.u.length !== need) {
+      return { ok: false, message: `frames[].u 长度必须等于 nodes.length × ndf = ${need}（实际 ${f.u.length}）` };
+    }
+    for (let i = 0; i < f.u.length; i++) {
+      if (!Number.isFinite(Number(f.u[i]))) {
+        return { ok: false, message: `frames[].u 含非有限数值（下标 ${i}）` };
+      }
+    }
   }
-  const ndf = Number(r.ndf);
-  if (!Number.isInteger(ndf) || ndf < 1 || ndf > 6) return { ok: false, message: "ndf 必须是 1..6 的整数" };
-  const ndm = Number(r.ndm);
-  if (ndm !== 2 && ndm !== 3) return { ok: false, message: "ndm 必须是 2 或 3" };
   return { ok: true, message: "" };
 }
 
@@ -228,6 +255,7 @@ function renderSummary(result, elapsedMs) {
 }
 
 function showError(err, elapsedMs) {
+  clearRunTimer();
   const info = {
     name: err && err.name ? String(err.name) : "Error",
     code: err && err.code !== undefined && err.code !== null ? String(err.code) : null,
@@ -270,6 +298,9 @@ function showError(err, elapsedMs) {
 
 function handleTick(st) {
   debug.framesRendered = st.framesRendered;
+  debug.sceneFramesRendered = Number.isFinite(st.sceneFramesRendered)
+    ? st.sceneFramesRendered
+    : debug.sceneFramesRendered;
   debug.playing = st.playing;
   debug.frame = st.frameIndex;
   debug.frameCount = st.frameCount;
@@ -289,8 +320,20 @@ function handleTick(st) {
   }
 }
 
+function estimateSceneInfo(result) {
+  const nodes = result.mesh.nodes;
+  const is3d =
+    Number(result.ndm) === 3 ||
+    nodes.some((n) => {
+      const z = n.z === undefined ? 0 : Number(n.z);
+      return Number.isFinite(z) && Math.abs(z) > 1e-9;
+    });
+  return { is3d, frameCount: result.frames.length, autoScale: 1, noViewer: true };
+}
+
 function handleResult(msg) {
   if (msg.id !== activeRunId) return; // 忽略过期响应
+  clearRunTimer();
   const elapsed = Number.isFinite(Number(msg.elapsedMs)) ? Number(msg.elapsedMs) : 0;
   if (!msg.ok) {
     showError(msg.error || { name: "Error", message: "未知错误" }, elapsed);
@@ -299,19 +342,25 @@ function handleResult(msg) {
   const result = msg.result;
   const check = validateScene(result);
   if (!check.ok) {
-    showError({ name: "FeaError", code: "badResult", message: check.message }, elapsed);
+    showError({ name: "FeaError", code: "badArgs", message: check.message }, elapsed);
     return;
   }
-  if (!viewer || !viewer.ok) {
-    showError({ name: "Error", code: "noWebGL", message: "WebGL 视图不可用，无法绘制场景。" }, elapsed);
-    return;
-  }
+  const viewOk = !!(viewer && viewer.ok);
   let info;
-  try {
-    info = viewer.setScene(result);
-  } catch (err) {
-    showError(err, elapsed);
-    return;
+  if (viewOk) {
+    try {
+      info = viewer.setScene(result);
+    } catch (err) {
+      showError(err, elapsed);
+      return;
+    }
+  } else {
+    // 无 WebGL：跳过 3D 场景，数值结果 / 成功状态照常输出（与 fallback 文案一致）。
+    info = estimateSceneInfo(result);
+    if (fallbackEl) {
+      fallbackEl.hidden = false;
+      fallbackMsg.textContent = "WebGL 不可用：仅显示数值结果，3D 变形动画已跳过。";
+    }
   }
   lastRunInfo = { frameCount: info.frameCount, is3d: info.is3d };
   lastPlaying = null;
@@ -320,8 +369,8 @@ function handleResult(msg) {
   renderSummary(result, elapsed);
   setBusy(false);
   setStatus("ok", "完成");
-  scaleSlider.disabled = false;
-  debug.view3d = !!info.is3d;
+  scaleSlider.disabled = !viewOk;
+  debug.view3d = !!(viewOk && info.is3d);
   debug.title = result.title || null;
   debug.lastRun = {
     ok: true,
@@ -333,15 +382,31 @@ function handleResult(msg) {
   debug.error = null;
   if (sceneTitleEl) sceneTitleEl.textContent = result.title || "未命名场景";
   if (sceneMetaEl) {
-    sceneMetaEl.textContent = `${info.is3d ? "3D" : "2D"} · ${result.mesh.nodes.length} 节点 · ${result.mesh.elements.length} 单元 · ${info.frameCount} 帧 · 自动缩放 ×${info.autoScale.toFixed(1)}`;
+    const base = `${info.is3d ? "3D" : "2D"} · ${result.mesh.nodes.length} 节点 · ${result.mesh.elements.length} 单元 · ${info.frameCount} 帧`;
+    sceneMetaEl.textContent =
+      viewOk && Number.isFinite(info.autoScale)
+        ? `${base} · 自动缩放 ×${info.autoScale.toFixed(1)}`
+        : `${base} · 无 WebGL（仅数值结果）`;
   }
   document.title = `${result.title || "场景"} · ${DEFAULT_TITLE}`;
-  handleTick({
-    framesRendered: debug.framesRendered,
-    playing: viewer.isPlaying(),
-    frameIndex: viewer.getState().frameIndex,
-    frameCount: info.frameCount,
-  });
+  if (viewOk) {
+    const st = viewer.getState();
+    handleTick({
+      framesRendered: debug.framesRendered,
+      sceneFramesRendered: debug.sceneFramesRendered,
+      playing: viewer.isPlaying(),
+      frameIndex: st.frameIndex,
+      frameCount: info.frameCount,
+    });
+  } else {
+    handleTick({
+      framesRendered: debug.framesRendered,
+      sceneFramesRendered: debug.sceneFramesRendered,
+      playing: false,
+      frameIndex: 0,
+      frameCount: info.frameCount,
+    });
+  }
 }
 
 function run() {
@@ -357,7 +422,11 @@ function run() {
   setBusy(true);
   setStatus("running", "求解中…");
   activeRunId = ++runSeq;
-  worker.postMessage({ type: "run", id: activeRunId, code });
+  const id = activeRunId;
+  const timeoutMs = runTimeoutMs();
+  worker.postMessage({ type: "run", id, code });
+  clearRunTimer();
+  runTimer = setTimeout(() => handleRunTimeout(id, timeoutMs), timeoutMs);
 }
 
 function loadExample(id) {
@@ -447,14 +516,44 @@ function initViewer() {
   }
 }
 
-function initWorker() {
+function handleRunTimeout(id, timeoutMs) {
+  if (id !== activeRunId || !running) return;
+  runTimer = 0;
+  const stale = worker;
+  worker = null;
+  workerReady = false;
+  debug.workerReady = false;
+  if (stale) {
+    try {
+      stale.terminate();
+    } catch {
+      /* 忽略终止异常 */
+    }
+  }
+  showError(
+    {
+      name: "FeaError",
+      code: "timeout",
+      message: `求解超时（>${timeoutMs} ms）：已终止并重建求解 Worker。请检查脚本是否存在死循环或过重计算。`,
+    },
+    timeoutMs,
+  );
+  startWorker();
+}
+
+function startWorker() {
+  let w;
   try {
-    worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+    w = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
   } catch (err) {
     showError({ name: "Error", code: "worker", message: `无法创建求解 Worker：${err && err.message ? err.message : err}` }, 0);
     return;
   }
-  worker.onmessage = (event) => {
+  worker = w;
+  workerReady = false;
+  debug.workerReady = false;
+  w.onmessage = (event) => {
+    if (w !== worker) return; // 忽略已终止旧 Worker 的迟到消息
     const msg = event.data;
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "ready") {
@@ -475,12 +574,13 @@ function initWorker() {
     }
     if ("ok" in msg) handleResult(msg);
   };
-  worker.onerror = (event) => {
+  w.onerror = (event) => {
+    if (w !== worker) return;
     workerReady = false;
     debug.workerReady = false;
     showError({ name: "Error", code: "worker", message: `求解 Worker 出错：${event.message || "无法加载 worker.js"}` }, 0);
   };
-  worker.postMessage({ type: "warmup" });
+  w.postMessage({ type: "warmup" });
 }
 
 function bindUi() {
@@ -521,10 +621,34 @@ function bindUi() {
   });
 }
 
+function teardown() {
+  clearRunTimer();
+  if (viewer) {
+    try {
+      viewer.dispose();
+    } catch {
+      /* 页面卸载阶段忽略清理异常 */
+    }
+    viewer = null;
+  }
+  if (worker) {
+    try {
+      worker.terminate();
+    } catch {
+      /* 忽略终止异常 */
+    }
+    worker = null;
+  }
+  workerReady = false;
+  debug.workerReady = false;
+}
+
 function boot() {
   document.title = DEFAULT_TITLE;
   setStatus("idle", "加载 wasm…");
   runBtn.disabled = true;
+  window.addEventListener("pagehide", teardown);
+  window.addEventListener("beforeunload", teardown);
   bindUi();
   initViewer();
   try {
@@ -533,7 +657,8 @@ function boot() {
     editorEl.innerHTML = `<div class="editor-fatal">编辑器初始化失败：${esc(err && err.message ? err.message : err)}</div>`;
     console.error("Monaco init failed:", err);
   }
-  initWorker();
+  startWorker();
+  debug.ready = true;
 }
 
 boot();

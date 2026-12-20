@@ -40,14 +40,18 @@ function edgesFor(count) {
   return out;
 }
 
+function isSharedResource(resource) {
+  return !!(resource && resource.userData && resource.userData.shared === true);
+}
+
 function disposeObject(obj) {
   if (!obj) return;
   obj.traverse((o) => {
-    if (o.geometry) o.geometry.dispose();
+    if (o.geometry && !isSharedResource(o.geometry)) o.geometry.dispose();
     if (o.material) {
       const mats = Array.isArray(o.material) ? o.material : [o.material];
       for (const m of mats) {
-        if (m && typeof m.dispose === "function") m.dispose();
+        if (m && !isSharedResource(m) && typeof m.dispose === "function") m.dispose();
       }
     }
   });
@@ -80,7 +84,7 @@ export function createViewer(canvas, options = {}) {
   controls.enablePan = true;
   controls.screenSpacePanning = true;
 
-  // 共享几何 / 材质（不随场景释放）
+  // 共享几何 / 材质（viewer 生命周期内复用；清场时凭 shared 标记跳过 dispose，仅 viewer.dispose() 释放）
   const sharedSphere = new THREE.SphereGeometry(1, 10, 8);
   const sharedCylinder = new THREE.CylinderGeometry(1, 1, 1, 8, 1, false);
   const sharedCone = new THREE.ConeGeometry(1, 1, 14, 1, false);
@@ -103,11 +107,15 @@ export function createViewer(canvas, options = {}) {
     opacity: 0.55,
     depthWrite: false,
   });
+  const sharedGeometries = [sharedSphere, sharedCylinder, sharedCone, sharedDisc];
+  const sharedMaterials = [supportMat, baseNodeMat, deformNodeMat, baseLineMat];
+  for (const resource of [...sharedGeometries, ...sharedMaterials]) resource.userData.shared = true;
 
   let modelRoot = null;
   let current = null;
   let disposed = false;
   let framesRendered = 0;
+  let sceneFramesRendered = 0;
   let rafId = 0;
   let lastTime = 0;
 
@@ -118,6 +126,7 @@ export function createViewer(canvas, options = {}) {
   let ndf = 2;
   let is3d = false;
   let modelSize = 1;
+  let maxDisplacement = 0;
   let frames = [];
   let frameCount = 0;
   let autoScale = 1;
@@ -144,7 +153,11 @@ export function createViewer(canvas, options = {}) {
   function fitCamera() {
     const radius = 0.5 * Math.hypot(modelSize, modelSize, modelSize) * 1.05;
     const fov = (camera.fov * Math.PI) / 180;
-    const dist = Math.max((radius / Math.sin(fov / 2)) * 1.12, modelSize * 0.6, 1);
+    // 竖屏/窄视口时水平 FOV 更小：按垂直/水平 FOV 较小者取景，避免横向裁切。
+    const aspect = camera.aspect > 0 ? camera.aspect : 1;
+    const hFov = 2 * Math.atan(Math.tan(fov / 2) * aspect);
+    const fitFov = Math.min(fov, hFov);
+    const dist = Math.max((radius / Math.sin(fitFov / 2)) * 1.12, modelSize * 0.6, 1e-6);
     controls.target.copy(baseCenter);
     if (is3d) {
       camera.up.set(0, 0, 1);
@@ -154,8 +167,8 @@ export function createViewer(canvas, options = {}) {
       camera.up.set(0, 1, 0);
       camera.position.set(baseCenter.x, baseCenter.y, baseCenter.z + dist);
     }
-    camera.near = Math.max(dist / 400, 0.01);
-    camera.far = dist * 30;
+    camera.near = Math.max(dist / 400, 1e-6);
+    camera.far = Math.max(dist * 30, 1);
     camera.updateProjectionMatrix();
     controls.minDistance = dist * 0.15;
     controls.maxDistance = dist * 6;
@@ -185,9 +198,9 @@ export function createViewer(canvas, options = {}) {
     const rawNodes = result.mesh.nodes;
     nodes = rawNodes.map((n) => ({
       tag: Number(n.tag),
-      x: Number(n.x) || 0,
-      y: Number(n.y) || 0,
-      z: Number(n.z) || 0,
+      x: Number.isFinite(Number(n.x)) ? Number(n.x) : 0,
+      y: Number.isFinite(Number(n.y)) ? Number(n.y) : 0,
+      z: Number.isFinite(Number(n.z)) ? Number(n.z) : 0,
     }));
     nodeIndex = new Map();
     nodes.forEach((n, i) => nodeIndex.set(n.tag, i));
@@ -207,7 +220,10 @@ export function createViewer(canvas, options = {}) {
     const need = nodes.length * ndf;
     frames = frames.map((f) => {
       const u = new Array(need).fill(0);
-      for (let i = 0; i < Math.min(need, f.u.length); i++) u[i] = Number(f.u[i]) || 0;
+      for (let i = 0; i < Math.min(need, f.u.length); i++) {
+        const v = Number(f.u[i]);
+        u[i] = Number.isFinite(v) ? v : 0;
+      }
       return { label: f.label, u };
     });
 
@@ -216,20 +232,24 @@ export function createViewer(canvas, options = {}) {
     const center = box.getCenter(new THREE.Vector3());
     const size = box.getSize(new THREE.Vector3());
     is3d = ndm === 3 || size.z > 1e-9;
-    modelSize = Math.max(size.x, size.y, size.z, 1e-6);
+    const rawSize = Math.max(size.x, size.y, size.z);
+    // 退化模型（单节点或所有节点重合）用固定单位尺度，保证节点/相机可见。
+    modelSize = rawSize > 1e-6 ? rawSize : 1;
     baseCenter = center;
 
     // 最大位移（平动）与自动缩放（最大位移 ≈ 模型尺寸 10%）
     let maxDisp = 0;
+    const comps = Math.min(ndm, ndf);
     for (const f of frames) {
       for (let i = 0; i < nodes.length; i++) {
         const b = i * ndf;
         let s = 0;
-        for (let d = 0; d < ndm; d++) s += f.u[b + d] * f.u[b + d];
+        for (let d = 0; d < comps; d++) s += f.u[b + d] * f.u[b + d];
         const mag = Math.sqrt(s);
         if (mag > maxDisp) maxDisp = mag;
       }
     }
+    maxDisplacement = maxDisp;
     autoScale = maxDisp > 1e-12 ? (0.1 * modelSize) / maxDisp : 1;
 
     deformed = new Float64Array(nodes.length * 3);
@@ -428,11 +448,16 @@ export function createViewer(canvas, options = {}) {
 
     for (let i = 0; i < nodes.length; i++) {
       const b = i * ndf;
-      const nx = nodes[i].x + (u0[b] + (u1[b] - u0[b]) * t) * k;
-      const ny = nodes[i].y + (u0[b + 1] + (u1[b + 1] - u0[b + 1]) * t) * k;
-      const nz = is3d
-        ? nodes[i].z + (u0[b + 2] + (u1[b + 2] - u0[b + 2]) * t) * k
-        : nodes[i].z;
+      // 按 ndf 安全取分量：2D ndf=2 [ux,uy]；ndf=1 时只取 ux，避免读到下一节点分量
+      const u0x = u0[b];
+      const u1x = u1[b];
+      const u0y = ndf > 1 ? u0[b + 1] : 0;
+      const u1y = ndf > 1 ? u1[b + 1] : 0;
+      const u0z = ndf > 2 ? u0[b + 2] : 0;
+      const u1z = ndf > 2 ? u1[b + 2] : 0;
+      const nx = nodes[i].x + (u0x + (u1x - u0x) * t) * k;
+      const ny = nodes[i].y + (u0y + (u1y - u0y) * t) * k;
+      const nz = is3d ? nodes[i].z + (u0z + (u1z - u0z) * t) * k : nodes[i].z;
       deformed[3 * i] = nx;
       deformed[3 * i + 1] = ny;
       deformed[3 * i + 2] = nz;
@@ -483,6 +508,7 @@ export function createViewer(canvas, options = {}) {
     if (!onTick) return;
     onTick({
       framesRendered,
+      sceneFramesRendered,
       playing,
       frameIndex: current ? Math.round(displayPhase) : 0,
       frameCount: current ? frameCount : 0,
@@ -505,7 +531,11 @@ export function createViewer(canvas, options = {}) {
     }
     controls.update();
     renderer.render(scene, camera);
-    framesRendered++;
+    if (current) {
+      framesRendered++;
+      // 仅在活动场景且正在播放多帧动画时递增：暂停时冻结，恢复后继续增长。
+      if (frameCount > 1 && playing) sceneFramesRendered++;
+    }
     emitTick();
   }
 
@@ -526,6 +556,7 @@ export function createViewer(canvas, options = {}) {
     current = null;
     frames = [];
     frameCount = 0;
+    maxDisplacement = 0;
     playing = false;
     phase = 0;
     displayPhase = 0;
@@ -565,24 +596,30 @@ export function createViewer(canvas, options = {}) {
       frameIndex: current ? Math.round(displayPhase) : 0,
       frameCount: current ? frameCount : 0,
       framesRendered,
+      sceneFramesRendered,
       scale: autoScale * scaleFactor,
       autoScale,
-      maxDisp: current ? (0.1 * modelSize) / (autoScale || 1) : 0,
+      maxDisp: current ? maxDisplacement : 0,
     };
   }
 
   function dispose() {
+    if (disposed) return;
     disposed = true;
     cancelAnimationFrame(rafId);
     resizeObserver.disconnect();
+    canvas.removeEventListener("webglcontextlost", onContextLost);
     controls.dispose();
     clear();
+    for (const g of sharedGeometries) g.dispose();
+    for (const m of sharedMaterials) m.dispose();
     renderer.dispose();
   }
 
   const resizeObserver = new ResizeObserver(() => resize());
   resizeObserver.observe(container);
-  canvas.addEventListener("webglcontextlost", (ev) => ev.preventDefault());
+  const onContextLost = (ev) => ev.preventDefault();
+  canvas.addEventListener("webglcontextlost", onContextLost);
 
   resize();
   rafId = requestAnimationFrame(tick);

@@ -56,6 +56,7 @@ for (let k = 1; k <= nz; k++) {
 }
 
 // 顶层荷载：侧向 +x 与竖向重力 −z（参考值，按 LinearSeries 逐步放大）
+// loads 仅用于视图箭头（参考荷载）；逐帧实际荷载随序列步 t=1..4 放大，箭头不代表逐帧实际值。
 const loads = [];
 const p = m.plainPattern();
 for (let j = 0; j <= ny; j++) {

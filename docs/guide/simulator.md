@@ -5,11 +5,13 @@
 ```bash
 # 仓库根目录（D:/OpenSeesRust）
 pnpm install
-pnpm --filter fea.js build:release     # 生成 release wasm（~979 KB；模拟器性能/体积预算按 release 计）
+pnpm build:js:release                 # = pnpm --filter fea.js build:release；生成 release wasm（~979 KB，体积预算按 release 计）
 pnpm dev:web                           # 打开 Vite 输出的本地地址（默认 http://localhost:5173）
 ```
 
 也可以先 `pnpm build:web` 再 `pnpm --filter feajs-web preview` 预览生产构建。
+
+> 生产构建默认 `base` 为 `/`（根路径部署）；部署到子路径时需显式配置 `base`。E2E 默认使用 Windows 系统 Edge（`PLAYWRIGHT_CHANNEL` 可覆盖）。
 
 ## 界面
 
@@ -54,43 +56,48 @@ return { /* 场景对象，见下 */ };
 | `mesh.nodes` | `{ tag, x, y, z? }[]` | 节点数组；**`frames[].u` 必须按此数组顺序展平**（`z` 缺省 0） |
 | `mesh.elements` | `{ type, nodes: tag[], group? }[]` | `type`: `"truss" \| "beam" \| "quad" \| "tri" \| "shell" \| "brick" \| "sspquad" \| "sspbrick"`；`group: "column"` 用靛蓝色以示区分 |
 | `supports` | `{ node, fixed: number[] }[]` | `fixed` = 被固定的**局部 dof 下标**（0=ux, 1=uy, 2=uz(3D), 3=rx…） |
-| `loads` | `{ node, values: number[] }[]` | 前 `ndm` 个分量（如 2D `[fx, fy]`、3D `[fx, fy, fz]`），用于绘制荷载箭头 |
+| `loads` | `{ node, values: number[] }[]` | 前 `ndm` 个分量（如 2D `[fx, fy]`、3D `[fx, fy, fz]`）。表示**参考/组合荷载**，仅用于绘制方向箭头；`DisplacementControl`/`LinearSeries` 等分析下各帧实际荷载可能不同，箭头不代表逐帧实际值 |
 | `frames` | `{ label?, u: number[] }[]` | 至少 1 帧；每帧 `u.length = nodes.length × ndf`；多帧时自动往返插值播放 |
 | `summary` | `{ ok, steps?, iterations?, maxDisp?, extra? }` | `extra` 的键值会逐行显示在结果面板（建议用足够位数的字符串保留精度） |
 | `logs` | `string[]?` | 折叠显示的求解日志 |
 
 `frames[].u` 的布局：按 `mesh.nodes` 顺序，每节点依次为 `[ux, uy, (uz), (rx, ry, rz)]` 的前 `ndf` 个分量。2D 常见 `ndf=2`（ux,uy）或 `3`（ux,uy,rz）；3D 常见 `ndf=6`。
 
+校验规则：`mesh.nodes` 的 `x/y/z` 必须有限（`z` 缺省 0）；`ndm` 为 2 或 3；`ndf` 为 1..6 的正整数；每帧 `u.length === nodes.length × ndf` 且每个值有限；不合法时错误框显示 `FeaError` / `badArgs`，应用不崩溃。
+
 ## 变形动画与颜色
 
 - **自动缩放**：取所有帧中最大的节点平动位移 `|u|max`，令 `自动缩放系数 = 0.10 × 模型最大尺寸 / |u|max`，使最大位移大约占模型尺寸的 10%；`变形缩放` 滑杆再乘以 ×0–×3（默认 ×1.00）。
 - **播放**：帧之间线性插值、往返循环（约 3.6 s 单程）；`暂停` 冻结当前帧，仍可旋转/缩放/拖滑杆（拖滑杆会立即按当前帧重绘）。
 - **支座**：沿主要被约束平动方向画琥珀色小锥 + 底盘（3D 沿 −z，2D 沿 −y；仅约束 ux 时沿 −x）。
-- **荷载**：粉色箭头，箭头尖落在节点上；箭头长度按该节点荷载与全局最大荷载之比缩放。
+- **荷载**：粉色箭头，箭头尖落在节点上；箭头长度按该节点荷载与全局最大荷载之比缩放。箭头显示 `loads` 中的**参考/组合荷载**（方向示意），不随帧变化，不代表 `DisplacementControl` / `LinearSeries` 等分析下逐帧实际荷载。
 - **颜色**：桁架橙、梁柱蓝（柱靛蓝）、quad/tri/sspquad 绿、壳青、brick/sspbrick 青绿、支座琥珀、荷载粉。
 - 连续体与壳单元只画**线框**（梁柱用圆柱），不做实体面、云图/应力着色或内力图。
 
 ## 调试与自动化钩子
 
-- `window.__feajsDebug`：`{ ready, editorReady, workerReady, lastRun, framesRendered, view3d, playing, frame, frameCount, title, error, workerVersion }`；`lastRun` 为 `{ ok, title, frameCount, summaryText, elapsedMs, error? } | null`。`document.body.dataset.status` 为 `idle | running | ok | error`。
+- `window.__feajsDebug`：`{ ready, editorReady, workerReady, lastRun, framesRendered, sceneFramesRendered, view3d, playing, frame, frameCount, title, error, workerVersion }`；`lastRun` 为 `{ ok, title, frameCount, summaryText, elapsedMs, error? } | null`。`ready` 在 boot 完成后才为 true；`framesRendered` 仅在活动场景渲染时递增，`sceneFramesRendered` 仅在活动场景播放多帧动画时递增（暂停冻结、恢复后继续）。`document.body.dataset.status` 为 `idle | running | ok | error`。
 - `window.__feajsEditor`：`getValue()` / `setValue(code)` / `focus()` / `run()` / `getEditor()`。
 - `data-testid`：`example-select`、`run-btn`、`status`、`editor`、`viewport`、`summary`、`error`、`play-btn`、`scale-slider`、`frame-label`。
+- 可访问性：`<canvas role="img" aria-label="有限元模型 2D/3D 变形动画视图">`；播放/暂停按钮同步 `aria-label` 与 `data-playing`；状态胶囊 `role="status" aria-live="polite"`。
 
 ## 测试与预算
 
 ```bash
-env -u NODE_OPTIONS pnpm --filter fea.js build:release   # 先确保 release wasm
+env -u NODE_OPTIONS pnpm --filter fea.js build:release   # 先确保 release wasm（已有 release dist 可跳过）
 pnpm check:budget                                        # wasm raw ≤ 1,572,864 B · gzip ≤ 512,000 B
-env -u NODE_OPTIONS pnpm test:e2e                        # = 构建 + Playwright（系统 Edge msedge）
+env -u NODE_OPTIONS pnpm --filter feajs-web test:e2e     # = ensure-fea-dist + build + Playwright（默认系统 Edge msedge）
 ```
 
-E2E 使用系统 Edge 的 `msedge` 通道（不下载浏览器）；headless 下以 SwiftShader 软件 WebGL 渲染 3D。详见 [`apps/web/README.md`](../../apps/web/README.md)。
+- 干净检出的完整顺序：`pnpm install` → `pnpm build:js:release` → `pnpm --filter feajs-web test:e2e`；`test:e2e` 先运行 `scripts/ensure-fea-dist.mjs`，缺少 `packages/fea.js/dist` 时打印前置构建命令并退出 1。
+- E2E 默认使用 Windows 系统 Edge 的 `msedge` 通道（不下载浏览器；可用 `PLAYWRIGHT_CHANNEL` 覆盖）；headless 下以 SwiftShader 软件 WebGL 渲染 3D。默认截图写 `apps/web/test-results/m5-simulator.png`，只有 `FEAJS_DOCS_SCREENSHOT=1` 才更新 `docs/images/m5-simulator.png`。详见 [`apps/web/README.md`](../../apps/web/README.md)。
 
 ## 已知限制
 
-- 示例脚本在 **Worker 内全权执行**，不是安全沙箱；只适合运行可信脚本。
-- 单文件脚本（无多文件/模块导入）；脚本必须 `return` 场景对象，否则报 `badResult`。
-- WebGL 不可用时视口显示提示并禁用动画，数值结果/错误面板仍工作。
+- 示例脚本在 **Worker 内全权执行**，不是安全沙箱；只适合运行可信脚本。运行默认 30 s 超时（可用 `window.__feajsTimeoutMs` 覆盖），超时会终止并重建 Worker，错误框报 `FeaError` / `timeout`。
+- 单文件脚本（无多文件/模块导入）；脚本必须 `return` 场景对象，不合法（含非有限 z、`u` 长度不符/非有限等）报 `badArgs` 并在错误框显示。
+- WebGL 不可用时视口显示降级提示并禁用动画控件；数值结果面板、错误框与成功状态仍正常工作（只跳过 3D 绘制）。
+- 荷载箭头显示参考/组合荷载（方向示意），不代表逐帧实际荷载。
 - 3.1/3.3 为自建演示模型，未新增对拍 golden；1.1/6.1 与既有 golden 对齐。
 - 3D 场景仅线框 + 变形动画；无应力云图、时程曲线或图表（v0.1 范围）。
-- 主 JS chunk（Monaco + Three）约 3.4 MB（gzip ≈ 868 KB），体积硬预算仅约束 wasm（raw/gzip）。
+- 主 JS chunk（Monaco + Three）约 3.4 MB（gzip ≈ 869 KB），体积硬预算仅约束 wasm（raw/gzip）。

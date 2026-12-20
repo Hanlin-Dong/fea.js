@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// fea.js 模拟器 E2E（系统 Edge msedge channel；headless 软件 WebGL）：
-// 页面加载 / Example 1.1 / Example 3.3（Gate + 截图）/ 3.1 / 6.1 / 错误处理 / 编辑器改脚本 / 快捷键与缩放滑杆。
+// fea.js 模拟器 E2E（默认系统 Edge msedge channel，headless 软件 WebGL；可用 PLAYWRIGHT_CHANNEL 覆盖）：
+// 页面加载 / Example 1.1 / Example 3.3（Gate + 暂停冻结 + 截图）/ 3.1 / 6.1 / 错误处理与场景校验 /
+// 无 WebGL 降级 / Worker 超时重启 / 编辑器改脚本 / 快捷键与缩放滑杆。
+// 截图默认写 apps/web/test-results/m5-simulator.png；仅 FEAJS_DOCS_SCREENSHOT=1 时写 docs/images/m5-simulator.png。
 import { test, expect } from "@playwright/test";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const SHOT_PATH = fileURLToPath(new URL("../../../docs/images/m5-simulator.png", import.meta.url));
+const DOCS_SHOT_PATH = fileURLToPath(new URL("../../../docs/images/m5-simulator.png", import.meta.url));
+const DEFAULT_SHOT_PATH = fileURLToPath(new URL("../test-results/m5-simulator.png", import.meta.url));
+const WRITE_DOCS_SHOT = process.env.FEAJS_DOCS_SCREENSHOT === "1";
+const SHOT_PATH = WRITE_DOCS_SHOT ? DOCS_SHOT_PATH : DEFAULT_SHOT_PATH;
 
 async function waitReady(page) {
   await page.waitForFunction(
@@ -29,6 +34,10 @@ async function waitFramesGrow(page, from, timeout = 25_000) {
   await page.waitForFunction((prev) => window.__feajsDebug.framesRendered > prev, from, { timeout });
 }
 
+async function waitSceneFramesGrow(page, from, timeout = 25_000) {
+  await page.waitForFunction((prev) => window.__feajsDebug.sceneFramesRendered > prev, from, { timeout });
+}
+
 async function runAndWait(page) {
   const runBtn = page.getByTestId("run-btn");
   await expect(runBtn).toBeEnabled({ timeout: 20_000 });
@@ -42,7 +51,7 @@ async function runAndWait(page) {
 
 const state = (page) => page.evaluate(() => window.__feajsDebug);
 
-test("页面加载：示例库 4 个示例、Monaco 编辑器就绪、WebGL 视口可见", async ({ page }) => {
+test("页面加载：示例库 4 个示例、Monaco 编辑器就绪、WebGL 视口可见、窄屏控制条不溢出", async ({ page }) => {
   const pageErrors = [];
   page.on("pageerror", (err) => pageErrors.push(err.message));
   await page.goto("/");
@@ -56,6 +65,7 @@ test("页面加载：示例库 4 个示例、Monaco 编辑器就绪、WebGL 视�
   await expect(page.locator(".monaco-editor")).toBeVisible();
   await expect(page.getByTestId("editor")).toBeVisible();
   await expect(page.getByTestId("viewport")).toBeVisible();
+  await expect(page.getByTestId("viewport")).toHaveAttribute("role", "img");
   const st = await state(page);
   expect(st.ready).toBe(true);
   expect(st.editorReady).toBe(true);
@@ -63,6 +73,17 @@ test("页面加载：示例库 4 个示例、Monaco 编辑器就绪、WebGL 视�
   expect(st.workerVersion).toBeTruthy();
   const code = await page.evaluate(() => window.__feajsEditor.getValue());
   expect(code).toContain("Example 1.1");
+  // 窄屏（375 px）：视口底部控制条允许换行且不被裁切
+  await page.setViewportSize({ width: 375, height: 720 });
+  await page.waitForTimeout(250);
+  const layout = await page.evaluate(() => {
+    const el = document.querySelector(".viewport-controls");
+    const r = el.getBoundingClientRect();
+    return { left: r.left, right: r.right, width: r.width, vw: window.innerWidth };
+  });
+  expect(layout.left).toBeGreaterThanOrEqual(0);
+  expect(layout.right).toBeLessThanOrEqual(layout.vw + 1);
+  expect(layout.width).toBeLessThanOrEqual(layout.vw - 8);
   expect(pageErrors).toEqual([]);
 });
 
@@ -86,14 +107,16 @@ test("Example 1.1：2D 三杆桁架，节点 4 位移与动画帧计数", async 
   const before = st.framesRendered;
   expect(before).toBeGreaterThan(0);
   await waitFramesGrow(page, before);
+  await waitSceneFramesGrow(page, st.sceneFramesRendered);
   const after = await state(page);
   expect(after.framesRendered).toBeGreaterThan(before);
+  expect(after.sceneFramesRendered).toBeGreaterThan(st.sceneFramesRendered);
   const box = await page.getByTestId("viewport").boundingBox();
   expect(box.width).toBeGreaterThan(200);
   expect(box.height).toBeGreaterThan(150);
 });
 
-test("Example 3.3（Gate）：3D 框架求解、变形动画运行/暂停、截图", async ({ page }) => {
+test("Example 3.3（Gate）：3D 框架求解、变形动画运行/暂停冻结/恢复、截图", async ({ page }) => {
   await page.goto("/");
   await waitReady(page);
   await selectExample(page, "example3_3");
@@ -109,21 +132,34 @@ test("Example 3.3（Gate）：3D 框架求解、变形动画运行/暂停、截�
   await expect(summary).toContainText("0.284899");
   await expect(summary).toContainText("-0.032171");
 
-  const before = st.framesRendered;
-  await waitFramesGrow(page, before);
+  // 有活动场景才会推进：渲染帧计数 + 场景动画计数都增长（不是空转 RAF）
+  const before = st;
+  await waitFramesGrow(page, before.framesRendered);
+  await waitSceneFramesGrow(page, before.sceneFramesRendered);
   const after = await state(page);
-  expect(after.framesRendered).toBeGreaterThan(before);
-  // 等动画进入中间帧（5 帧中的第 2–4 帧），再截图展示变形。
+  expect(after.framesRendered).toBeGreaterThan(before.framesRendered);
+  expect(after.sceneFramesRendered).toBeGreaterThan(before.sceneFramesRendered);
+  // 等动画进入中间帧（5 帧中的第 2–4 帧），再展示变形。
   await page.waitForFunction(() => window.__feajsDebug.frame >= 1, null, { timeout: 20_000 });
 
   const playBtn = page.getByTestId("play-btn");
+  const viewport = page.getByTestId("viewport");
   await expect(playBtn).toBeEnabled();
   await expect(playBtn).toHaveAttribute("data-playing", "true");
   await playBtn.click();
   await expect(playBtn).toHaveAttribute("data-playing", "false");
-  await expect(page.getByTestId("viewport")).toHaveAttribute("data-playing", "false");
+  await expect(viewport).toHaveAttribute("data-playing", "false");
+  // 暂停后场景动画帧计数与当前帧号冻结（500 ms 内不变）
+  await page.waitForTimeout(100);
+  const pausedA = await state(page);
+  await page.waitForTimeout(500);
+  const pausedB = await state(page);
+  expect(pausedB.sceneFramesRendered).toBe(pausedA.sceneFramesRendered);
+  expect(pausedB.frame).toBe(pausedA.frame);
+  // 恢复播放后继续推进
   await playBtn.click();
   await expect(playBtn).toHaveAttribute("data-playing", "true");
+  await waitSceneFramesGrow(page, pausedB.sceneFramesRendered);
 
   // 等 1.2 s 让变形动画处于中间帧再截图（1440×900）。
   await page.waitForTimeout(1200);
@@ -169,7 +205,7 @@ test("Example 6.1：2D 实体简支梁，节点 5 / 23 位移", async ({ page })
   expect(st.view3d).toBe(false);
 });
 
-test("错误处理：FeaError 展示 code/message，应用不崩且切回示例可继续求解", async ({ page }) => {
+test("错误处理：FeaError/badArgs、场景校验、普通 Error 与切换示例恢复", async ({ page }) => {
   const pageErrors = [];
   page.on("pageerror", (err) => pageErrors.push(err.message));
   await page.goto("/");
@@ -187,6 +223,41 @@ test("错误处理：FeaError 展示 code/message，应用不崩且切回示例�
   expect(st.lastRun.ok).toBe(false);
   expect(st.lastRun.error.code).toBe("badArgs");
 
+  // 场景校验：非有限 z → badArgs（错误框显示，不崩）
+  await page.evaluate(() =>
+    window.__feajsEditor.setValue(
+      'return { title: "bad z", ndm: 2, ndf: 2, mesh: { nodes: [{ tag: 1, x: 0, y: 0, z: Infinity }], elements: [] }, frames: [{ u: [0, 0] }] };',
+    ),
+  );
+  await runAndWait(page);
+  await expect(page.getByTestId("status")).toHaveAttribute("data-state", "error");
+  await expect(page.getByTestId("error")).toContainText("FeaError");
+  await expect(page.getByTestId("error")).toContainText("badArgs");
+  await expect(page.getByTestId("error")).toContainText("z");
+  st = await state(page);
+  expect(st.lastRun.ok).toBe(false);
+  expect(st.lastRun.error.code).toBe("badArgs");
+
+  // 场景校验：frames[].u 长度 ≠ nodes.length × ndf → badArgs
+  await page.evaluate(() =>
+    window.__feajsEditor.setValue(
+      'return { title: "bad u len", ndm: 2, ndf: 2, mesh: { nodes: [{ tag: 1, x: 0, y: 0 }], elements: [] }, frames: [{ u: [0, 0, 0] }] };',
+    ),
+  );
+  await runAndWait(page);
+  await expect(page.getByTestId("error")).toContainText("badArgs");
+  await expect(page.getByTestId("error")).toContainText("长度");
+
+  // 场景校验：frames[].u 含非有限值 → badArgs
+  await page.evaluate(() =>
+    window.__feajsEditor.setValue(
+      'return { title: "nan u", ndm: 2, ndf: 2, mesh: { nodes: [{ tag: 1, x: 0, y: 0 }], elements: [] }, frames: [{ u: [0, Infinity] }] };',
+    ),
+  );
+  await runAndWait(page);
+  await expect(page.getByTestId("error")).toContainText("badArgs");
+  await expect(page.getByTestId("error")).toContainText("非有限");
+
   // 普通 Error 也能显示 message
   await page.evaluate(() => window.__feajsEditor.setValue('throw new Error("boom");'));
   await runAndWait(page);
@@ -198,6 +269,74 @@ test("错误处理：FeaError 展示 code/message，应用不崩且切回示例�
   await runAndWait(page);
   await expect(page.getByTestId("status")).toHaveAttribute("data-state", "ok");
   await expect(page.getByTestId("error")).toBeHidden();
+  await expect(page.getByTestId("summary")).toContainText("0.530092");
+  st = await state(page);
+  expect(st.lastRun.ok).toBe(true);
+  expect(pageErrors).toEqual([]);
+});
+
+test("无 WebGL 降级：仅数值结果显示、状态 ok、无致命错误、降级提示可见", async ({ page }) => {
+  const pageErrors = [];
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+  await page.addInitScript(() => {
+    const orig = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
+      if (/^(webgl2?|experimental-webgl)$/i.test(String(type))) return null;
+      return orig.call(this, type, ...rest);
+    };
+  });
+  await page.goto("/");
+  await waitReady(page);
+  await selectExample(page, "example1_1");
+  await runAndWait(page);
+  await expect(page.getByTestId("status")).toHaveAttribute("data-state", "ok");
+  await expect(page.getByTestId("error")).toBeHidden();
+  expect(await page.evaluate(() => document.body.dataset.status)).toBe("ok");
+  const summary = page.getByTestId("summary");
+  await expect(summary).toContainText("Example 1.1");
+  await expect(summary).toContainText("0.530092");
+  await expect(summary).toContainText("-0.177893");
+  await expect(page.locator("#viewer-fallback")).toBeVisible();
+  await expect(page.locator("#viewer-fallback")).toContainText("WebGL");
+  const st = await state(page);
+  expect(st.lastRun.ok).toBe(true);
+  expect(st.lastRun.frameCount).toBe(2);
+  expect(st.view3d).toBe(false);
+  expect(await page.getByTestId("play-btn").isDisabled()).toBe(true);
+  expect(pageErrors).toEqual([]);
+});
+
+test("Worker 超时：死循环脚本按 __feajsTimeoutMs 报 timeout 并重启 Worker，随后仍可求解", async ({ page }) => {
+  const pageErrors = [];
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+  await page.addInitScript(() => {
+    window.__feajsTimeoutMs = 1200;
+  });
+  await page.goto("/");
+  await waitReady(page);
+  await page.evaluate(() => window.__feajsEditor.setValue("while (true) {}"));
+  const t0 = Date.now();
+  await runAndWait(page);
+  const elapsed = Date.now() - t0;
+  expect(elapsed).toBeGreaterThanOrEqual(1000);
+  expect(elapsed).toBeLessThan(20_000);
+  await expect(page.getByTestId("status")).toHaveAttribute("data-state", "error");
+  expect(await page.evaluate(() => document.body.dataset.status)).toBe("error");
+  const err = page.getByTestId("error");
+  await expect(err).toBeVisible();
+  await expect(err).toContainText("FeaError");
+  await expect(err).toContainText("timeout");
+  let st = await state(page);
+  expect(st.lastRun.ok).toBe(false);
+  expect(st.lastRun.error.name).toBe("FeaError");
+  expect(st.lastRun.error.code).toBe("timeout");
+  // 重建的新 Worker 完成 ready 握手后按钮恢复
+  await expect(page.getByTestId("run-btn")).toBeEnabled({ timeout: 25_000 });
+  st = await state(page);
+  expect(st.workerReady).toBe(true);
+  await selectExample(page, "example1_1");
+  await runAndWait(page);
+  await expect(page.getByTestId("status")).toHaveAttribute("data-state", "ok");
   await expect(page.getByTestId("summary")).toContainText("0.530092");
   st = await state(page);
   expect(st.lastRun.ok).toBe(true);
