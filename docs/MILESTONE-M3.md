@@ -114,7 +114,10 @@ m.massMatrix();                                 // { n, values, rowIndices, colI
 | 切片 | 提交 | 内容 | 规格 | 审查报告 |
 |---|---|---|---|---|
 | M3-05 | `8990f7b`（修订 `a3013e3`） | HHT-α / TRBDF2 积分器 · Rayleigh 4 项（`betaKinit` / `betaKcomm`）· golden `L3_integrators.json`（13 case）· `examples/hht_trbdf2_rayleigh.js` | `docs/specs/M3-05-integrators-and-damping.md` | `docs/reviews/codex-independent-review-M3-05-2026-12-20.md` |
+| M3-06 | `3168917`（修订 `230ddf7`） | `EnvelopeRecorder`（`max/min/absMax` + 首次时刻）· `systemMatrix`/`massMatrix` 二进制 COO 导出（`ArrayBuffer`）· `examples/envelope_export.js` | `docs/specs/M3-06-diagnostics-completion.md` | `docs/reviews/codex-independent-review-M3-06-2026-12-20.md` |
 
 - **M3-05 审查与修订**：独立 codex 审查结论「有明显问题（高置信）」：0 blocker · 2 major（仅 `alphaM` 时最终反力漏 `αM·M·v`；`K_c` 在提交并推进 `time` 后才刷新 / 缓存 `take` 失败丢失）+ 4 minor（HHT `alpha=1` 仍装配 `f_n`；`new TRBDF2(null)` 被接受；JS 链重置测试弱；`getting-started` 旧状态与 spec 验证记录）→ 全部修于 `a3013e3`，修订后复验：Rust **195** · vitest **19 files / 108** · examples **17/17** · `pnpm docs:build` ✓。
 - 对拍结论：`HHT(alpha=1)` ≡ `Newmark()`（逐位）；TRBDF2 梯形/BDF2 交替与 OpenSees 3.8 逐值一致（线性无阻尼）；Rayleigh 4 项在弹性梁（Newmark/HHT）与屈服 Steel01 悬臂上与 OpenSees 一致（`betaKinit` 与 `betaKcomm` 在屈服后分离：`steel_bKi` 末步 `u_ux = 0.05130` vs `steel_bKc = 0.40684`）。
 - 语义要点：`K_0`/`K_c` 缓存跨 `a.run(1)` 调用（`a.run(1)` 循环 ≡ `a.run(n)`），`m.rayleigh(...)` 重置；`K_c` 懒刷新（失败不推进状态）；`a.run(0)` no-op；TRBDF2 失败步不推进奇偶/历史，非 TRBDF2 步打断链。
+- **M3-06 审查与修订**：独立 codex 审查结论「基本正确，有小问题（高置信）」：1 major（d.ts 重载把 `{}`/`{binary:false}` 推成 `MatrixCOO | ArrayBuffer`）+ 2 minor（`{binary:null}` 被 `get_prop` 当缺键、顶层 `null` 未定义；`docs/guide/README.md` 旧状态）+ 1 nit（恒真断言）→ 全部修于 `230ddf7`。修订后复验：Rust **200** · vitest **20 files / 112** · examples **18/18** · `pnpm docs:build` ✓。
+- 语义要点（M3-06）：包络每个成功步更新（失败步不计）；`NaN` 样本计入 `length` 不参与极值；并列保留首次；空包络 → `NaN`。二进制 COO：`u32 n | u32 nnz | f64 values[nnz] | u32 rows[nnz] | u32 cols[nnz]`（little-endian，总长 `8+16·nnz`，`values` 偏移 8）；`opts` 省略/`null`/`undefined` → COO 对象，`{binary:true}` → `ArrayBuffer`，`{binary:null}`/未知键/非布尔 → `badArgs`。
