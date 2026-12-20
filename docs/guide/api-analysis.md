@@ -131,7 +131,7 @@ const r = a.run(1);   // 受控 dof 位移 +2e-5；r.time = 荷载因子（≈ �
 > 示例：`examples/moment_curvature.js`（纤维截面 + `ZeroLengthSection` + 轴压 + 30 步 DC）。
 > 完整公式见 [`docs/specs/M2-03-fiber-section-moment-curvature.md`](../specs/M2-03-fiber-section-moment-curvature.md) §4。
 
-### `PlainPattern.eleLoad(elRef, opts)` — 单元荷载（**M4-01 / M4-02**）
+### `PlainPattern.eleLoad(elRef, opts)` — 单元荷载（**M4-01 / M4-02 / M4-03**）
 
 ```js
 const p = m.plainPattern(new ConstantSeries());
@@ -140,6 +140,8 @@ p.eleLoad(quad, { type: "bodyForce", values: [0, -1] });              // 2D 单�
 p.eleLoad(quad, { type: "surfaceLoad", edge: 2, values: [0, -2] });   // 2D：1-based 边号；面力（乘厚度）
 p.eleLoad(brick, { type: "bodyForce", values: [0, 0, -1] });          // 3D 单位体积力 [bx, by, bz]
 p.eleLoad(brick, { type: "surfaceLoad", face: 2, values: [0, 0, -2] });// 3D：1-based 面号 1..6；单位面积力
+p.eleLoad(shell, { type: "bodyForce", values: [0, 0, -1] });          // 壳：h·∫Nᵀ b dA
+p.eleLoad(shell, { type: "surfaceLoad", values: [1, 0, 0] });         // 壳：整面（省略 edge/face → 1）= face: 1
 ```
 
 - 等价节点荷载由单元换算：体荷载 `∫Nᵀ b dV`；边/面荷载 `∫Nᵀ t̄ dS`（2D 乘厚度；边 k = 局部节点 k→k+1，
@@ -154,9 +156,43 @@ p.eleLoad(brick, { type: "surfaceLoad", face: 2, values: [0, 0, -2] });// 3D：1
 - 校验：索引非整数 / `< 1` / 单元越界 → `badArgs`；`values` 长度 ≠ `ndm` → `badArgs`；非有限值 →
   `nonFinite`；`bodyForce` 带 `edge`/`face` → `badArgs`；不支持的单元（`Truss` / 梁等）→ `unimplemented`；
   `elRef` 非 `ElementRef` → `badArgs`。
-- 支持单元：`FourNodeQuad` / `Tri31`（2D，M4-01）· `SSPquad`（2D 单点稳定化）· `Brick` / `SSPbrick`（3D，M4-02）。
+- 支持单元：`FourNodeQuad` / `Tri31`（2D，M4-01）· `SSPquad`（2D 单点稳定化）· `Brick` / `SSPbrick`（3D，M4-02）·
+  `ShellMITC4`（壳，M4-03）：`bodyForce`（单位体积力 `[bx,by,bz]`，`h·∫Nᵀ b dA`）与整面 `surfaceLoad`
+  （`[tx,ty,tz]`，`∫Nᵀ t dA`）。对 `ShellMITC4`，`surfaceLoad` 可省略 `edge` 与 `face`（默认整面 `1`）；
+  显式给 `face: 1` / `edge: 1` 等价；同时给两者 → `badArgs`；给 `face/edge ≠ 1` 或 `< 1` → `badArgs`；
+  `values` 长度仍必须 = 3、有限（→ `nonFinite`）。
 - 注意：`SSPquad` / `SSPbrick` 的体荷载节点权与 OpenSees 3.8 同款（矩形/长方体上与 `∫N b dV` 一致；
   畸变单元上可能与 2×2 Gauss 精确积分有差异，详见 spec §3.3/§7）；`Brick` 为 2×2×2 Gauss 精确积分。
+
+### 刚性隔板 `m.rigidDiaphragm(opts)` — 静力约束（**M4-03**）
+
+```js
+import { ElasticMembranePlateSection, ShellMITC4 } from "fea.js";
+const m = new Model({ ndm: 3, ndf: 6 });
+// ... 节点 1..9（xz 平面墙，y=0），单元 1..4（ShellMITC4），底边节点 1,2,3 固定 ...
+m.rigidDiaphragm({ direction: 2, master: n8, nodes: [n7, n9] });  // 法向 y（xz 平面）：约束从节点 ux/uz/ry
+const a = m.analysis("static", { solver: "bandGeneral" });
+const res = a.run(1);                     // 主从变换 K_r = Tᵀ K T, P_r = Tᵀ P；u = T u_r
+```
+
+- `direction`：平面**法向轴** `1 | 2 | 3`（或 `"x" | "y" | "z"`）：`1` = yz 平面、`2` = xz 平面、`3` = xy 平面。
+  模型必须 `ndm = 3, ndf = 6`（否则 `badArgs`）；方向非法 / NaN/Inf → `badArgs` / `nonFinite`。
+- `master` 真实 `Node` 句柄；`nodes` 非空真实 `Node` 句柄数组（slave 列表；不含 master、不重复、跨隔板不重复）。
+- 同平面校验：所有 slave 沿法向轴的坐标须与 master 相等（容差 `1e-9 · max(1, 尺度)`）；否则 `badArgs`
+  （消息含 `plane` / 不共面提示）。
+- 主从小转动运动学（`dir=3` 为例）：`ux_s = ux_m − (y_s−y_m) rz_m`、`uy_s = uy_m + (x_s−x_m) rz_m`、
+  `rz_s = rz_m`；`dir=2`：`ux_s = ux_m + (z_s−z_m) ry_m`、`uz_s = uz_m − (x_s−x_m) ry_m`、`ry_s = ry_m`；
+  `dir=1`：`uy_s = uy_m − (z_s−z_m) rx_m`、`uz_s = uz_m + (y_s−y_m) rx_m`、`rx_s = rx_m`。其余 dof 自由。
+- 求解：保留自由度 = 未固定的非从 dof；固定 dof 仍消去；`K_r = Tᵀ K T`、`P_r = Tᵀ P`；解 `u_r` 后
+  `u = T u_r`。支持静力 LoadControl 的 `Linear` / `NewtonRaphson` / `ModifiedNewton`；残差用投影
+  `Tᵀ(f_int − P)`（Newton）；失败同样回滚到上一收敛步。
+- 支持多隔板/多层（slave 可同时是另一隔板 master 时递归展开）；主节点部分 dof 可再 `fix`（该 dof 在
+  从节点线性组合中视为 0）；从节点被隔板约束的 dof 若已 `fix` → 求解时 `badArgs`。
+- `m.reactions()`：全部 dof 写 `f_int − P`（固定 dof = 支座反力，从 dof = 约束反力；主节点对应 dof 为
+  从节点约束力之和，与从节点约束力自平衡）；总反力和 = −总外载。
+  `m.systemMatrix()` 仍返回**未凝聚**完整 `K`（`n = 节点数 × 6`）。
+- **不支持**：`analysis("transient", …)` 遇隔板 → 运行返回 `unimplemented`（消息含 `rigidDiaphragm`）；
+  `DisplacementControl` 遇隔板 → `unimplemented`（消息含 `DisplacementControl`）；不做 `Plain` 处理器忽略约束的兼容。
 
 ## 读结果（成功 `run` 之后）
 
@@ -166,13 +202,16 @@ m.reactions();          // Float64Array(n·ndf) 支座反力（节点 tag 升序
 e1.axialForce();        // number             杆轴力（受拉为正）
 e1.force();             // Float64Array(2·ndf) 单元杆端力
 e1.stress();            // 连续体：2D 各 GP [σ11,σ22,τ12]（quad 12 / tri31 3 / SSPquad 3）；
-                        //         3D Brick 48（8 GP×6）/ SSPbrick 6（单 GP）
-e1.strain();            // 连续体：2D 各 GP [ε11,ε22,γ12]；3D [ε11,ε22,ε33,γ12,γ23,γ31]
+                        //         3D Brick 48（8 GP×6）/ SSPbrick 6（单 GP）；
+                        //         壳 ShellMITC4 24（4 GP×6：[N11,N22,N12,M11,M22,M12]）
+e1.strain();            // 连续体：2D 各 GP [ε11,ε22,γ12]；3D [ε11,ε22,ε33,γ12,γ23,γ31]；
+                        // 壳：4 GP × [ε11,ε22,γ12,κ11,κ22,κ12]
 m.systemMatrix();       // { n, values, rowIndices, colIndices } 全局切线刚度 COO
 ```
 
 - `m.reactions()`：长度 = `节点数 × ndf`；顺序 = 节点 tag 升序 × `[ux, uy, (uz), rx, …]`。
-  固定 dof 上 = 支座反力；自由 dof 上 ≈ 0（数值误差 ~1e-14）。
+  固定 dof 上 = 支座反力；自由 dof 上 ≈ 0（数值误差 ~1e-14）。有 `rigidDiaphragm` 时全部 dof 仍为
+  `f_int − P`：从节点受约束 dof 上为约束反力，主节点对应 dof 为从节点约束力之和（自平衡）；总反力仍满足平衡。
 - 平衡检查：`Σ reactions + Σ applied loads = 0`。
 
 ## 动力时程（`transient`，M3-01 · M3-05）
@@ -315,6 +354,13 @@ const kvals = new Float64Array(kbuf, 8, nnz);
 | `algorithm: new Linear()` + DC | `badArgs` |
 | `a.run(1)`（荷载含 NaN） | `nonFinite` |
 | `a.run(NaN)` / `a.run(-1)` | `nonFinite` / `badArgs` |
+| `m.rigidDiaphragm` 非共面从节点 / 重复从节点 / master 在 slaves 中 / 方向非法 | `badArgs`（非共面消息含 `plane`） |
+| `m.rigidDiaphragm` 从节点受约束 dof 已固定 | `badArgs`（`run` 时） |
+| `m.rigidDiaphragm` 后 `analysis("transient").run(1)` 或 `DisplacementControl` | `unimplemented` |
+| `ShellMITC4` 模型 `ndm≠3` 或 `ndf≠6`；凹/自交/退化几何 | `badArgs` |
+| `p.eleLoad(shell, { type: "surfaceLoad", face: 2, … })`（或 `edge:0`、同时给 edge+face） | `badArgs` |
+| `new ElasticMembranePlateSection({ E: 0, nu: 0.3, h: 0.1 })` / NaN | `badArgs` / `nonFinite` |
+| `new ShellMITC4({ nodes, section: 鸭子对象 })` | `badArgs` |
 
 ## 非线性静力（M2-02）
 
@@ -342,6 +388,8 @@ res.iterations;   // 本步实际迭代次数（数组，长度 = steps）
 
 ## 还没做的（后续）
 
+- `rigidDiaphragm` 在动力时程与 `DisplacementControl` 中支持（现在返回 `unimplemented`）；一般 MPC / 多个主节点 / 隔板质量
+- 壳的几何非线性（`ShellNLDKGQ` 类）、多层壳、壳质量/阻尼；`ElasticMembranePlateSection` 的 `rho`
 - `recorder` 更多类型：位移/速度/加速度以外的单元字段（`basicForce` / `sectionForce`…）、多 dof 记录、采样定时器、文件 sink（写盘由调用方处理）
 - 矩阵导出的其它稀疏格式（CSR / dense）
 - `numberer: "rcm"` 真正重编号 → **暂缓**（现在固定按 tag 升序 = plain）

@@ -13,7 +13,9 @@ new Model({ ndm, ndf })
 
 - **dof 顺序**：先平动、后转动，按 `ndm`/`ndf` 决定：`ndm=2, ndf=2` → `[ux, uy]`；`ndm=2, ndf=3` → `[ux, uy, rz]`；`ndm=3, ndf=3` → `[ux, uy, uz]`；`ndm=3, ndf=6` → `[ux, uy, uz, rx, ry, rz]`。
 - 2D 结构常用 `ndm: 2, ndf: 2`（只要 `ux, uy`）或 `ndm: 2, ndf: 3`（`ux, uy, rz`，梁柱模型）；3D 常用 `ndm: 3, ndf: 3` 或 `ndf: 6`。
-- `Truss` 只用前 `ndm` 个平动 dof（要求 `ndf >= ndm`）。
+- `Truss` 只用前 `ndm` 个平动 dof（所以要求 `ndf >= ndm`）。
+- 壳单元 `ShellMITC4` 要求 `ndm = 3, ndf = 6`（每节点 `[ux, uy, uz, rx, ry, rz]`）；壳截面为 `ElasticMembranePlateSection({ E, nu, h })`。
+- 刚性隔板 `m.rigidDiaphragm({ direction, master, nodes })` 要求 `ndm = 3, ndf = 6`，约束同平面主从节点的面内平动与绕法向转动（见[分析](analysis.md)）。
 
 **dof 名字**：`"ux" "uy" "uz" "rx" "ry" "rz"`（哪些名字可用取决于模型的 `ndm`/`ndf`，例如 2D 框架 `ndf=3` 用 `"rz"`）；也接受 **1-based 数字**（`1 == "ux"`）；`"all"` = 全部 `ndf` 个 dof。`nodalLoad` 的 `fx/fy/fz/mx/my/mz` 同理（`mz` 在 `ndm=2, ndf=3` 里映射到 `rz`）。
 

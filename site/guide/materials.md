@@ -3,7 +3,7 @@
 材料对象是**可复用的规格**：同一个实例可以传给多个单元 / 截面的多个 patch/layer（内部各自独立演化状态）。
 
 ```js
-import { Elastic, ElasticIsotropic, Steel01, Steel02, ElasticPP, Concrete01, Concrete02 } from "fea.js";
+import { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02 } from "fea.js";
 ```
 
 所有材料的共同约定：
@@ -12,6 +12,7 @@ import { Elastic, ElasticIsotropic, Steel01, Steel02, ElasticPP, Concrete01, Con
 - 每个类都有 `kind` getter（如 `"Steel01"`）与各参数字段的只读 getter。
 - 单轴材料（`Elastic` / `Steel01` / `Steel02` / `ElasticPP` / `Concrete01` / `Concrete02`）可作为 `Truss` 的 `material`，也可作为 `FiberSection` 的 `RectPatch` / `CircPatch` / `StraightLayer` 的 `material`。
 - 连续体材料（`ElasticIsotropic`）作为 `FourNodeQuad` / `Tri31` / `SSPquad` / `Brick` / `SSPbrick` 的 `material`（见[单元](elements.md)）。
+- 壳截面（`ElasticMembranePlateSection`）作为 `ShellMITC4` 的 `section`（见[单元](elements.md)）。
 
 ---
 
@@ -42,6 +43,28 @@ getters：`E` · `nu` · `kind = "ElasticIsotropic"`。用于 2D 连续体单元
 与 3D 实体单元（`Brick` / `SSPbrick`）：2D 按单元选项 `type`（`"PlaneStress"` / `"PlaneStrain"`）使用对应
 应力形式（3 分量 `[ε11, ε22, γ12]`，工程剪应变）；3D 使用 6 分量形式
 （`[ε11, ε22, ε33, γ12, γ23, γ31]` / `[σ11, σ22, σ33, τ12, τ23, τ31]`）。每个单元/积分点持有一份独立材料状态。
+
+## `ElasticMembranePlateSection` — 线弹性膜-板壳截面
+
+```js
+new ElasticMembranePlateSection({ E: 3000, nu: 0.25, h: 1.175 });
+```
+
+| 选项 | 约束 | 说明 |
+|---|---|---|
+| `E` | `> 0` | 弹性模量 |
+| `nu` | `−1 < nu < 0.5` | 泊松比 |
+| `h` | `> 0` | 壳厚 |
+
+getters：`E` · `nu` · `h` · `kind = "ElasticMembranePlateSection"`。用于 `ShellMITC4` 平壳单元，定义：
+
+- 膜（平面应力）：`N = E h/(1−ν²)·[[1,ν,0],[ν,1,0],[0,0,(1−ν)/2]]·ε_m`
+- 板弯曲（Mindlin–Reissner）：`M = E h³/(12(1−ν²))·[[1,ν,0],[ν,1,0],[0,0,(1−ν)/2]]·κ`
+- 横向剪切：`Q = (5/6)·G·h·γ`，`G = E/(2(1+ν))`
+- 钻转稳定化系数：`G·h`
+
+NaN/Inf → `FeaError("nonFinite")`；`E ≤ 0`、`nu ∉ (−1, 0.5)`、`h ≤ 0`、缺键/未知键 → `FeaError("badArgs")`。
+同一截面对象可复用于多个壳单元。不包含质量密度（静力壳无质量）。
 
 ## `Steel01` — 双线性随动硬化钢
 

@@ -58,17 +58,48 @@ p.eleLoad(quad, { type: "bodyForce", values: [0, -1] });               // 2D 单
 p.eleLoad(quad, { type: "surfaceLoad", edge: 2, values: [0, -2] });    // 2D：1-based 边号；面力（乘厚度）
 p.eleLoad(brick, { type: "bodyForce", values: [0, 0, -1] });           // 3D 单位体积力 [bx, by, bz]
 p.eleLoad(brick, { type: "surfaceLoad", face: 2, values: [0, 0, -2] }); // 3D：1-based 面号 1..6；单位面积力
+p.eleLoad(shell, { type: "bodyForce", values: [0, 0, -1] });           // 壳：h·∫Nᵀ b dA
+p.eleLoad(shell, { type: "surfaceLoad", values: [1, 0, 0] });          // 壳：整面（省略 edge/face → 1）
 ```
 
 - 等价节点荷载由单元换算（体荷载 `∫Nᵀ b dV`；边/面荷载 `∫Nᵀ t̄ dS`，2D 乘厚度；边 k = 局部节点 k→k+1，
   循环；quad / SSPquad 1..4、tri31 1..3；3D 面号 1 = z 底、2 = z 顶、3..6 = 各侧面），追加到该 Plain 模式的
   节点荷载，因此与 `nodalLoad` 同样参与 `load_factor · series.factor_at(t)`、`loadConst`、`setTime`、位移控制。
-- **`edge` 与 `face` 同义且互斥**：2D 用 `edge`、3D 用 `face`（也可互换作别名）；同时给或都不给 → `badArgs`。
+- **`edge` 与 `face` 同义且互斥**：2D 用 `edge`、3D 用 `face`（也可互换作别名）；同时给或都不给 → `badArgs`
+  （例外：`ShellMITC4` 的整面 `surfaceLoad` 可省略两者，默认整面 1）。
   索引非整数 / `< 1` / 单元越界 / `values` 长度 ≠ `ndm` → `badArgs`；非有限值 → `nonFinite`；
   不支持的单元（`Truss` / 梁等）→ `unimplemented`。
-- 支持单元：`FourNodeQuad` / `Tri31` / `SSPquad`（2D）· `Brick` / `SSPbrick`（3D）。
+- 支持单元：`FourNodeQuad` / `Tri31` / `SSPquad`（2D）· `Brick` / `SSPbrick`（3D）· `ShellMITC4`（壳）。
+  壳：`bodyForce`（单位体积力 `[bx,by,bz]`，`h·∫Nᵀ b dA`）；`surfaceLoad` 为整面面力（`[tx,ty,tz]`，`∫Nᵀ t dA`），
+  可省略 `edge/face`（默认 1）或给 `face: 1` / `edge: 1`；`face/edge ≠ 1` 或 `< 1` → `badArgs`。
   注：`SSPquad` / `SSPbrick` 的体荷载采用与 OpenSees 3.8 相同的节点体积权（矩形/长方体上与 `∫N b dV`
   一致；畸变单元上可能与 2×2 Gauss 精确积分略有差异）；`Brick` 为 2×2×2 Gauss 精确积分。
+
+### 刚性隔板 `m.rigidDiaphragm(opts)` — 静力约束
+
+```js
+import { ElasticMembranePlateSection, ShellMITC4 } from "fea.js";
+const m = new Model({ ndm: 3, ndf: 6 });
+// ... 节点 1..9（xz 平面墙，y=0），单元 1..4（ShellMITC4），底边节点 1,2,3 固定 ...
+m.rigidDiaphragm({ direction: 2, master: n8, nodes: [n7, n9] });  // 法向 y（xz 平面）：约束从节点 ux/uz/ry
+const a = m.analysis("static", { solver: "bandGeneral" });
+const res = a.run(1);                    // 主从变换 K_r = Tᵀ K T, P_r = Tᵀ P；u = T u_r
+```
+
+- `direction`：平面**法向轴** `1 | 2 | 3` 或 `"x" | "y" | "z"`：`1` = yz 平面、`2` = xz 平面、`3` = xy 平面。
+  模型必须 `ndm = 3, ndf = 6`（否则 `badArgs`）；方向非法 / NaN/Inf → `badArgs` / `nonFinite`。
+- `master` 真实 `Node` 句柄；`nodes` 非空 `Node` 句柄数组（slave 列表；不含 master、不重复、跨隔板不重复）。
+- 同平面校验：slave 沿法向坐标须与 master 相等（容差 `1e-9 · max(1, 尺度)`）；否则 `badArgs`（消息含 `plane`）。
+- 小转动主从运动学（`dir=2` 为例）：`ux_s = ux_m + (z_s−z_m) ry_m`、`uz_s = uz_m − (x_s−x_m) ry_m`、
+  `ry_s = ry_m`；`dir=1`：`uy_s = uy_m − (z_s−z_m) rx_m`、`uz_s = uz_m + (y_s−y_m) rx_m`、`rx_s = rx_m`；
+  `dir=3`：`ux_s = ux_m − (y_s−y_m) rz_m`、`uy_s = uy_m + (x_s−x_m) rz_m`、`rz_s = rz_m`。其余 dof 自由。
+- 求解：保留自由度 = 未固定的非从 dof；`K_r = Tᵀ K T`、`P_r = Tᵀ P`；解 `u_r` 后 `u = T u_r`。支持静力
+  LoadControl 的 `Linear` / `NewtonRaphson` / `ModifiedNewton`（残差投影 `Tᵀ(f_int − P)`）；失败回滚。
+- 支持多隔板/多层；主节点部分 dof 可再 `fix`；从节点受约束 dof 若已 `fix` → 求解时 `badArgs`。
+- `m.reactions()`：全部 dof 为 `f_int − P`（固定 dof = 支座反力，从 dof = 约束反力；主节点对应 dof 为
+  从节点约束力之和，与从节点约束力自平衡；其余自由 dof ≈ 0）；总反力和 = −总外载。
+  `m.systemMatrix()` 仍返回**未凝聚**完整 `K`。**仅静力**：`transient` 与 `DisplacementControl` 遇隔板返回
+  `unimplemented`。
 
 ## `DisplacementControl`
 
@@ -175,7 +206,7 @@ m.setTime(2.0);                  // 只改时间（不动已冻结荷载）
 | 调用 | 说明 |
 |---|---|
 | `node.disp()` | 节点位移 `Float64Array(ndf)`（最近一次提交） |
-| `m.reactions()` | 全长反力 `Float64Array(n_nodes·ndf)`；固定 dof 为支座反力，自由 dof ≈ 0 |
+| `m.reactions()` | 全长反力 `Float64Array(n_nodes·ndf)`；固定 dof 为支座反力，自由 dof ≈ 0；有刚性隔板时为 `f_int − P`（从节点受约束 dof 为约束反力，主节点对应 dof 为从节点约束力之和） |
 | `el.axialForce()` / `el.force()` / `el.basicForce()` / `el.basicDeformation()` / `el.sectionForce()` / `el.sectionDeformation()` | 单元查询，见 [单元与截面](elements.md) |
 | `m.systemMatrix()` | 当前状态的全局切线刚度（COO 三元组，未消去约束）；`m.systemMatrix({ binary: true })` → `ArrayBuffer`（COO little-endian：`u32 n | u32 nnz | f64 values[nnz] | u32 rows[nnz] | u32 cols[nnz]`，总长 `8 + 16·nnz`） |
 | `m.massMatrix()` | 全局质量矩阵 `M`（COO 三元组，与 `systemMatrix()` 同形；节点质量 + 单元质量）；`m.massMatrix({ binary: true })` → `ArrayBuffer`（同布局） |
@@ -231,3 +262,10 @@ const kvals = new Float64Array(kbuf, 8, nnz);
 | `new LoadControl({ stepSize: 0 })` / `{ stepSize: NaN }` | `badArgs` / `nonFinite` |
 | `a.run(1)`（约束不足） | `singular` |
 | `a.run(1)`（Newton / DC 不收敛） | `convergence`（并回滚到上一收敛步） |
+| `m.rigidDiaphragm` 非共面 / 重复从节点 / master 混入 slaves / 方向非法 | `badArgs`（非共面消息含 `plane`） |
+| `m.rigidDiaphragm` 从节点受约束 dof 已固定 | `badArgs`（`run` 时） |
+| `m.rigidDiaphragm` 后 `transient` 或 `DisplacementControl` | `unimplemented` |
+| `ShellMITC4` 模型 `ndm≠3` 或 `ndf≠6`；凹/自交/退化几何 | `badArgs` |
+| `p.eleLoad(shell, { type: "surfaceLoad", face: 2, … })`（或 `edge:0` / 同时给两者） | `badArgs` |
+| `new ElasticMembranePlateSection({ E: 0, … })` / NaN 参数 | `badArgs` / `nonFinite` |
+| `new ShellMITC4({ nodes, section: 手写对象 })` | `badArgs` |

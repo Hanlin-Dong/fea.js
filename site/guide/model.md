@@ -18,15 +18,17 @@ const m = new Model({ ndm: 2, ndf: 2 });
 | 方法 | 返回 | 说明 / 错误 |
 |---|---|---|
 | `addNode(tag, ...coords)` | `Node` | `coords` 个数必须 = `ndm`。重复 tag → `badArgs`；坐标 `NaN`/`Inf` → `nonFinite` |
-- `addElement(spec)` | `ElementRef` | `spec` 可为 `new Truss({...})` / `new ElasticBeamColumn2D({...})` / `new ElasticBeamColumn3D({...})` / `new ZeroLengthSection({...})` / `new DispBeamColumn2D({...})` / `new ForceBeamColumn2D({...})` / `new FourNodeQuad({...})` / `new Tri31({...})` / `new SSPquad({...})` / `new Brick({...})` / `new SSPbrick({...})`（按 `spec.kind` 分派；未知 kind → `badArgs`）；单元 tag 自动分配（1,2,3…）；引用的节点必须已存在（`notFound`） |
+| `addElement(spec)` | `ElementRef` | `spec` 可为 `new Truss({...})` / `new ElasticBeamColumn2D({...})` / `new ElasticBeamColumn3D({...})` / `new ZeroLengthSection({...})` / `new DispBeamColumn2D({...})` / `new ForceBeamColumn2D({...})` / `new FourNodeQuad({...})` / `new Tri31({...})` / `new SSPquad({...})` / `new Brick({...})` / `new SSPbrick({...})` / `new ShellMITC4({...})`（按 `spec.kind` 分派；未知 kind → `badArgs`）；单元 tag 自动分配（1,2,3…）；引用的节点必须已存在（`notFound`） |
+| `addShellMITC4(spec)` | `ElementRef` | 等价于 `addElement(new ShellMITC4({ nodes, section }))`；模型须 `ndm=3, ndf=6` |
+| `rigidDiaphragm({ direction, master, nodes })` | `void` | 刚性隔板主从约束（**仅静力**）：`direction` = 平面法向轴 `1|2|3` 或 `"x"|"y"|"z"`（1=yz、2=xz、3=xy 平面）；`master` 真实 `Node`；`nodes` 非空 slave `Node[]`；校验 `ndm=3, ndf=6`、同平面（容差 `1e-9·max(1,尺度)`，否 `badArgs` 消息含 `plane`）、不重复/不含 master；`transient` 与 `DisplacementControl` 返回 `unimplemented`（见[分析](analysis.md)） |
 | `plainPattern(series?)` | `PlainPattern` | 新建一个 Plain 荷载模式；`series` 可选 `new LinearSeries({factor?})`（默认）/ `new ConstantSeries({factor?})` / `new Path({...})` / `new Trig({...})`；`PlainPattern` 有 `nodalLoad(node, opts)` 与 `eleLoad(el, opts)`（连续体体/边/面荷载，2D 用 `edge`、3D 用 `face`，二者同义互斥） |
 | `analysis(kind, opts?)` | `Analysis` | `"static"`（静力）或 `"transient"`（动力时程，需 `dt`）；`opts = { solver?, integrator?, algorithm?, dt? }`，见 [分析](analysis.md) |
 | `rayleigh(opts)` | `void` | Rayleigh 阻尼 `C = alphaM·M + betaK·K_t + betaKinit·K_0 + betaKcomm·K_c`（`K_t` 当前切线、`K_0` 段首切线、`K_c` 上一收敛步切线）。`{ alphaM?, betaK?, betaKinit?, betaKcomm? }` 缺省 0、均须 `≥ 0`；每次调用重置 `K_0`/`K_c`（开新段） |
 | `uniformExcitation(opts)` | `void` | 地震动激励：`{ direction, series }`；等效荷载 `P_eff(t) = −a_g(t)·(M·r_dir)`；可多次叠加 |
 | `loadConst(opts?)` | `void` | 冻结调用时已存在的 Plain / UniformExcitation 模式（`opts.time` 可选：同时重设 `time`）；之后新增的模式不冻结 |
 | `setTime(t)` | `void` | 直接设 `time = t`（不动已冻结荷载） |
-| `reactions()` | `Float64Array` | 长度 `n_nodes · ndf`，按节点 tag 升序 × dof 顺序；自由 dof 上 ≈ 0，固定 dof 上是支座反力 |
-| `systemMatrix()` | `{ n, values, rowIndices, colIndices }` | 全局切线刚度（**完整 dof**，不消去约束；dof 编号 = 节点 tag 升序 × ndf）。坐标格式稀疏：`values/rowIndices/colIndices` 为 `Float64Array` / `Uint32Array`（同位多条相加）；`systemMatrix({ binary: true })` → `ArrayBuffer`（COO little-endian，`u32 n | u32 nnz | f64 values | u32 rows | u32 cols`） |
+| `reactions()` | `Float64Array` | 长度 `n_nodes · ndf`，按节点 tag 升序 × dof 顺序；自由 dof 上 ≈ 0，固定 dof 上是支座反力；有刚性隔板时从节点受约束 dof 为约束反力 |
+| `systemMatrix()` | `{ n, values, rowIndices, colIndices }` | 全局切线刚度（**完整 dof**，不消去约束；有刚性隔板时仍返回**未凝聚**完整 `K`；dof 编号 = 节点 tag 升序 × ndf）。坐标格式稀疏：`values/rowIndices/colIndices` 为 `Float64Array` / `Uint32Array`（同位多条相加）；`systemMatrix({ binary: true })` → `ArrayBuffer`（COO little-endian，`u32 n | u32 nnz | f64 values | u32 rows | u32 cols`） |
 | `massMatrix()` | `{ n, values, rowIndices, colIndices }` | 全局质量矩阵 `M`（与 `systemMatrix()` 同形）：节点对角质量 + 单元质量；`massMatrix({ binary: true })` → `ArrayBuffer`（同布局） |
 | `recorder(opts)` | `Recorder` | 记录器：节点 `{ node, dof, response? }`（`"disp"`/`"vel"`/`"accel"`/`"reaction"`）或单元 `{ element, field: "axialForce" }`；每个成功步自动记 `(time, value)`。`Recorder`：`values()`/`times()`/`length`/`toCSV()`/`clear()` |
 | `envelopeRecorder(opts)` | `EnvelopeRecorder` | 包络记录器：选项/校验同 `recorder(opts)`；每个成功步更新 `max()`/`min()`/`absMax()` 与首次达到时刻 `maxTime()`/`minTime()`/`absMaxTime()`（无样本 → `NaN`）；`length`、`clear()` |

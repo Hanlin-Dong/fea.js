@@ -11,9 +11,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use feajs_api::{
-    Algorithm, EleLoad, Envelope, Hht as CoreHht, IntegrationRule, Integrator,
-    Linear3D as CoreLinear3D, Newmark as CoreNewmark, NodeResponse, Rayleigh as CoreRayleigh,
-    RecorderSpec, RunStats, Session, StressForm, TransientIntegrator,
+    Algorithm, ElasticMembranePlateSection as CoreElasticMembranePlateSection, EleLoad, Envelope,
+    Hht as CoreHht, IntegrationRule, Integrator, Linear3D as CoreLinear3D, Newmark as CoreNewmark,
+    NodeResponse, Rayleigh as CoreRayleigh, RecorderSpec, RunStats, Session, StressForm,
+    TransientIntegrator,
 };
 use feajs_core::{
     Constant as CoreConstant, FeaError, Linear as CoreLinear, NDMaterial, Path as CorePath,
@@ -323,6 +324,92 @@ impl Model {
             model: Rc::clone(&self.inner),
             tag,
         })
+    }
+
+    /// `m.addShellMITC4(new ShellMITC4({...})) → ElementRef`（M4-03；facade 分派）
+    #[wasm_bindgen(js_name = addShellMITC4)]
+    pub fn add_shell_mitc4_el(&self, el: &ShellMITC4) -> Result<ElementRef, JsValue> {
+        let tag = self
+            .inner
+            .borrow_mut()
+            .add_shell_mitc4(el.nodes, el.section.clone())
+            .map_err(to_js_err)?;
+        Ok(ElementRef {
+            model: Rc::clone(&self.inner),
+            tag,
+        })
+    }
+
+    /// `m.rigidDiaphragm({ direction: 1|2|3|"x"|"y"|"z", master: Node, nodes: Node[] }) → void`（M4-03）
+    #[wasm_bindgen(js_name = rigidDiaphragm)]
+    pub fn rigid_diaphragm(&self, opts: JsValue) -> Result<(), JsValue> {
+        check_opts_keys(&opts, "rigidDiaphragm", &["direction", "master", "nodes"])
+            .map_err(to_js_err)?;
+        let dir_js = get_prop(&opts, "direction").ok_or_else(|| {
+            to_js_err(FeaError::bad_args(
+                "rigidDiaphragm: option \"direction\" is required",
+            ))
+        })?;
+        let direction: usize = if let Some(s) = dir_js.as_string() {
+            match s.as_str() {
+                "x" => 1,
+                "y" => 2,
+                "z" => 3,
+                other => {
+                    return Err(to_js_err(FeaError::bad_args(format!(
+                        "rigidDiaphragm: unknown direction {other:?} (expected 1|2|3 or \"x\"|\"y\"|\"z\")"
+                    ))))
+                }
+            }
+        } else if let Some(f) = dir_js.as_f64() {
+            if !f.is_finite() {
+                return Err(to_js_err(FeaError::NonFinite(format!(
+                    "rigidDiaphragm: direction = {f}"
+                ))));
+            }
+            if f.fract() != 0.0 || !(1.0..=3.0).contains(&f) {
+                return Err(to_js_err(FeaError::bad_args(format!(
+                    "rigidDiaphragm: direction must be 1, 2 or 3, got {f}"
+                ))));
+            }
+            f as usize
+        } else {
+            return Err(to_js_err(FeaError::bad_args(
+                "rigidDiaphragm: direction must be 1|2|3 or \"x\"|\"y\"|\"z\"",
+            )));
+        };
+        let master_js = get_prop(&opts, "master").ok_or_else(|| {
+            to_js_err(FeaError::bad_args(
+                "rigidDiaphragm: option \"master\" is required",
+            ))
+        })?;
+        let master = node_tag_from(&master_js, "rigidDiaphragm: master").map_err(to_js_err)?;
+        let nodes_js = get_prop(&opts, "nodes").ok_or_else(|| {
+            to_js_err(FeaError::bad_args(
+                "rigidDiaphragm: option \"nodes\" is required",
+            ))
+        })?;
+        if !js_sys::Array::is_array(&nodes_js) {
+            return Err(to_js_err(FeaError::bad_args(
+                "rigidDiaphragm: nodes must be an array of Node handles",
+            )));
+        }
+        let arr = js_sys::Array::from(&nodes_js);
+        if arr.length() == 0 {
+            return Err(to_js_err(FeaError::bad_args(
+                "rigidDiaphragm: nodes must contain at least one slave node",
+            )));
+        }
+        let mut tags = Vec::with_capacity(arr.length() as usize);
+        for (i, x) in arr.iter().enumerate() {
+            tags.push(
+                node_tag_from(&x, &format!("rigidDiaphragm: nodes[{i}]")).map_err(to_js_err)?,
+            );
+        }
+        self.inner
+            .borrow_mut()
+            .rigid_diaphragm(direction, master, &tags)
+            .map_err(to_js_err)
     }
 
     /// `m.plainPattern(series?) → PlainPattern`
@@ -1089,6 +1176,54 @@ impl ElasticIsotropic {
     }
 }
 
+// ---------------------------------------------------------------------------
+// ElasticMembranePlateSection（M4-03：壳截面）
+// ---------------------------------------------------------------------------
+
+/// `new ElasticMembranePlateSection({ E, nu, h })` — 弹性膜-板壳截面（`E > 0`、
+/// `-1 < nu < 0.5`、`h > 0`；NaN/Inf → `nonFinite`，越界 → `badArgs`）。
+#[wasm_bindgen]
+pub struct ElasticMembranePlateSection {
+    e: f64,
+    nu: f64,
+    h: f64,
+}
+
+#[wasm_bindgen]
+impl ElasticMembranePlateSection {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<ElasticMembranePlateSection, JsValue> {
+        check_opts_keys(&opts, "ElasticMembranePlateSection", &["E", "nu", "h"])
+            .map_err(to_js_err)?;
+        let e = get_f64(&opts, "E").map_err(to_js_err)?;
+        let nu = get_f64(&opts, "nu").map_err(to_js_err)?;
+        let h = get_f64(&opts, "h").map_err(to_js_err)?;
+        CoreElasticMembranePlateSection::new(e, nu, h).map_err(to_js_err)?;
+        Ok(ElasticMembranePlateSection { e, nu, h })
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn E(&self) -> f64 {
+        self.e
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn nu(&self) -> f64 {
+        self.nu
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn h(&self) -> f64 {
+        self.h
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "ElasticMembranePlateSection".to_string()
+    }
+}
+
 /// `new Steel01({ Fy, E, b })` — 单轴双线性随动硬化钢（bilinear kinematic hardening）。
 #[wasm_bindgen]
 pub struct Steel01 {
@@ -1687,6 +1822,40 @@ fn node_array_from(v: &JsValue, what: &str, n: usize) -> Result<Vec<i32>, FeaErr
     Ok(out)
 }
 
+/// 解析壳截面对象（M4-03）：必须是真实 wasm `ElasticMembranePlateSection` 实例
+/// （带 `__wbg_ptr` 且 `kind == "ElasticMembranePlateSection"`），拒绝手写鸭子对象。
+fn shell_section_from_js(
+    v: &JsValue,
+    what: &str,
+) -> Result<CoreElasticMembranePlateSection, FeaError> {
+    let is_instance = js_sys::Reflect::get(v, &JsValue::from_str("__wbg_ptr"))
+        .ok()
+        .and_then(|p| p.as_f64())
+        .map(|p| p != 0.0)
+        .unwrap_or(false);
+    if !is_instance {
+        return Err(FeaError::bad_args(format!(
+            "{what}: expected an ElasticMembranePlateSection instance (new ElasticMembranePlateSection({{ E, nu, h }}))"
+        )));
+    }
+    let kind = get_prop(v, "kind")
+        .and_then(|k| k.as_string())
+        .ok_or_else(|| {
+            FeaError::bad_args(format!(
+                "{what}: expected ElasticMembranePlateSection ({{ kind, E, nu, h }})"
+            ))
+        })?;
+    if kind != "ElasticMembranePlateSection" {
+        return Err(FeaError::bad_args(format!(
+            "{what}: unsupported kind {kind:?} (expected ElasticMembranePlateSection)"
+        )));
+    }
+    let e = get_f64(v, "E")?;
+    let nu = get_f64(v, "nu")?;
+    let h = get_f64(v, "h")?;
+    CoreElasticMembranePlateSection::new(e, nu, h)
+}
+
 fn parse_thickness(opts: &JsValue, what: &str) -> Result<f64, FeaError> {
     let t = opt_f64(opts, "thickness")?.unwrap_or(1.0);
     if !t.is_finite() {
@@ -1931,6 +2100,43 @@ impl SSPbrick {
     #[wasm_bindgen(getter)]
     pub fn kind(&self) -> String {
         "SSPbrick".to_string()
+    }
+}
+
+/// `new ShellMITC4({ nodes: [n1,n2,n3,n4], section })` — 4 节点 MITC4 平壳规格对象（M4-03）。
+#[allow(non_camel_case_types)]
+#[wasm_bindgen]
+pub struct ShellMITC4 {
+    nodes: [i32; 4],
+    section: CoreElasticMembranePlateSection,
+}
+
+#[wasm_bindgen]
+impl ShellMITC4 {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<ShellMITC4, JsValue> {
+        check_opts_keys(&opts, "ShellMITC4", &["nodes", "section"]).map_err(to_js_err)?;
+        let nodes_js = get_prop(&opts, "nodes").ok_or_else(|| {
+            to_js_err(FeaError::bad_args(
+                "ShellMITC4: option \"nodes\" is required",
+            ))
+        })?;
+        let nodes = node_array_from(&nodes_js, "ShellMITC4: nodes", 4).map_err(to_js_err)?;
+        let sec_js = get_prop(&opts, "section").ok_or_else(|| {
+            to_js_err(FeaError::bad_args(
+                "ShellMITC4: option \"section\" is required",
+            ))
+        })?;
+        let section = shell_section_from_js(&sec_js, "ShellMITC4: section").map_err(to_js_err)?;
+        Ok(ShellMITC4 {
+            nodes: [nodes[0], nodes[1], nodes[2], nodes[3]],
+            section,
+        })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "ShellMITC4".to_string()
     }
 }
 
@@ -2363,36 +2569,61 @@ impl PlainPattern {
             }
             "surfaceLoad" => {
                 // `edge`（2D 边）与 `face`（3D 面）同义且互斥；二选一必填（1-based 正整数）。
+                // M4-03：`ShellMITC4` 整面荷载允许 `edge`/`face = 1` 或**省略**（省略 = 1）。
                 let edge_prop = get_prop(&opts, "edge");
                 let face_prop = get_prop(&opts, "face");
-                let (key, idx_js) = match (edge_prop, face_prop) {
-                    (Some(_), Some(_)) => {
-                        return Err(to_js_err(FeaError::bad_args(
-                            "eleLoad: surfaceLoad accepts either \"edge\" (2D) or \"face\" (3D), not both",
-                        )));
-                    }
-                    (Some(v), None) => ("edge", v),
-                    (None, Some(v)) => ("face", v),
+                if edge_prop.is_some() && face_prop.is_some() {
+                    return Err(to_js_err(FeaError::bad_args(
+                        "eleLoad: surfaceLoad accepts either \"edge\" (2D) or \"face\" (3D), not both",
+                    )));
+                }
+                let edge = match (edge_prop, face_prop) {
                     (None, None) => {
-                        return Err(to_js_err(FeaError::bad_args(
-                            "eleLoad: surfaceLoad requires option \"edge\" (2D, 1-based) or \"face\" (3D, 1-based)",
-                        )));
+                        let is_shell = {
+                            let b = self.model.borrow();
+                            b.domain
+                                .elements
+                                .get(&element_tag)
+                                .map(|el| el.type_name() == "ShellMITC4")
+                                .unwrap_or(false)
+                        };
+                        if is_shell {
+                            1usize
+                        } else {
+                            return Err(to_js_err(FeaError::bad_args(
+                                "eleLoad: surfaceLoad requires option \"edge\" (2D, 1-based) or \"face\" (3D, 1-based)",
+                            )));
+                        }
                     }
+                    (Some(v), None) => {
+                        let f = v.as_f64().ok_or_else(|| {
+                            to_js_err(FeaError::bad_args(
+                                "eleLoad: option \"edge\" must be an integer >= 1",
+                            ))
+                        })?;
+                        if !f.is_finite() || f.fract() != 0.0 || f < 1.0 {
+                            return Err(to_js_err(FeaError::bad_args(format!(
+                                "eleLoad: option \"edge\" must be an integer >= 1, got {f}"
+                            ))));
+                        }
+                        f as usize
+                    }
+                    (None, Some(v)) => {
+                        let f = v.as_f64().ok_or_else(|| {
+                            to_js_err(FeaError::bad_args(
+                                "eleLoad: option \"face\" must be an integer >= 1",
+                            ))
+                        })?;
+                        if !f.is_finite() || f.fract() != 0.0 || f < 1.0 {
+                            return Err(to_js_err(FeaError::bad_args(format!(
+                                "eleLoad: option \"face\" must be an integer >= 1, got {f}"
+                            ))));
+                        }
+                        f as usize
+                    }
+                    (Some(_), Some(_)) => unreachable!(),
                 };
-                let idx_f = idx_js.as_f64().ok_or_else(|| {
-                    to_js_err(FeaError::bad_args(format!(
-                        "eleLoad: option \"{key}\" must be an integer >= 1"
-                    )))
-                })?;
-                if !idx_f.is_finite() || idx_f.fract() != 0.0 || idx_f < 1.0 {
-                    return Err(to_js_err(FeaError::bad_args(format!(
-                        "eleLoad: option \"{key}\" must be an integer >= 1, got {idx_f}"
-                    ))));
-                }
-                EleLoad::SurfaceLoad {
-                    edge: idx_f as usize,
-                    values,
-                }
+                EleLoad::SurfaceLoad { edge, values }
             }
             other => {
                 return Err(to_js_err(FeaError::bad_args(format!(

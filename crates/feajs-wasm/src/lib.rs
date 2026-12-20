@@ -11,10 +11,11 @@ mod convert;
 
 pub use classes::{
     Analysis, Brick, Concrete01, Concrete02, ConstantSeries, DisplacementControl, Elastic,
-    ElasticBeamColumn2D, ElasticBeamColumn3D, ElasticIsotropic, ElasticPP, ElementRef,
-    EnvelopeRecorder, FourNodeQuad, Legendre, Linear, Linear2D, Linear3D, LinearSeries,
-    LoadControl, Lobatto, Model, ModifiedNewton, Newmark, NewtonRaphson, Node, PDelta2D, Path,
-    PlainPattern, Recorder, SSPbrick, SSPquad, Steel01, Steel02, Tri31, Trig, Truss, HHT, TRBDF2,
+    ElasticBeamColumn2D, ElasticBeamColumn3D, ElasticIsotropic, ElasticMembranePlateSection,
+    ElasticPP, ElementRef, EnvelopeRecorder, FourNodeQuad, Legendre, Linear, Linear2D, Linear3D,
+    LinearSeries, LoadControl, Lobatto, Model, ModifiedNewton, Newmark, NewtonRaphson, Node,
+    PDelta2D, Path, PlainPattern, Recorder, SSPbrick, SSPquad, ShellMITC4, Steel01, Steel02, Tri31,
+    Trig, Truss, HHT, TRBDF2,
 };
 use wasm_bindgen::prelude::*;
 

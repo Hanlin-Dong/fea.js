@@ -82,15 +82,39 @@ n1.fix("all");                     // 三个平动全固定
 const el = m.addElement(new Truss({ i: n1, j: n2, A: 2, material: new Elastic({ E: 29000 }) }));
 ```
 
-## 4. 现在能做什么
+## 4. 壳与刚性隔板（3D 平壳）
+
+```js
+import { Model, ElasticMembranePlateSection, ShellMITC4, ConstantSeries } from "fea.js";
+
+const m = new Model({ ndm: 3, ndf: 6 });          // 每节点 [ux, uy, uz, rx, ry, rz]
+const n1 = m.addNode(1, 0, 0, 0);
+const n2 = m.addNode(2, 1, 0, 0);
+const n3 = m.addNode(3, 1, 1, 0);
+const n4 = m.addNode(4, 0, 1, 0);
+const sec = new ElasticMembranePlateSection({ E: 1000, nu: 0.3, h: 0.1 });
+const sh = m.addElement(new ShellMITC4({ nodes: [n1, n2, n3, n4], section: sec }));
+n1.fix("all"); n4.fix("all");                      // 左边固支
+
+// 刚性隔板（仅静力）：xy 平面顶层节点约束从节点 n3 的 ux / uy / rz
+m.rigidDiaphragm({ direction: 3, master: n2, nodes: [n3] });
+
+const p = m.plainPattern(new ConstantSeries());
+p.nodalLoad(n3, { fx: 0.2 });
+const a = m.analysis("static", { solver: "bandGeneral" });
+const res = a.run(1);
+sh.stress();   // Float64Array(24)：4 GP × [N11, N22, N12, M11, M22, M12]
+```
+
+## 5. 现在能做什么
 
 | 方面 | 支持 |
 |---|---|
 | 模型维度 | 2D / 3D；`ndm` 1–3、`ndf` 1–6（按单元要求选择） |
-| 单元 | `Truss` · `ElasticBeamColumn2D` · `ElasticBeamColumn3D` · `ZeroLengthSection` · `DispBeamColumn2D` · `ForceBeamColumn2D` · `FourNodeQuad` · `Tri31` · `SSPquad` · `Brick` · `SSPbrick` |
+| 单元 | `Truss` · `ElasticBeamColumn2D` · `ElasticBeamColumn3D` · `ZeroLengthSection` · `DispBeamColumn2D` · `ForceBeamColumn2D` · `FourNodeQuad` · `Tri31` · `SSPquad` · `Brick` · `SSPbrick` · `ShellMITC4` |
 | 材料 | `Elastic` · `ElasticIsotropic` · `Steel01` · `Steel02` · `ElasticPP` · `Concrete01` · `Concrete02` |
-| 截面 | `FiberSection` + `RectPatch` / `CircPatch` / `StraightLayer`；积分 `Legendre` / `Lobatto` |
-| 分析 | 静力：`LoadControl` / `DisplacementControl`；`Linear` / `NewtonRaphson` / `ModifiedNewton`；单元荷载 `eleLoad`（体/边/面） |
+| 截面 | `FiberSection` + `RectPatch` / `CircPatch` / `StraightLayer`；壳截面 `ElasticMembranePlateSection`；积分 `Legendre` / `Lobatto` |
+| 分析 | 静力：`LoadControl` / `DisplacementControl`；`Linear` / `NewtonRaphson` / `ModifiedNewton`；单元荷载 `eleLoad`（体/边/面）；刚性隔板 `rigidDiaphragm`（仅静力） |
 | 结果 | `node.disp()` · `m.reactions()` · `m.systemMatrix()` · `ElementRef` 查询（`axialForce` / `force` / `basicForce` / `basicDeformation` / `sectionForce` / `sectionDeformation` / `stress` / `strain`） |
 
 下一步：[核心概念](concepts.md) · [API 参考](model.md) · [示例集合](examples.md)

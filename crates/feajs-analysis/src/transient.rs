@@ -292,6 +292,12 @@ struct Scratch {
 impl TransientContext {
     /// 由当前 `domain` 建立分段上下文（装配一次质量矩阵 `M`、自由 dof 映射、单元 dof 映射）。
     pub fn new(domain: &mut Domain) -> Result<Self, FeaError> {
+        if !domain.diaphragms.is_empty() {
+            return Err(FeaError::Unimplemented(
+                "transient analysis with rigidDiaphragm is not supported (static LoadControl only)"
+                    .to_string(),
+            ));
+        }
         let order = domain.node_order();
         let pos: FxHashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
         let (free_of, nfree) = free_dof_map(domain, &order)?;

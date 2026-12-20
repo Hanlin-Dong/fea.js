@@ -1,4 +1,4 @@
-# API · 材料（`Elastic` · `ElasticIsotropic` · `Steel01` · `Steel02` · `ElasticPP` · `Concrete01`）
+# API · 材料（`Elastic` · `ElasticIsotropic` · `ElasticMembranePlateSection` · `Steel01` · `Steel02` · `ElasticPP` · `Concrete01`）
 
 材料是**可复用的规格对象**：`new Elastic({ E })` / `new ElasticIsotropic({ E, nu })` / `new Steel01({ Fy, E, b })` / `new Steel02({...})` / `new ElasticPP({...})` / `new Concrete01({ fpc, epsc0, fpcu, epsU })` 不消耗、不绑 tag，
 可以同时传给任意多个单元（每个单元在 `addElement` 时拿一份自己的克隆，提交/回滚状态互不影响）。
@@ -44,6 +44,30 @@ getters：`E` · `nu` · `kind = "ElasticIsotropic"`。这是**连续体（多�
 
 **错误**：`E = NaN/Inf` 或 `nu = NaN/Inf` → `FeaError("nonFinite")`；`E ≤ 0` 或 `nu ∉ (−1, 0.5)` → `FeaError("badArgs")`；
 未知选项键 / 缺参数 → `badArgs`。每个单元/积分点持有一份独立材料状态（在 `addElement` 时克隆）。
+
+## `ElasticMembranePlateSection` — 线弹性膜-板壳截面（**M4-03**）
+
+```js
+const sec = new ElasticMembranePlateSection({ E: 3000, nu: 0.25, h: 1.175 });
+```
+
+| 选项 | 类型 | 说明 |
+|---|---|---|
+| `E` | `number` | 弹性模量，有限且 `> 0` |
+| `nu` | `number` | 泊松比，有限且 `-1 < nu < 0.5` |
+| `h` | `number` | 壳厚，有限且 `> 0` |
+
+getters：`E` · `nu` · `h` · `kind = "ElasticMembranePlateSection"`。这是**壳截面对象**，供
+`ShellMITC4` 使用（`new ShellMITC4({ nodes, section: sec })`；同一 `sec` 可复用于多个壳单元）。
+它定义膜（平面应力）、板弯曲（Mindlin–Reissner）、横向剪切与钻转稳定化本构：
+
+- 膜：`C_m = E h/(1−ν²)·[[1,ν,0],[ν,1,0],[0,0,(1−ν)/2]]`（`N = C_m ε_m`）
+- 弯：`D_b = E h³/(12(1−ν²))·[[1,ν,0],[ν,1,0],[0,0,(1−ν)/2]]`（`M = D_b κ`）
+- 横向剪切：`Q = (5/6)·G·h·γ`，`G = E/(2(1+ν))`
+- 钻转稳定化系数：`G·h`
+
+**错误**：`E`/`nu`/`h` 任一 NaN/Inf → `FeaError("nonFinite")`；`E ≤ 0`、`nu ∉ (−1, 0.5)`、`h ≤ 0` →
+`FeaError("badArgs")`；缺键 / 未知键 / 非数值 → `badArgs`。不实现 OpenSees 的 `rho` 参数（静力壳无质量）。
 
 ## `Steel01` — 单轴双线性随动硬化钢（**M2-02**）
 

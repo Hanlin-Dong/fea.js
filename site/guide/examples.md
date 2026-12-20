@@ -28,6 +28,8 @@
 | `continuum_eleload.js` | 2D 连续体 `eleLoad`（quad `bodyForce` + tri31 `surfaceLoad`）与 `stress()` / `strain()` |
 | `example8_1_brick_cantilever.js` | Example 8.1 · 3D 砖悬臂：`Brick`（2×2×6）+ `ElasticIsotropic` + 5 步线性荷载 |
 | `continuum_3d_eleload.js` | 3D 连续体 `eleLoad`（`SSPbrick` 体荷载 / `SSPquad` 边面荷载 / `Brick` 面荷载）与 `stress()` / `strain()` |
+| `example7_1_shell.js` | Example 7.1 · 3D 曲面壳屋顶：`ShellMITC4`（8×2，27 节点 / 16 单元）+ `ElasticMembranePlateSection` + 5 步线性荷载 |
+| `shell_wall_diaphragm.js` | 壳剪力墙 + `rigidDiaphragm`（direction=2，xz 平面）：顶层 3 节点刚性隔板，展示主从位移关系与反力平衡 |
 
 ## 示例 A：`Steel01` 单杆拉伸 + Newton 迭代
 
@@ -177,3 +179,38 @@ p3.eleLoad(elBrick, { type: "surfaceLoad", face: 2, values: [0, 0, -2] });
 
 `SSPbrick`（单点稳定化六面体）与 `SSPquad`（2D 单点稳定化四边形）的用法分别同 `Brick` 与
 `FourNodeQuad`；单点单元的 `el.stress()` / `el.strain()` 分别返回 6 元与 3 元（单积分点）。
+
+## 示例 E：Example 7.1 · 3D 曲面壳屋顶（`ShellMITC4`）
+
+```js
+import { Model, ElasticMembranePlateSection, ShellMITC4, LinearSeries } from "fea.js";
+
+const m = new Model({ ndm: 3, ndf: 6 });
+const nodes = [];
+for (let c = 0; c < 3; c++) {
+  const sgn = c - 1;                       // -1, 0, +1
+  for (let r = 0; r < 9; r++) {
+    const z = 5 * r;
+    const q = 1 - ((z - 20) / 20) ** 2;    // 0 → 1 → 0
+    nodes.push(m.addNode(1 + c * 9 + r, sgn * (20 - 10 * q), 10 * q, z));
+  }
+}
+const sec = new ElasticMembranePlateSection({ E: 3000, nu: 0.25, h: 1.175 });
+for (let c = 0; c < 2; c++)
+  for (let r = 0; r < 8; r++) {
+    const a = c * 9 + r;
+    m.addElement(new ShellMITC4({ nodes: [nodes[a], nodes[a + 1], nodes[a + 10], nodes[a + 9]], section: sec }));
+  }
+for (let c = 0; c < 3; c++) for (const r of [0, 8]) nodes[c * 9 + r].fix("ux", "uy", "uz", "ry", "rz");
+
+const p = m.plainPattern(new LinearSeries());
+p.nodalLoad(nodes[4], { fy: -0.25 });
+p.nodalLoad(nodes[13], { fy: -0.5 });
+p.nodalLoad(nodes[22], { fy: -0.25 });
+m.analysis("static", { solver: "bandGeneral" }).run(5);
+console.log(nodes[13].disp());   // ≈ [0, -0.0161535, 0, 0, 0, 0]（5 步总荷载 fy = -5）
+```
+
+壳剪力墙 + 刚性隔板（`rigidDiaphragm({ direction: 2, master: n8, nodes: [n7, n9] })`，法向 y 即 xz 平面）
+见 `examples/shell_wall_diaphragm.js` 与[分析](analysis.md) 中「刚性隔板」一节；完整数值表见
+[示例集合](examples.md) 与 `examples/README.md`。

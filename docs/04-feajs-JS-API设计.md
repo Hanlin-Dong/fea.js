@@ -37,7 +37,7 @@ import { Model, Elastic, Truss } from "fea.js";
 
 | 类 | 构造 | 方法（v0.1） |
 |---|---|---|
-| `Model` | `new Model({ ndm: 1\|2\|3, ndf })` | `addNode(tag, ...coords) → Node` · `addElement(el) → el` · `plainPattern(series?) → PlainPattern` · `addPattern(p)` · `analysis(type, cfg?) → Analysis` · `rayleigh(opts)` · `loadConst()` · `setTime(t)` · `reactions() → Float64Array` · `systemMatrix(opts?)` · `recorder(opts) → Recorder` · `toJSON()/fromJSON()` · `log()` · `dispose()` |
+| `Model` | `new Model({ ndm: 1\|2\|3, ndf })` | `addNode(tag, ...coords) → Node` · `addElement(el) → el` · `rigidDiaphragm({ direction, master, nodes })`（静力）· `plainPattern(series?) → PlainPattern` · `addPattern(p)` · `analysis(type, cfg?) → Analysis` · `rayleigh(opts)` · `loadConst()` · `setTime(t)` · `reactions() → Float64Array` · `systemMatrix(opts?)` · `recorder(opts) → Recorder` · `toJSON()/fromJSON()` · `log()` · `dispose()` |
 | `Analysis` | 由 `m.analysis()` 返回 | `run(n, {onStep}?) → Result` · `iterations() → number[]` · `testNorms() → number[]` · `time` · `loadFactor` |
 | `Result` | 由 `run()` 返回 | `{ ok: true, steps: n, iterations: number[], time: number }` |
 
@@ -100,7 +100,7 @@ s.setTrialStrain(0.002); s.stress(); s.tangent();
 | `Brick` / `SSPbrick` | `{ nodes: [n1..n8], material }` |
 | `ShellMITC4` | `{ nodes: [n1..n4], section }` |
 
-**通用方法**（Element 句柄）：`force() → Float64Array` · `basicForce()` · `basicDeformation()` · `sectionForce()` · `sectionDeformation()` · `stress()` / `strain()`（连续体）· `nodes()` · `typeName()` · `tag`。
+**通用方法**（Element 句柄）：`force() → Float64Array` · `basicForce()` · `basicDeformation()` · `sectionForce()` · `sectionDeformation()` · `stress()` / `strain()`（连续体与壳）· `nodes()` · `typeName()` · `tag`。
 
 ### 2.6 荷载 / 时间序列
 

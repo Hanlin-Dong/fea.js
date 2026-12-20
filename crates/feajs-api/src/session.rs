@@ -14,9 +14,10 @@ use feajs_core::{
     TimeSeries, UniaxialMaterial, Vector,
 };
 use feajs_elements::{
-    check_brick_geometry, check_quad_geometry, check_ssp_brick_geometry, check_tri_geometry, Brick,
-    DispBeamColumn2D, ElasticBeamColumn2D, ElasticBeamColumn3D, ForceBeamColumn2D, FourNodeQuad,
-    IntegrationRule, Linear3D, SspBrick, SspQuad, Tri31, Truss, ZeroLengthSection,
+    check_brick_geometry, check_quad_geometry, check_shell_geometry, check_ssp_brick_geometry,
+    check_tri_geometry, Brick, DispBeamColumn2D, ElasticBeamColumn2D, ElasticBeamColumn3D,
+    ElasticMembranePlateSection, ForceBeamColumn2D, FourNodeQuad, IntegrationRule, Linear3D,
+    ShellMitc4, SspBrick, SspQuad, Tri31, Truss, ZeroLengthSection,
 };
 use feajs_numerics::SolverKind;
 
@@ -801,6 +802,58 @@ impl Session {
         Ok(tag)
     }
 
+    /// 添加 `ShellMITC4` 4 节点平壳单元（M4-03；要求 `ndm = 3, ndf = 6`；自动分配 tag）。
+    ///
+    /// 节点顺序：局部 `+z`（由 `ez = normalize(d13 × d24)` 定义）俯视逆时针 1-2-3-4；
+    /// 4 节点投影几何须 4 角点与 4 高斯点 `detJ > 0`（顺时针/凹/退化 → `badArgs`）。
+    /// `section` = `ElasticMembranePlateSection { E, nu, h }`。
+    pub fn add_shell_mitc4(
+        &mut self,
+        nodes: [Tag; 4],
+        section: ElasticMembranePlateSection,
+    ) -> Result<Tag, FeaError> {
+        let (ndm, ndf) = (self.domain.ndm, self.domain.ndf);
+        if ndm != 3 || ndf != 6 {
+            return Err(FeaError::bad_args(format!(
+                "ShellMITC4 requires ndm=3, ndf=6 (model has ndm={ndm}, ndf={ndf})"
+            )));
+        }
+        let tag = self.next_elem_tag;
+        let mut coords = [[0.0f64; 3]; 4];
+        for (i, &nt) in nodes.iter().enumerate() {
+            let n = self.domain.node(nt)?;
+            if n.coords.len() < 3 {
+                return Err(FeaError::bad_args(format!(
+                    "ShellMITC4 requires 3D nodes (node {nt} has {} coords)",
+                    n.coords.len()
+                )));
+            }
+            coords[i] = [n.coords[0], n.coords[1], n.coords[2]];
+        }
+        check_shell_geometry(tag, &coords)?;
+        let el = ShellMitc4::new(tag, nodes, section, ndm, ndf)?;
+        self.domain.add_element(Box::new(el))?;
+        self.next_elem_tag += 1;
+        Ok(tag)
+    }
+
+    /// 刚性隔板约束（M4-03，静力）：`direction` = 1|2|3（平面法向轴：1=x / yz 平面、
+    /// 2=y / xz 平面、3=z / xy 平面）；`master` 为主节点；`nodes` 为同平面从节点列表。
+    /// 校验见 [`Domain::add_diaphragm`]；要求模型 `ndm = 3, ndf = 6`（否则 `badArgs`）。
+    pub fn rigid_diaphragm(
+        &mut self,
+        direction: usize,
+        master: Tag,
+        nodes: &[Tag],
+    ) -> Result<(), FeaError> {
+        if !(1..=3).contains(&direction) {
+            return Err(FeaError::bad_args(format!(
+                "rigidDiaphragm: direction must be 1..=3 (x/y/z normal axis), got {direction}"
+            )));
+        }
+        self.domain.add_diaphragm(direction - 1, master, nodes)
+    }
+
     /// 新建一个 Plain 荷载模式（默认时间序列 `Linear{factor:1}`），返回其下标。
     pub fn plain_pattern(&mut self) -> usize {
         self.plain_pattern_with(Box::new(Linear::default()))
@@ -1336,6 +1389,12 @@ impl Session {
         }
         if steps == 0 {
             return Ok(());
+        }
+        if !self.domain.diaphragms.is_empty() {
+            return Err(FeaError::Unimplemented(
+                "transient analysis with rigidDiaphragm is not supported (static LoadControl only)"
+                    .to_string(),
+            ));
         }
         let d = self.rayleigh;
         // K_0 = 段首切线（betaKinit）；K_c = 上一收敛步切线（betaKcomm）——仅系数非 0 时装配。

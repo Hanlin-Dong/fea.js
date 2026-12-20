@@ -27,6 +27,8 @@
 | [`continuum_eleload.js`](continuum_eleload.js) | **M4-01** · 2D 连续体 `eleLoad`（quad `bodyForce` + tri31 `surfaceLoad`）+ `stress()/strain()` | `tests/js/l4_continuum_2d.test.ts` | `tests/golden/L4_continuum_2d.json` |
 | [`example8_1_brick_cantilever.js`](example8_1_brick_cantilever.js) | **M4-02** · Example 8.1 · 3D 砖悬臂：`Brick`（2×2×6）+ `ElasticIsotropic` + `LinearSeries` 5 步 | `tests/js/l4_continuum_3d.test.ts` | `tests/golden/L4_continuum_3d.json` |
 | [`continuum_3d_eleload.js`](continuum_3d_eleload.js) | **M4-02** · 3D 连续体 `eleLoad`（SSPbrick `bodyForce` + SSPquad `surfaceLoad edge` + Brick `surfaceLoad face`）+ `stress()/strain()` | `tests/js/l4_continuum_3d.test.ts` | `tests/golden/L4_continuum_3d.json` |
+| [`example7_1_shell.js`](example7_1_shell.js) | **M4-03** · Example 7.1 · 3D 曲面壳屋顶：`ShellMITC4`（8×2，27 节点 / 16 单元）+ `ElasticMembranePlateSection` + `LinearSeries` 5 步 | `tests/js/l4_shell.test.ts` | `tests/golden/L4_shell.json` |
+| [`shell_wall_diaphragm.js`](shell_wall_diaphragm.js) | **M4-03** · 壳剪力墙 + `rigidDiaphragm`（direction=2，xz 平面）：顶层 3 节点刚性隔板，主从位移关系与反力平衡 | `tests/js/l4_shell_wall.test.ts` | `tests/golden/L4_shell.json` |
 
 ## 运行
 
@@ -58,6 +60,8 @@ node examples/example6_1_solid_beam.js
 node examples/continuum_eleload.js
 node examples/example8_1_brick_cantilever.js
 node examples/continuum_3d_eleload.js
+node examples/example7_1_shell.js
+node examples/shell_wall_diaphragm.js
 ```
 
 ## 预期输出
@@ -254,4 +258,24 @@ Brick surfaceLoad (face 2):
   node 7 disp      : [7.193396e-4, -1.828919e-3, 8.504042e-4]
   el.stress() GP0  : [8.960820e-2, 4.026225e-2, 3.170023e-1, 1.174953e-2, -5.543466e-1, 3.138537e-1]
   el.strain() GP0  : [1.947077e-7, -4.092692e-5, 1.896898e-4, 1.958255e-5, -9.239110e-4, 5.230895e-4]
+```
+
+```text
+$ node examples/example7_1_shell.js
+run(5): ok=true steps=5 iterations=[1,1,1,1,1]
+node 5  disp [ux uy uz rx ry rz] : [-1.162605e-4, -1.528358e-2, 5.856866e-16, -1.721175e-16, 4.310760e-19, -1.596382e-4]
+node 14 disp [ux uy uz rx ry rz] : [-1.130891e-17, -1.615351e-2, 5.812407e-16, -1.288191e-16, 1.973821e-19, 5.197661e-18]
+node 23 disp [ux uy uz rx ry rz] : [1.162605e-4, -1.528358e-2, 5.898213e-16, -1.731393e-16, -1.087673e-18, 1.596382e-4]
+reaction sum [Fx Fy Fz Mx My Mz] : [1.665335e-16, 5.000000e+0, -9.992007e-16, -1.523720e-13, -8.965051e-15, 1.874056e-13]   (total load = [0, -5, 0, 0, 0, 0])
+element 1 force (first 6)       : [3.216911e-1, 4.925999e-1, 7.519210e-1, -1.817990e-15, 8.769434e-2, -1.655917e-1]
+```
+
+```text
+$ node examples/shell_wall_diaphragm.js
+run(1): ok=true steps=1 iterations=[1]
+master node 8 disp [ux uy uz rx ry rz] : [2.752178e-2, -2.076151e+0, -3.579277e-19, 1.559808e+0, 1.295225e-2, 8.439680e-1]
+slave  node 7 disp                  : [2.752178e-2, -3.015050e+0, 1.295225e-2, 2.367621e+0, 1.295225e-2, 1.021346e+0]
+slave  node 9 disp                  : [2.752178e-2, -1.299121e+0, -1.295225e-2, 1.234215e+0, 1.295225e-2, 7.051707e-1]
+reaction sum [Fx Fy Fz Mx My Mz]       : [-1.000000e+0, 3.000000e-1, 1.457168e-16, -6.000000e-1, -2.913907e-1, -3.368676e-2]   (total load = [1, -0.3, 0, 0, 0, 0])
+element 1 force (first 6)              : [-3.464955e-1, 1.728488e-1, -9.055652e-1, -2.098911e-1, -4.902888e-2, 2.121836e-2]
 ```

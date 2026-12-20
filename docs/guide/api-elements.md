@@ -1,4 +1,4 @@
-# API · 单元（`Truss` · `ElasticBeamColumn2D` · `ElasticBeamColumn3D` · `DispBeamColumn2D` · `ForceBeamColumn2D` · `ZeroLengthSection` · `FourNodeQuad` · `Tri31` · `SSPquad` · `Brick` · `SSPbrick` · `ElementRef`）
+# API · 单元（`Truss` · `ElasticBeamColumn2D` · `ElasticBeamColumn3D` · `DispBeamColumn2D` · `ForceBeamColumn2D` · `ZeroLengthSection` · `FourNodeQuad` · `Tri31` · `SSPquad` · `Brick` · `SSPbrick` · `ShellMITC4` · `ElementRef`）
 
 ## `Truss` — 2D/3D 线弹性桁架单元
 
@@ -390,6 +390,43 @@ const sb = m.addElement(new SSPbrick({ nodes: [n1, n2, n3, n4, n5, n6, n7, n8], 
   golden `tests/golden/L4_continuum_3d.json`（Example 8.1 + Brick/SSPbrick/SSPquad 共 9 case）；
   示例 `examples/example8_1_brick_cantilever.js` / `examples/continuum_3d_eleload.js`。
 
+## `ShellMITC4` — 4 节点 MITC4 平壳单元（**M4-03**）
+
+```js
+import { ElasticMembranePlateSection, ShellMITC4 } from "fea.js";
+const sec = new ElasticMembranePlateSection({ E: 3000, nu: 0.25, h: 1.175 });
+const sh = m3.addElement(new ShellMITC4({
+  nodes: [n1, n2, n3, n4],   // 4 个 Node 句柄，按逆时针（从局部 +z 看）1-2-3-4
+  section: sec,              // 真实 ElasticMembranePlateSection 实例
+}));
+// 等价：m3.addShellMITC4(new ShellMITC4({ nodes, section: sec }))
+```
+
+| 选项 | 类型 | 说明 |
+|---|---|---|
+| `nodes` | `Node[]` | 长度 4 的 `Node` 句柄数组（逐项校验，拒裸 tag/对象；重复节点 → `badArgs`） |
+| `section` | `ElasticMembranePlateSection` | 壳截面（校验真实 wasm 实例 `__wbg_ptr` + `kind`，拒手写鸭子对象 / 其他 wasm 类） |
+
+**要求模型 `ndm = 3, ndf = 6`**（每节点 `[ux,uy,uz,rx,ry,rz]`；否则 `badArgs`）；节点不存在 → `notFound`；
+节点 tag 重复 / 非有限坐标 / 投影 Jacobian 非正（自交、凹、退化）→ `badArgs`；未知键 → `badArgs`；
+`kind = "ShellMITC4"`。
+
+- 平壳 = 膜（平面应力）+ Mindlin–Reissner 板弯曲 + **MITC4 假定横向剪应变**（Bathe & Dvorkin 1985；
+  4 条边中点 tying 点协变剪应变插值）+ 钻转稳定化；2×2 Gauss（GP 顺序 `(−,−),(+,−),(+,+),(−,+)`）。
+- 局部坐标系由 4 节点坐标构造：`ez = normalize(d13 × d24)`，`ex = normalize((p2−p1) − proj_ez)`，
+  `ey = ez × ex`；翘曲四边形按平均平面投影（忽略节点局部 z 偏移，与 OpenSees 3.8 提取刚度一致）。
+- 查询：`sh.stress()` / `sh.strain()` 各 24 元 = 4 GP × 局部广义量：
+  `stress = [N11, N22, N12, M11, M22, M12]`（膜内力合力 + 弯矩合力，每单位长度）；
+  `strain = [ε11, ε22, γ12, κ11, κ22, κ12]`（膜应变 + 板曲率）；`sh.force()` 24 元（全局节点力 `K d`）。
+  未求解前为 24 个 0；应力不含横向剪力 Q（OpenSees 3.8 壳 `stress/strain` 为空，fea.js 为自洽定义，见 spec §3.4）。
+- `p.eleLoad`：`bodyForce`（`[bx,by,bz]`，`h·∫Nᵀ b dA`）与整面 `surfaceLoad`（`[tx,ty,tz]`，`∫Nᵀ t dA`）；
+  对 `ShellMITC4` 可省略 `edge/face`（默认整面 1）或显式 `face:1` / `edge:1`，两者同时给 → `badArgs`，
+  其他面号 → `badArgs`（详见 [api-analysis.md](api-analysis.md)）。
+- 公式与验证见 [`docs/specs/M4-03-shell-mitc4-rigid-diaphragm.md`](../specs/M4-03-shell-mitc4-rigid-diaphragm.md)；
+  golden `tests/golden/L4_shell.json`（8 case：Example 7.1、板弯曲、膜 patch、竖直壳、面/体荷载、隔板剪力墙、
+  畸变、翘曲）；示例 `examples/example7_1_shell.js`、`examples/shell_wall_diaphragm.js`。
+- 边界：仅线弹性平壳小变形；不做壳质量/阻尼/几何非线性；几何校验采样（4 角点 + 4 Gauss 点），不声称任意内部点。
+
 ## `ElementRef` — 单元句柄
 
 ```js
@@ -410,8 +447,8 @@ b.basicDeformation(); // Float64Array(3) = [δ, θ_i', θ_j']
 | `el.basicForce()` | 梁 / `ZeroLengthSection` | 梁 `[N, M_i, M_j]`；`ZeroLengthSection` `[N, M]`；`Truss` → `unimplemented` |
 | `el.sectionForce()` | `DispBeamColumn2D`（M2-04）· `ForceBeamColumn2D`（M2-05b） | 各积分点 `[N, M]` 展平 `[N0, M0, N1, M1, …]`；其他单元 → `unimplemented` |
 | `el.sectionDeformation()` | `DispBeamColumn2D`（M2-04）· `ForceBeamColumn2D`（M2-05b） | 各积分点 `[ε0, κ]` 展平；其他单元 → `unimplemented` |
-| `el.stress()` | `FourNodeQuad` / `Tri31` / `SSPquad` / `Brick` / `SSPbrick` | 连续体各 GP 应力展平：2D `[σ11,σ22,τ12]`（quad 12 元、tri31 3 元、SSPquad 3 元）；3D `[σ11,σ22,σ33,τ12,τ23,τ31]`（Brick 48 元 = 8 GP、SSPbrick 6 元 = 单 GP）；其他单元 → `unimplemented` |
-| `el.strain()` | `FourNodeQuad` / `Tri31` / `SSPquad` / `Brick` / `SSPbrick` | 连续体各 GP 应变展平：2D `[ε11,ε22,γ12]`；3D `[ε11,ε22,ε33,γ12,γ23,γ31]`（长度同上）；其他单元 → `unimplemented` |
+| `el.stress()` | `FourNodeQuad` / `Tri31` / `SSPquad` / `Brick` / `SSPbrick` / `ShellMITC4` | 连续体各 GP 应力展平：2D `[σ11,σ22,τ12]`（quad 12 元、tri31 3 元、SSPquad 3 元）；3D `[σ11,σ22,σ33,τ12,τ23,τ31]`（Brick 48 元 = 8 GP、SSPbrick 6 元 = 单 GP）；壳 24 元 = 4 GP × `[N11,N22,N12,M11,M22,M12]`；其他单元 → `unimplemented` |
+| `el.strain()` | `FourNodeQuad` / `Tri31` / `SSPquad` / `Brick` / `SSPbrick` / `ShellMITC4` | 连续体各 GP 应变展平：2D `[ε11,ε22,γ12]`；3D `[ε11,ε22,ε33,γ12,γ23,γ31]`（长度同上）；壳 24 元 = 4 GP × `[ε11,ε22,γ12,κ11,κ22,κ12]`；其他单元 → `unimplemented` |
 | `el.basicDeformation()` | 梁 / `ZeroLengthSection` | 梁 `[δ, θ_i', θ_j']`；`ZeroLengthSection` `[Δux, Δrz]`；`Truss` → `unimplemented` |
 
 > 为什么不是返回 `Truss` 本身？wasm 侧 `addElement(spec)` 会把规格 move 进模型，

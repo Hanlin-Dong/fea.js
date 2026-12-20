@@ -17,6 +17,7 @@
 | `SSPquad` | `ndm=2, ndf ≥ 2` | 2D 4 节点单点积分 + 沙漏稳定化连续体（平面应力 / 平面应变） |
 | `Brick` | `ndm=3, ndf ∈ 3..=6` | 3D 8 节点六面体连续体（2×2×2 Gauss 全积分） |
 | `SSPbrick` | `ndm=3, ndf ∈ 3..=6` | 3D 8 节点单点积分 + 稳定化六面体连续体 |
+| `ShellMITC4` | `ndm=3, ndf=6` | 4 节点 MITC4 平壳（膜 + Mindlin–Reissner 板弯 + 假定横向剪切 + 钻转稳定化） |
 
 ---
 
@@ -114,6 +115,35 @@ const sb = m.addElement(new SSPbrick({ nodes: [n1, n2, n3, n4, n5, n6, n7, n8], 
   `values: [tx, ty, tz]` 全局坐标单位面积力，按面内 2×2 Gauss 积分）。面号：1 = z 底（1-2-3-4）、
   2 = z 顶（5-6-7-8）、3 = 1-2-6-5、4 = 2-3-7-6、5 = 3-4-8-7、6 = 4-1-5-8。
 - 示例见[示例集合](examples.md)（Example 8.1 悬臂砖梁）。
+
+## 壳：`ShellMITC4`
+
+```js
+import { ElasticMembranePlateSection, ShellMITC4 } from "fea.js";
+
+const sec = new ElasticMembranePlateSection({ E: 3000, nu: 0.25, h: 1.175 });
+const sh = m.addElement(new ShellMITC4({
+  nodes: [n1, n2, n3, n4],   // 4 个 Node 句柄，从局部 +z 看逆时针 1-2-3-4
+  section: sec,              // 真实 ElasticMembranePlateSection 实例
+}));
+```
+
+| 选项 | 说明 |
+|---|---|
+| `nodes` | 长度 4 的 `Node` 句柄数组（逐项校验；重复节点 / 不存在 → `badArgs` / `notFound`） |
+| `section` | `ElasticMembranePlateSection`（真实实例；手写对象/其它类 → `badArgs`） |
+
+- 要求模型 `ndm=3, ndf=6`（每节点 `[ux, uy, uz, rx, ry, rz]`）；节点顺序从局部 `+z` 看逆时针；
+  局部坐标系 `ez = normalize(d13 × d24)`、`ex = normalize((p2−p1) − proj_ez)`、`ey = ez × ex`；
+  翘曲四边形按平均平面投影。自交 / 凹 / 退化 / 非有限坐标 → `badArgs`；未知键 → `badArgs`。
+- 公式要点：膜（平面应力）+ 板弯曲（Mindlin–Reissner）+ **MITC4 假定横向剪应变**（边中点 tying 点协变剪应变
+  线性插值）+ 钻转稳定化；2×2 Gauss。剪切修正系数 `5/6`。
+- 查询：`sh.stress()` / `sh.strain()` 各 24 元 = 4 GP × 局部广义量：
+  `stress = [N11, N22, N12, M11, M22, M12]`（膜合力 + 弯矩合力，每单位长度）；
+  `strain = [ε11, ε22, γ12, κ11, κ22, κ12]`；`sh.force()` 24 元（全局节点力 `K d`）。
+- 单元荷载：`bodyForce`（`[bx,by,bz]`，`h·∫Nᵀ b dA`）；`surfaceLoad`（整面，`[tx,ty,tz]`，`∫Nᵀ t dA`）——
+  可省略 `edge`/`face`（默认整面 1）或写 `face: 1` / `edge: 1`；其他面号/同时给两者 → `badArgs`（见[分析](analysis.md)）。
+- 边界：线弹性平壳小变形；不做壳质量、阻尼、几何非线性。示例见[示例集合](examples.md)（Example 7.1 曲面壳屋顶、壳剪力墙）。
 
 ## 几何变换对象（2D 梁柱）
 

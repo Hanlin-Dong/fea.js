@@ -20,8 +20,8 @@ features:
     details: Model → Node → 材料 → 单元 → 分析 → 结果。n4.disp()、m.reactions()、e1.axialForce() 直接调用。
   - title: 非线性材料与纤维截面
     details: 线弹性、双线性钢、Giuffré–Menegotto–Pinto 钢、Kent–Scott–Park 混凝土（含受拉软化）、弹性-理想塑性；纤维截面梁柱（位移法 / 力法）。
-  - title: 2D / 3D 梁柱、桁架与 2D/3D 连续体
-    details: Truss · ElasticBeamColumn2D · DispBeamColumn2D · ForceBeamColumn2D · PDelta2D 几何变换 · ElasticBeamColumn3D（Linear3D）· FourNodeQuad / Tri31 / SSPquad（2D）· Brick / SSPbrick（3D 实体）· ElasticIsotropic · eleLoad 体/边/面荷载 · stress()/strain()。
+  - title: 2D / 3D 梁柱、桁架、连续体与壳
+    details: Truss · ElasticBeamColumn2D / 3D · DispBeamColumn2D · ForceBeamColumn2D · PDelta2D · FourNodeQuad / Tri31 / SSPquad（2D）· Brick / SSPbrick（3D 实体）· ShellMITC4 + ElasticMembranePlateSection（壳）· rigidDiaphragm（静力刚性隔板）· ElasticIsotropic · eleLoad 体/边/面荷载 · stress()/strain()。
   - title: 静力非线性分析
     details: LoadControl / DisplacementControl · Linear / NewtonRaphson / ModifiedNewton · 7 种线性解法器；失败自动回滚到上一收敛步。
   - title: 稳定错误模型

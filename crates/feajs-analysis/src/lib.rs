@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+mod diaphragm;
 pub mod static_analysis;
 pub mod transient;
 

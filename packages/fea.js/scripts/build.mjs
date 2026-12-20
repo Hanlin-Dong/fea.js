@@ -8,6 +8,7 @@
 // M3-07: 单元质量补全：ElasticBeamColumn3D / DispBeamColumn2D / ForceBeamColumn2D 的 rho/consistent。
 // M4-01: 2D 连续体：ElasticIsotropic + FourNodeQuad / Tri31 + eleLoad + stress/strain。
 // M4-02: 3D 实体：Brick / SSPbrick + SSPquad + 3D eleLoad + stress/strain。
+// M4-03: 壳：ElasticMembranePlateSection + ShellMITC4 + rigidDiaphragm。
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -108,6 +109,7 @@ const __addTri31 = Model_.prototype.addTri31;
 const __addSSPquad = Model_.prototype.addSSPquad;
 const __addBrick = Model_.prototype.addBrick;
 const __addSSPbrick = Model_.prototype.addSSPbrick;
+const __addShellMITC4 = Model_.prototype.addShellMITC4;
 Model_.prototype.addElement = function (el) {
   const kind = el && el.kind;
   if (kind === "Truss") return __addTruss.call(this, el);
@@ -118,6 +120,7 @@ Model_.prototype.addElement = function (el) {
   if (kind === "SSPquad") return __addSSPquad.call(this, el);
   if (kind === "Brick") return __addBrick.call(this, el);
   if (kind === "SSPbrick") return __addSSPbrick.call(this, el);
+  if (kind === "ShellMITC4") return __addShellMITC4.call(this, el);
   if (kind === "ZeroLengthSection") {
     const o = el.opts || {};
     if (!(o.i instanceof Node_) || !(o.j instanceof Node_)) {
@@ -177,7 +180,7 @@ import * as wasm from "./wasm-node/feajs_wasm.js";
 ${fixShim}
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, ElasticIsotropic, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version } = wasm;
+export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
 `,
 );
@@ -191,7 +194,7 @@ ${fixShim}
 export { init };
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, ElasticIsotropic, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version } = wasm;
+export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
 `,
 );
@@ -203,7 +206,8 @@ export declare function version(): string;
 export declare class Model {
   constructor(opts: { ndm: number; ndf: number });
   addNode(tag: number, ...coords: number[]): Node;
-  addElement(el: Truss | ElasticBeamColumn2D | ElasticBeamColumn3D | ZeroLengthSection | DispBeamColumn2D | ForceBeamColumn2D | FourNodeQuad | Tri31 | SSPquad | Brick | SSPbrick): ElementRef;
+  addElement(el: Truss | ElasticBeamColumn2D | ElasticBeamColumn3D | ZeroLengthSection | DispBeamColumn2D | ForceBeamColumn2D | FourNodeQuad | Tri31 | SSPquad | Brick | SSPbrick | ShellMITC4): ElementRef;
+  rigidDiaphragm(opts: { direction: 1 | 2 | 3 | "x" | "y" | "z"; master: Node; nodes: Node[] }): void;
   plainPattern(series?: LinearSeries | ConstantSeries | Path | Trig): PlainPattern;
   analysis(kind: "static", opts?: { solver?: SolverName; integrator?: LoadControl | DisplacementControl; algorithm?: Linear | NewtonRaphson | ModifiedNewton }): Analysis;
   analysis(kind: "transient", opts: { dt: number; solver?: SolverName; integrator?: Newmark | HHT | TRBDF2; algorithm?: Linear | NewtonRaphson | ModifiedNewton }): Analysis;
@@ -244,6 +248,17 @@ export declare class ElasticIsotropic {
   readonly E: number;
   readonly nu: number;
   readonly kind: "ElasticIsotropic";
+}
+export declare class ElasticMembranePlateSection {
+  constructor(opts: { E: number; nu: number; h: number });
+  readonly E: number;
+  readonly nu: number;
+  readonly h: number;
+  readonly kind: "ElasticMembranePlateSection";
+}
+export declare class ShellMITC4 {
+  constructor(opts: { nodes: Node[]; section: ElasticMembranePlateSection });
+  readonly kind: "ShellMITC4";
 }
 export declare class Steel01 {
   constructor(opts: { Fy: number; E: number; b: number });

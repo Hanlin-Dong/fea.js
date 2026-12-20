@@ -27,6 +27,8 @@ node examples/example6_1_solid_beam.js
 node examples/continuum_eleload.js
 node examples/example8_1_brick_cantilever.js
 node examples/continuum_3d_eleload.js
+node examples/example7_1_shell.js
+node examples/shell_wall_diaphragm.js
 ```
 
 | 示例 | 内容 | 测试（读同一个 golden） | golden |
@@ -54,6 +56,8 @@ node examples/continuum_3d_eleload.js
 | [`continuum_eleload.js`](../../examples/continuum_eleload.js) | **M4-01** · 2D 连续体 `eleLoad`（quad `bodyForce` + tri31 两边 `surfaceLoad`）+ `stress()/strain()` | `tests/js/l4_continuum_2d.test.ts` | `tests/golden/L4_continuum_2d.json` |
 | [`example8_1_brick_cantilever.js`](../../examples/example8_1_brick_cantilever.js) | **M4-02** · Example 8.1 · 3D 砖悬臂：`Brick`（2×2×6）+ `ElasticIsotropic` + `LinearSeries` 5 步 | `tests/js/l4_continuum_3d.test.ts` | `tests/golden/L4_continuum_3d.json` |
 | [`continuum_3d_eleload.js`](../../examples/continuum_3d_eleload.js) | **M4-02** · 3D 连续体 `eleLoad`（SSPbrick `bodyForce` + SSPquad `surfaceLoad edge` + Brick `surfaceLoad face`）+ `stress()/strain()` | `tests/js/l4_continuum_3d.test.ts` | `tests/golden/L4_continuum_3d.json` |
+| [`example7_1_shell.js`](../../examples/example7_1_shell.js) | **M4-03** · Example 7.1 · 3D 曲面壳屋顶：`ShellMITC4`（8×2，27 节点 / 16 单元）+ `ElasticMembranePlateSection` + `LinearSeries` 5 步 | `tests/js/l4_shell.test.ts` | `tests/golden/L4_shell.json` |
+| [`shell_wall_diaphragm.js`](../../examples/shell_wall_diaphragm.js) | **M4-03** · 壳剪力墙 + `rigidDiaphragm`（direction=2，xz 平面）：顶层 3 节点刚性隔板、主从位移关系、反力平衡 | `tests/js/l4_shell_wall.test.ts` | `tests/golden/L4_shell.json` |
 
 ## 1. `example1_1.js` · 2D 三杆桁架
 
@@ -220,7 +224,28 @@ a.run(1);
   `SSPquad` 畸变四边形 `edge 2` `surfaceLoad [0.8,−0.6]`（PlaneStrain，t=1.2，3 元）·
   `Brick` 畸变六面体 `face 2` `surfaceLoad [0.3,−0.4,0.5]`（GP0 应力/应变）。
 
-## 12. 这些数字怎么来的
+## 12. `example7_1_shell.js` / `shell_wall_diaphragm.js` · 3D 壳与刚性隔板（M4-03）
+
+- **Example 7.1**：3D 曲面壳屋顶（3 列 × 9 行 = 27 节点 / 16 个 `ShellMITC4`），
+  `ElasticMembranePlateSection(E=3000, nu=0.25, h=1.175)`；左右列在 z=20 处向内收 10、中间列 x=0，
+  屋面 `y = 10·(1−((z−20)/20)²)`；z=0 与 z=40 边节点固定 `{ux,uy,uz,ry,rz}`（rx 自由）；
+  节点 5/14/23 荷载 `fy = −0.25/−0.5/−0.25`，`LinearSeries` 5 步。
+  - 节点 14 `uy = −1.615351e−2`；节点 5 `[ux, uy, rz] = [−1.162605e−4, −1.528358e−2, −1.596382e−4]`；
+    节点 23 对称 `[+1.162605e−4, −1.528358e−2, +1.596382e−4]`
+  - 反力总和 `[0, +5, 0, 0, 0, 0]`（总荷载 `[0, −5, 0]`）；5 步均 1 次迭代
+  - 单元 1 前 6 个节点力 `[3.216911e−1, 4.925999e−1, 7.519210e−1, ≈0, 8.769434e−2, −1.655917e−1]`
+- **`shell_wall_diaphragm.js`**：竖直 2×2 壳墙（xz 平面 y=0，E=2000, nu=0.25, h=0.1），
+  底边节点 1,2,3 全固定；顶层节点 7,8,9 用 `rigidDiaphragm({ direction: 2, master: 8, nodes: [7,9] })`
+  绑定（约束从节点 `ux/uz/ry`）；节点 9 `fx=1.0`、节点 7 `fy=−0.3`（`ConstantSeries`）。
+  - master 节点 8 位移 `[ux, uy, uz, rx, ry, rz] = [2.752178e−2, −2.076151, ≈0, 1.559808, 1.295225e−2, 8.439680e−1]`
+  - slave 关系：`ux_7 = ux_9 = ux_8`；`uz_7 = uz_8 − (x_7−x_8)·ry_8 = +1.295225e−2`；
+    `uz_9 = uz_8 − (x_9−x_8)·ry_8 = −1.295225e−2`；`ry_7 = ry_9 = ry_8`
+  - 反力总和 `[−1.0, +0.3, 0, −0.6, −0.2913907, −0.0336868]`（力平衡 `/ 力矩平衡`）
+- 说明：OpenSees 3.8 `ShellMITC4` 的 `eleResponse('stress'|'strain')` 为空，因此 golden 比
+  `u/reactions/forces`；fea.js 的 `stress()/strain()` 是 4 GP × 6 广义量（`[N11,N22,N12,M11,M22,M12]` /
+  `[ε11,ε22,γ12,κ11,κ22,κ12]`），由 Rust/JS 单测及膜 patch 锁定。
+
+## 13. 这些数字怎么来的
 
 - `oracle/cases/L1_*.py` 用 OpenSeesPy 3.8.0 建同一个模型 → `oracle/gen.py` 写出 `tests/golden/*.json`（仅开发机，不入发布物）。
 - Rust 集成测试 `crates/feajs-api/tests/l1_*.rs` 与 JS 测试 `tests/js/l1_*.test.ts`（`pnpm test` / vitest）都读同一份 golden 做断言。

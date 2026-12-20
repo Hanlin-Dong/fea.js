@@ -20,6 +20,9 @@ pub mod tri31;
 pub mod truss;
 pub mod zero_length_section;
 
+pub mod shell_mitc4;
+pub mod shell_section;
+
 pub use beam2d::ElasticBeamColumn2D;
 pub use beam3d::{ElasticBeamColumn3D, Linear3D};
 pub use brick::{check_brick_geometry, check_ssp_brick_geometry, Brick};
@@ -27,6 +30,8 @@ pub use disp_beam2d::DispBeamColumn2D;
 pub use force_beam2d::ForceBeamColumn2D;
 pub use four_node_quad::{check_quad_geometry, FourNodeQuad};
 pub use integration::IntegrationRule;
+pub use shell_mitc4::{check_shell_geometry, ShellMitc4};
+pub use shell_section::ElasticMembranePlateSection;
 pub use ssp_brick::SspBrick;
 pub use ssp_quad::SspQuad;
 pub use tri31::{check_tri_geometry, Tri31};

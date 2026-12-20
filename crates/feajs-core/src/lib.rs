@@ -15,7 +15,7 @@ pub mod timeseries;
 pub mod traits;
 pub mod value;
 
-pub use domain::{Domain, NodeMap};
+pub use domain::{Diaphragm, Domain, NodeMap};
 pub use error::FeaError;
 pub use hash::{FxBuildHasher, FxHashMap, FxHasher};
 pub use log::{LogSink, MemoryLog, NullLog};

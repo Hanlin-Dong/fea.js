@@ -11,13 +11,27 @@ use crate::{Element, FeaError, FxHashMap, Node, Tag};
 /// 节点表（M3-08：FxHash；整数 tag 键的内部热表，顺序无关，迭代一律走 `node_order()`）。
 pub type NodeMap = FxHashMap<Tag, Node>;
 
+/// 刚性隔板约束（M4-03）：`axis` 为平面法向轴（0 = x / yz 平面、1 = y / xz 平面、
+/// 2 = z / xy 平面）；`master` 为主节点，`slaves` 为同平面从节点。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diaphragm {
+    /// 法向轴（0-based：0=x, 1=y, 2=z）。
+    pub axis: usize,
+    /// 主节点 tag。
+    pub master: Tag,
+    /// 从节点 tag 列表（非空、互异、不含主节点）。
+    pub slaves: Vec<Tag>,
+}
+
 pub struct Domain {
     pub ndm: usize,
     pub ndf: usize,
     /// 节点表（M3-04 起 `HashMap`，M3-08 换 FxHash 以压低热路径查表常数）。
     pub nodes: NodeMap,
     pub elements: BTreeMap<Tag, Box<dyn Element>>,
-    /// 结构改动计数（增删节点/单元 → +1）。
+    /// 刚性隔板约束（M4-03；静力求解用主从变换）。
+    pub diaphragms: Vec<Diaphragm>,
+    /// 结构改动计数（增删节点/单元/隔板约束 → +1）。
     pub stamp: u64,
 }
 
@@ -34,6 +48,7 @@ impl Domain {
             ndf,
             nodes: NodeMap::default(),
             elements: BTreeMap::new(),
+            diaphragms: Vec::new(),
             stamp: 0,
         })
     }
@@ -77,6 +92,97 @@ impl Domain {
         self.elements.insert(tag, el);
         self.stamp += 1;
         Ok(tag)
+    }
+
+    /// 添加刚性隔板约束（M4-03）：要求模型 `ndm = 3, ndf = 6`；`axis` 0-based
+    /// （0=x / yz 平面、1=y / xz 平面、2=z / xy 平面）；`master` 与 `slaves` 须存在，
+    /// `slaves` 非空、互异、不含 `master`、不与其他隔板重复；所有节点沿 `axis` 的坐标
+    /// 须与主节点相同（容差 `1e-9·尺度`），否则 `badArgs` 且错误消息提示不在同一平面。
+    /// 成功写入并令 `stamp += 1`。
+    pub fn add_diaphragm(
+        &mut self,
+        axis: usize,
+        master: Tag,
+        slaves: &[Tag],
+    ) -> Result<(), FeaError> {
+        if self.ndm != 3 || self.ndf != 6 {
+            return Err(FeaError::bad_args(format!(
+                "rigidDiaphragm requires ndm=3, ndf=6 (model has ndm={}, ndf={})",
+                self.ndm, self.ndf
+            )));
+        }
+        if axis >= 3 {
+            return Err(FeaError::bad_args(format!(
+                "rigidDiaphragm: direction must be 1..=3 (x/y/z normal axis), got {}",
+                axis + 1
+            )));
+        }
+        if slaves.is_empty() {
+            return Err(FeaError::bad_args(
+                "rigidDiaphragm: requires at least one slave node",
+            ));
+        }
+        let m = self.node(master)?;
+        if m.coords.len() < 3 {
+            return Err(FeaError::bad_args(format!(
+                "rigidDiaphragm: master node {master} has fewer than 3 coordinates"
+            )));
+        }
+        let m_coord = m.coords[axis];
+        for (i, &s) in slaves.iter().enumerate() {
+            if s == master {
+                return Err(FeaError::bad_args(format!(
+                    "rigidDiaphragm: master node {master} cannot also be a slave node"
+                )));
+            }
+            for &prev in &slaves[..i] {
+                if prev == s {
+                    return Err(FeaError::bad_args(format!(
+                        "rigidDiaphragm: duplicate slave node {s}"
+                    )));
+                }
+            }
+            for d in &self.diaphragms {
+                if d.slaves.contains(&s) {
+                    return Err(FeaError::bad_args(format!(
+                        "rigidDiaphragm: node {s} is already a slave of another rigidDiaphragm"
+                    )));
+                }
+            }
+            let n = self.node(s)?;
+            if n.coords.len() < 3 {
+                return Err(FeaError::bad_args(format!(
+                    "rigidDiaphragm: slave node {s} has fewer than 3 coordinates"
+                )));
+            }
+        }
+        let mut scale = 1.0_f64.max(m_coord.abs());
+        for &s in slaves {
+            let n = self.node(s)?;
+            scale = scale.max(n.coords[axis].abs());
+        }
+        let tol = 1e-9 * scale;
+        for &s in slaves {
+            let n = self.node(s)?;
+            let c = n.coords[axis];
+            if (c - m_coord).abs() > tol {
+                return Err(FeaError::bad_args(format!(
+                    "rigidDiaphragm: slave node {s} is not in the same plane as master node {master} (axis {} coordinate {} vs {}, diff {} > tol {})",
+                    axis + 1,
+                    c,
+                    m_coord,
+                    (c - m_coord).abs(),
+                    tol
+                )));
+            }
+        }
+        self.diaphragms.push(Diaphragm {
+            axis,
+            master,
+            slaves: slaves.to_vec(),
+        });
+        self.stamp += 1;
+        Ok(())
     }
 
     pub fn node(&self, tag: Tag) -> Result<&Node, FeaError> {

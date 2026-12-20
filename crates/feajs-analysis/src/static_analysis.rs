@@ -7,6 +7,8 @@
 use feajs_core::{Domain, ElemCtx, FeaError, FxHashMap, Matrix, Tag, Vector};
 use feajs_numerics::SolverKind;
 
+use crate::diaphragm::{build_transform, expand_vector, project_triplets, project_vector};
+
 /// 一次静态求解的统计。
 #[derive(Clone, Debug, Default)]
 pub struct RunStats {
@@ -385,6 +387,9 @@ fn run_static_step_inner(
     if load_vector.iter().any(|v| !v.is_finite()) {
         return Err(FeaError::NonFinite("load vector".to_string()));
     }
+    if !domain.diaphragms.is_empty() {
+        return run_static_step_with_diaphragm(domain, load_vector, solver);
+    }
 
     // tag → 节点在 order 里的位置
     let pos: FxHashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
@@ -430,6 +435,53 @@ fn run_static_step_inner(
     // ---- 提交（nodes + elements） ----
     domain.commit_state()?;
 
+    Ok(RunStats {
+        steps: 1,
+        iterations: vec![1],
+        norms: vec![norm],
+        time: 0.0,
+    })
+}
+
+/// 带刚性隔板约束的一步线性静力（`K_r = Tᵀ K T`、`P_r = Tᵀ P`；`u = T u_r`）。
+fn run_static_step_with_diaphragm(
+    domain: &mut Domain,
+    load_vector: &[f64],
+    solver: SolverKind,
+) -> Result<RunStats, FeaError> {
+    let ndf = domain.ndf;
+    let order: Vec<Tag> = domain.node_order();
+    let ndof = order.len() * ndf;
+    if load_vector.len() != ndof {
+        return Err(FeaError::bad_args(format!(
+            "run_static_step: load vector length {} != ndof {ndof}",
+            load_vector.len()
+        )));
+    }
+    if load_vector.iter().any(|v| !v.is_finite()) {
+        return Err(FeaError::NonFinite("load vector".to_string()));
+    }
+    let pos: FxHashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
+    let tr = build_transform(domain, &order, &pos)?;
+    let all = assemble_tangent(domain)?;
+    let k_r = project_triplets(&all, &tr);
+    let p_r = project_vector(load_vector, &tr);
+    let u_r = if tr.nretained == 0 {
+        Vec::new()
+    } else {
+        feajs_numerics::solve(solver, tr.nretained, &k_r, &p_r)?
+    };
+    let norm = u_r.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let u_full = expand_vector(&u_r, &tr);
+    for (i, tag) in order.iter().enumerate() {
+        let n = domain.node_mut(*tag)?;
+        for d in 0..ndf {
+            n.disp[d] = u_full[i * ndf + d];
+        }
+    }
+    let f_int = assemble_internal_force(domain, &pos)?;
+    write_reactions(domain, &order, &f_int, load_vector)?;
+    domain.commit_state()?;
     Ok(RunStats {
         steps: 1,
         iterations: vec![1],
@@ -495,6 +547,16 @@ fn run_newton_step_inner(
     }
     if load_vector.iter().any(|v| !v.is_finite()) {
         return Err(FeaError::NonFinite("load vector".to_string()));
+    }
+    if !domain.diaphragms.is_empty() {
+        return run_newton_step_with_diaphragm(
+            domain,
+            load_vector,
+            solver,
+            tol,
+            max_iter,
+            modified,
+        );
     }
     let pos: FxHashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
     let (free_of, nfree) = free_dof_map(domain, &order)?;
@@ -580,6 +642,94 @@ fn run_newton_step_inner(
     })
 }
 
+/// 带刚性隔板约束的一步 Newton（收敛判据 = 投影残差 `‖Tᵀ(f_int − P)‖₂ < tol`）。
+fn run_newton_step_with_diaphragm(
+    domain: &mut Domain,
+    load_vector: &[f64],
+    solver: SolverKind,
+    tol: f64,
+    max_iter: usize,
+    modified: bool,
+) -> Result<RunStats, FeaError> {
+    let ndf = domain.ndf;
+    let order: Vec<Tag> = domain.node_order();
+    let ndof = order.len() * ndf;
+    if load_vector.len() != ndof {
+        return Err(FeaError::bad_args(format!(
+            "run_newton_step: load vector length {} != ndof {ndof}",
+            load_vector.len()
+        )));
+    }
+    if load_vector.iter().any(|v| !v.is_finite()) {
+        return Err(FeaError::NonFinite("load vector".to_string()));
+    }
+    let pos: FxHashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
+    let tr = build_transform(domain, &order, &pos)?;
+    let mut iterations = 0usize;
+    let mut last_norm: f64;
+    let mut converged = false;
+    let mut k_first: Option<Vec<(usize, usize, f64)>> = None;
+    let mut last_f_int = vec![0.0f64; ndof];
+    loop {
+        let (k_full, f_int): (Vec<(usize, usize, f64)>, Vec<f64>) = if modified {
+            match &k_first {
+                Some(k) => (k.clone(), assemble_internal_force(domain, &pos)?),
+                None => {
+                    let (k, f) = assemble_tangent_and_resisting(domain, &pos)?;
+                    k_first = Some(k.clone());
+                    (k, f)
+                }
+            }
+        } else {
+            assemble_tangent_and_resisting(domain, &pos)?
+        };
+        let mut r_full = vec![0.0f64; ndof];
+        for g in 0..ndof {
+            r_full[g] = load_vector[g] - f_int[g];
+        }
+        let r_r = project_vector(&r_full, &tr);
+        let norm = r_r.iter().map(|x| x * x).sum::<f64>().sqrt();
+        last_norm = norm;
+        last_f_int = f_int;
+        if norm < tol {
+            converged = true;
+            break;
+        }
+        if iterations >= max_iter {
+            break;
+        }
+        let k_r = project_triplets(&k_full, &tr);
+        let du_r = if tr.nretained == 0 {
+            Vec::new()
+        } else {
+            feajs_numerics::solve(solver, tr.nretained, &k_r, &r_r)?
+        };
+        let du_full = expand_vector(&du_r, &tr);
+        for (i, tag) in order.iter().enumerate() {
+            let n = domain.node_mut(*tag)?;
+            for d in 0..ndf {
+                n.disp[d] += du_full[i * ndf + d];
+            }
+        }
+        iterations += 1;
+    }
+    if !converged {
+        return Err(FeaError::Convergence {
+            iter: iterations,
+            norm: last_norm,
+            test: "NormUnbalance",
+        });
+    }
+    write_reactions(domain, &order, &last_f_int, load_vector)?;
+    domain.commit_state()?;
+    Ok(RunStats {
+        steps: 1,
+        iterations: vec![iterations],
+        norms: vec![last_norm],
+        time: 0.0,
+    })
+}
+
 /// 静力积分器（M2-03）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Integrator {
@@ -646,6 +796,12 @@ fn run_disp_ctrl_step_inner<F>(
 where
     F: Fn(f64) -> Result<(Vec<f64>, Vec<f64>), FeaError>,
 {
+    if !domain.diaphragms.is_empty() {
+        return Err(FeaError::Unimplemented(
+            "DisplacementControl with rigidDiaphragm is not supported (use LoadControl)"
+                .to_string(),
+        ));
+    }
     let (tol, max_iter, modified) = match algorithm {
         Algorithm::NewtonRaphson { tol, max_iter } => (tol, max_iter, false),
         Algorithm::ModifiedNewton { tol, max_iter } => (tol, max_iter, true),
