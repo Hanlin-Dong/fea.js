@@ -720,4 +720,82 @@ mod tests {
             })
         ));
     }
+
+    #[test]
+    fn sparse_t_kt_matches_full_multiply_bitwise() {
+        // 旧实现（M3-08 前）`kt = k·T`、`K_g = Tᵀ·kt` 均按 6×6 全乘（含 0 项）；这里直接复刻
+        // 旧公式，并与 M3-08 稀疏版 `tangent_stiff` 用 `to_bits()` 逐位比较（含 pdelta 项）。
+        let t_old = |c: f64, s: f64| -> [[f64; 6]; 6] {
+            let mut t = [[0.0f64; 6]; 6];
+            t[0][0] = c;
+            t[0][1] = s;
+            t[1][0] = -s;
+            t[1][1] = c;
+            t[2][2] = 1.0;
+            t[3][3] = c;
+            t[3][4] = s;
+            t[4][3] = -s;
+            t[4][4] = c;
+            t[5][5] = 1.0;
+            t
+        };
+        for (x2, y2, pdelta, axial) in [
+            (120.0, 0.0, false, 0.0),
+            (3.0, 4.0, false, 0.0),
+            (3.0, 4.0, true, 7.5),
+            (-2.5, 6.0, true, -3.25),
+        ] {
+            let mut ns = nodes(x2, y2);
+            let mut el = ElasticBeamColumn2D::new(1, 1, 2, 2.0, 1000.0, 0.5)
+                .unwrap()
+                .with_pdelta(pdelta);
+            let mut ctx = ctx_of(&mut ns);
+            let (l, c, s) = el.geometry(&ctx).unwrap();
+            let t = t_old(c, s);
+            let k = el.k_local(l);
+            let mut kt = [[0.0f64; 6]; 6];
+            for a in 0..6 {
+                for b in 0..6 {
+                    let mut sum = 0.0;
+                    for p in 0..6 {
+                        sum += k[a][p] * t[p][b];
+                    }
+                    kt[a][b] = sum;
+                }
+            }
+            let mut want = Matrix::zeros(6, 6);
+            for a in 0..6 {
+                for b in 0..6 {
+                    let mut sum = 0.0;
+                    for p in 0..6 {
+                        sum += t[p][a] * kt[p][b];
+                    }
+                    want[a][b] = sum;
+                }
+            }
+            el.basic_force[0] = axial;
+            if pdelta {
+                let h = [s, -c, 0.0, -s, c, 0.0];
+                let nd_l = axial / l;
+                for a in 0..6 {
+                    for b in 0..6 {
+                        want[a][b] += nd_l * h[a] * h[b];
+                    }
+                }
+            }
+            let mut got = Matrix::zeros(6, 6);
+            el.tangent_stiff(&mut ctx, &mut got).unwrap();
+            for a in 0..6 {
+                for b in 0..6 {
+                    let (gb, wb) = (got[a][b].to_bits(), want[a][b].to_bits());
+                    assert!(
+                        gb == wb || (got[a][b] == 0.0 && want[a][b] == 0.0),
+                        "({x2},{y2},pdelta={pdelta}) [{a}][{b}]: got {} ({gb:#x}) != want {} ({wb:#x})",
+                        got[a][b],
+                        want[a][b]
+                    );
+                }
+            }
+        }
+    }
 }

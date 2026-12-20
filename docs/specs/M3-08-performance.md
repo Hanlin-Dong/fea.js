@@ -1,7 +1,7 @@
 # Spec M3-08 · wasm 动力时程性能优化（1000 dof × 1000 步 Newmark）
 
-> 状态：**已实现（2026-12-20）** —— M3 遗留清理最后一项；不改 API / 错误码 / golden 数值（内部实现优化，输出逐位等价）
-> 验证：Rust `223` passed（+6 新测：`feajs-core` FxHash 1 · `feajs-numerics` 带状 LU 逐位参考 1 + 复用缓冲 1 · `feajs-analysis` fast 装配逐位 1 + 元素增加拓扑校验 1 · `feajs-api` `load_p_into` 逐位 1）· vitest `21 files / 118` · examples `19/19` · `cargo fmt --check` / `clippy -D warnings` ✓ · `pnpm docs:build` ✓；基准 `benches/perf_m3.mjs`（wasm release）。
+> 状态：**已实现（2026-12-20）** —— M3 遗留清理最后一项；**JS / wasm 公共 API、错误码、golden 数值不变**（输出逐位等价）。公开 **Rust 源码级变化**（诚实清单）：`Domain.nodes` / `ElemCtx.nodes` 类型 `HashMap<Tag, Node>` → `NodeMap = FxHashMap<Tag, Node>`（`feajs-core`；`Domain.nodes` 为 pub 字段）· `TransientContext::run_step/run_newmark/run_hht/run_tr_trap/run_tr_bdf2` 等 `&self` → `&mut self`（复用内部缓冲）· 新增公开项 `feajs_core::{FxHasher, FxBuildHasher, FxHashMap, NodeMap}`、`feajs_numerics::solve_banded_general_into`；`FxHashMap` 是类型别名（不支持 `::new()` / `::with_capacity()`，用 `default()` / `with_capacity_and_hasher(n, FxBuildHasher::default())` / `.collect()`）。
+> 验证：Rust `225` passed（+8 新测：`feajs-core` FxHash 1 · `feajs-numerics` 带状 LU 逐位参考 1 + 复用缓冲 1 · `feajs-elements` EB2D 稀疏 `TᵀkT` 旧全乘逐位 1 · `feajs-analysis` fast 装配逐位 1 + 元素增加拓扑校验 1 + 同数量拓扑替换校验 1 · `feajs-api` `load_p_into` 逐位 1）· vitest `21 files / 118` · examples `19/19` · `cargo fmt --check` / `clippy -D warnings` ✓ · `pnpm docs:build` ✓；基准 `benches/perf_m3.mjs`（wasm release）。
 
 ---
 
@@ -30,14 +30,14 @@ M3-08 当日同机复测基线（工作树 `e5d48e8`，日志 `scratch/perf_m3_0
 6. **荷载段内缓存** —— `crates/feajs-api/src/session.rs:141`（`load_p_into`：只装配 `P(t)`，不分配 `dP/dt`）；`:1129`–`:1141`（`run_transient_integrator_into` 段首算一次 `load_order/load_pos/uniform`，循环内 `:1149` / `:1191` 按 `t` 复用缓冲求值，不再每步重建 order/pos/M）。
 7. **循环合并** —— `crates/feajs-analysis/src/transient.rs`：迭代内 `u += Δu` 与 trial 位移写回合并为一次节点遍历（`:957` / `:1222`）；收尾 vel/accel 写回与 reaction 写回合并（`:1032` / `:1292`）；`gather_committed_into` 写入复用缓冲。
 
-> 未做（按任务约定）：`Domain.nodes` 改「按位置存节点（`Vec<Node>` + tag→idx 表）」——会破公开字段/测试，风险高，留后续；`TransientContext` 仍只做节点数/单元数 O(1) 拓扑校验（与原语义一致）。
+> 未做（按任务约定）：`Domain.nodes` 改「按位置存节点（`Vec<Node>` + tag→idx 表）」——会破公开字段/测试，风险高，留后续。`TransientContext` 拓扑校验（修订后）：核对 `domain.stamp`、`domain.node_order()` 与 `domain.elements.keys()` 的 tag 序列（O(n log n)/次 `run` 调用，不在步内循环；增删节点/单元或**同数量替换/换序** → `badArgs`）；仍不检测固定 dof / 质量 / 材料 / 单元参数变化（需重建 ctx）。
 
 ## 3. 数值等价
 
 - 所有优化保持单元顺序（`BTreeMap` tag 升序）、dof 顺序、累加顺序与浮点运算顺序；fast 装配与旧装配用 `to_bits()` 逐位比较锁定（`transient::tests::fast_assembly_matches_reference_bitwise`，覆盖 2D Truss 链与倾斜 EB2D 链；`assemble_tangent_and_resisting_map`/`assemble_internal_force_map` vs 旧函数）。
-- 带状 LU 按行切片改写与旧 `pos` 实现用参考函数逐位比较（`banded::tests::optimized_indexing_matches_reference_bitwise`：三对角、零对角换行、混合随机带宽 6 组）；`solve_banded_general_into` 与 `solve` 逐位一致（`solvers::tests::banded_scratch_matches_solve_bitwise`）。
+- 带状 LU 按行切片改写与旧 `pos` 实现用参考函数逐位比较（`banded::tests::optimized_indexing_matches_reference_bitwise`：三对角、零对角换行、混合随机带宽 6 组；参考函数直接复刻旧 `pos` 算法，是独立逐位参考）；`solvers::tests::banded_scratch_matches_solve_and_reuse` 锁定 `solve_banded_general_into` 与 `solve` 结果一致、缓冲复用与错误语义（两者共享 `solve_banded_lu_into`，不是独立算法参考）。
 - `load_p_into` 与 `load_vectors` 的 `P(t)` 部分逐位一致（`session::tests::load_p_into_matches_load_vectors_bitwise`，含 Plain Linear + UniformExcitation Constant）。
-- EB2D 稀疏 `Tᵀ k T` 与旧全乘逐位一致（golden `L2_*` / `L3_*` 全过，且 `fast_assembly_matches_reference_bitwise` 覆盖倾斜梁切线）。
+- EB2D 稀疏 `Tᵀ k T` 与旧全乘逐位一致：`beam2d::tests::sparse_t_kt_matches_full_multiply_bitwise` 在测试内直接复刻旧 6×6 全乘公式（`kt = k·T`、`Tᵀ·kt` + pdelta 项；4 组：水平 / 倾斜 / pdelta 拉 / pdelta 压）并用 `to_bits()` 与 `tangent_stiff` 逐项比较（仅容许 `±0.0` 符号差）；golden `L2_*` / `L3_*` 全过。
 - 全部既有 golden / 集成测试未改数值、未删测试。
 
 ## 4. 结果（wasm release，Node 22.22.2 / V8，本机 Windows 10，单线程）
@@ -52,7 +52,7 @@ M3-08 当日同机复测基线（工作树 `e5d48e8`，日志 `scratch/perf_m3_0
 - 目标：truss ≤ 1000 ms ✅（中位 710；力争 ≤ 850：4/5 次达成，单次抖动 946 仍 <1000）；frame ≤ 900 ✅（全部 ≤713）；力争 ≤ 750 ✅（全部 ≤713，中位 649）。
 - 数值自检不变：两模型 `t=1.0000000000000007`、`u_last=-4.9950e-1`。
 - wasm raw 体积：725 KB（M3-04）→ **765,685 B（≈748 KB）**（release opt-level=3+lto+strip+无 wasm-opt；≤1.5 MB 预算 ✅）。
-- 机器噪声说明：同日基线（1972–2245 / 1569–1902）明显慢于 M3-04 spec 的 1556–1627 / 1208–1409；优化后 5 次尾部抖动（truss 946、frame 714）同属该波动。日志：`scratch/perf_m3_08_baseline.log`、`scratch/perf_m3_08_after.log`。
+- 机器噪声说明：同日基线（1972–2245 / 1569–1902）明显慢于 M3-04 spec 的 1556–1627 / 1208–1409；优化后 5 次尾部抖动（truss 946、frame 713）同属该波动。日志：`scratch/perf_m3_08_baseline.log`、`scratch/perf_m3_08_after.log`。
 - 原生 release 参考（临时基准，不属交付）：truss 约 0.36–0.44 ms/步、frame 约 0.40–0.48 ms/步；其中带状 LU 复用后约 80 ms / 144 ms per 1000 solves（初版 116 / 347 ms）。
 
 ## 5. 未达 / 下一步
@@ -62,6 +62,6 @@ M3-08 当日同机复测基线（工作树 `e5d48e8`，日志 `scratch/perf_m3_0
 
 ## 6. 测试
 
-- 新增 6 测：`feajs-core` `FxHash` 1；`feajs-numerics` `banded::optimized_indexing_matches_reference_bitwise`、`solvers::banded_scratch_matches_solve_bitwise` 各 1；`feajs-analysis` `fast_assembly_matches_reference_bitwise`、`context_rejects_element_added` 各 1；`feajs-api` `load_p_into_matches_load_vectors_bitwise` 1。
+- 新增 8 测：`feajs-core` `FxHash` 1；`feajs-numerics` `banded::optimized_indexing_matches_reference_bitwise` 1、`solvers::banded_scratch_matches_solve_and_reuse` 1；`feajs-elements` `beam2d::sparse_t_kt_matches_full_multiply_bitwise` 1；`feajs-analysis` `fast_assembly_matches_reference_bitwise` 1、`context_rejects_element_added` 1、`context_rejects_same_count_topology_swap` 1；`feajs-api` `load_p_into_matches_load_vectors_bitwise` 1。
 - 既有测试适配：元素测试模块 `HashMap<Tag,Node>` → `NodeMap`（hasher 类型变化；未删除/弱化测试）；`TransientContext` 调用方 `let mut ctx`（方法改 `&mut self`）；`goldens` 未改。
-- 最终计数：Rust **223** passed / 0 failed · vitest **21 files / 118** · examples **19/19** · goldens **17** · `pnpm docs:build` ✓ · `cargo fmt --all -- --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓。
+- 最终计数：Rust **225** passed / 0 failed · vitest **21 files / 118** · examples **19/19** · goldens **17** · `pnpm docs:build` ✓ · `cargo fmt --all -- --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓。

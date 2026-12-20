@@ -99,7 +99,11 @@ impl Hasher for FxHasher {
 /// `BuildHasher` 适配器（`Default`）。
 pub type FxBuildHasher = BuildHasherDefault<FxHasher>;
 
-/// 使用 FxHash 的 `HashMap`（整数键内部热表用）。
+/// 使用 FxHash 的 `HashMap` **类型别名**（整数键内部热表用；`= HashMap<K, V, FxBuildHasher>`）。
+///
+/// 构造约定：`HashMap::new()` / `with_capacity()` 只为默认 `RandomState` 实现，别名不支持；
+/// 请用 `FxHashMap::default()`、`FxHashMap::with_capacity_and_hasher(n, FxBuildHasher::default())`
+/// 或 `.collect()`（仓库内调用均为 `default()` / `with_hasher` / `collect`）。
 pub type FxHashMap<K, V> = HashMap<K, V, FxBuildHasher>;
 
 #[cfg(test)]

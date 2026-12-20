@@ -242,9 +242,11 @@ pub struct DampingK<'a> {
 /// 适用于同一分段内连续多步（模型拓扑 / 约束 / 质量 / 固定 dof 不变；`Session::run_transient` /
 /// `run_transient_integrator` 即如此复用）。`run_transient_step` 是「每步新建上下文」的便捷包装。
 ///
-/// ⚠ 本对象不会自动感知建模变更：`run_*` 只做 O(1) 的节点/单元**数量**校验（增删节点或单元 →
-/// `badArgs`）；**改固定 dof、改质量、改单元参数/材料**不会被发现——这类变更之后必须重新
-/// `TransientContext::new(domain)`（或直接用 `run_transient_step`）。
+/// ⚠ 本对象不会自动感知建模变更：`run_*` 校验 `domain.stamp`、节点顺序（`node_order()`）与
+/// 单元 tag 序列（`elements.keys()`）是否与 `new()` 时一致——增删/同数量替换节点或单元 →
+/// `badArgs`；**改固定 dof、改质量、改单元参数/材料**不会被发现——这类变更之后必须重新
+/// `TransientContext::new(domain)`（或直接用 `run_transient_step`）。校验为 O(n log n)/次调用
+/// （`node_order()` 需排序），不在步内循环中。
 ///
 /// 各 `run_*` 方法取 `&mut self`（M3-08：复用内部缓冲；输出与旧语义逐位一致）。
 pub struct TransientContext {
@@ -253,6 +255,10 @@ pub struct TransientContext {
     nfree: usize,
     m_trip: Vec<(usize, usize, f64)>,
     n_elements: usize,
+    /// `new()` 时的 `domain.stamp`（`add_node` / `add_element` 递增）。
+    stamp: u64,
+    /// 每单元 tag（按 `domain.elements` 的 `BTreeMap` 顺序）；用于检测同数量替换/换序。
+    elem_tags: Vec<Tag>,
     /// 每元素全局 dof 索引（按 `domain.elements` 的 `BTreeMap` 顺序；`elem_offsets.len() = n_elements + 1`）。
     elem_offsets: Vec<usize>,
     elem_gmap: Vec<usize>,
@@ -291,6 +297,8 @@ impl TransientContext {
         let (free_of, nfree) = free_dof_map(domain, &order)?;
         let m_trip = assemble_mass_matrix(domain)?;
         let n_elements = domain.elements.len();
+        let stamp = domain.stamp;
+        let elem_tags: Vec<Tag> = domain.elements.keys().copied().collect();
         let ndf = domain.ndf;
         let mut elem_offsets = Vec::with_capacity(n_elements + 1);
         let mut elem_gmap: Vec<usize> = Vec::new();
@@ -329,6 +337,8 @@ impl TransientContext {
             nfree,
             m_trip,
             n_elements,
+            stamp,
+            elem_tags,
             elem_offsets,
             elem_gmap,
             scratch,
@@ -542,7 +552,12 @@ fn validate_common(
     dt: f64,
     algorithm: Algorithm,
 ) -> Result<(bool, f64, usize, bool), FeaError> {
-    if domain.nodes.len() != ctx.order.len() || domain.elements.len() != ctx.n_elements {
+    if domain.stamp != ctx.stamp
+        || domain.nodes.len() != ctx.order.len()
+        || domain.elements.len() != ctx.n_elements
+        || domain.node_order() != ctx.order
+        || !domain.elements.keys().eq(ctx.elem_tags.iter())
+    {
         return Err(FeaError::bad_args(
             "TransientContext: model topology changed since new() — rebuild the context",
         ));
@@ -1830,5 +1845,59 @@ mod tests {
                 assert_eq!(e.code(), "badArgs");
             }
         }
+    }
+
+    #[test]
+    fn context_rejects_same_count_topology_swap() {
+        let mut d = Domain::new(1, 1).unwrap();
+        d.add_node(1, vec![0.0]).unwrap();
+        d.add_node(2, vec![1.0]).unwrap();
+        d.node_mut(1).unwrap().fix_dof(0);
+        let el = feajs_elements::Truss::new(
+            1,
+            1,
+            2,
+            1.0,
+            1,
+            1,
+            Box::new(feajs_materials::Elastic::new(100.0).unwrap()),
+        )
+        .unwrap();
+        d.add_element(Box::new(el)).unwrap();
+        let mut ctx = TransientContext::new(&mut d).unwrap();
+        // 同数量替换单元 tag（1 → 2）：数量不变，但 tag 序列变化 → 拒绝
+        let el = d.elements.remove(&1).unwrap();
+        d.elements.insert(2, el);
+        let e = ctx
+            .run_step(
+                &mut d,
+                &[0.0, 0.0],
+                SolverKind::BandGeneral,
+                0.1,
+                Newmark::default(),
+                Rayleigh::default(),
+                Algorithm::Linear,
+            )
+            .unwrap_err();
+        assert_eq!(e.code(), "badArgs");
+        assert!(e.to_string().contains("topology changed"));
+        // 还原单元后再同数量替换节点 tag（2 → 3）：node_order 变化 → 拒绝
+        let el = d.elements.remove(&2).unwrap();
+        d.elements.insert(1, el);
+        let n2 = d.nodes.remove(&2).unwrap();
+        d.nodes.insert(3, n2);
+        let e = ctx
+            .run_step(
+                &mut d,
+                &[0.0, 0.0],
+                SolverKind::BandGeneral,
+                0.1,
+                Newmark::default(),
+                Rayleigh::default(),
+                Algorithm::Linear,
+            )
+            .unwrap_err();
+        assert_eq!(e.code(), "badArgs");
+        assert!(e.to_string().contains("topology changed"));
     }
 }

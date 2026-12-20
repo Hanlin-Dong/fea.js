@@ -357,8 +357,10 @@ mod tests {
         }
     }
 
+    // 逐位独立参考（直接复刻旧 `pos` 版算法）见 `banded::tests::optimized_indexing_matches_reference_bitwise`；
+    // 本测试锁定 `solve_banded_general_into` 与 `solve` 结果一致、缓冲复用与错误语义（两者共享 `solve_banded_lu_into`）。
     #[test]
-    fn banded_scratch_matches_solve_bitwise() {
+    fn banded_scratch_matches_solve_and_reuse() {
         let n = 3usize;
         let t = vec![
             (0, 0, 4.0),
