@@ -63,3 +63,9 @@
 5. **m3**：未知 JSON 字段改为**严格拒绝**（顶层及各对象层级未知键 → `badArgs` 带键名与路径）；测试顶层 `extra`、节点 `extraNested`、单元未知键均拒绝；合法快照不受影响；文档写明。
 6. **m4**：文档状态回填 `25c9c0e` + 审查结论「1 Blocker/1 Major/4 Minor/1 Nit → 修订」+ 修订记录；准确说明 wasm 体积增长来自自写 JSON/快照解析与状态序列化代码（`serde_json` 在 `feajs-api`/`feajs-materials` 仅 dev-dependency，不进 wasm 运行时）；更新计数/体积（见修订提交终报）。
 7. **n1**：代表性单元（DispBeamColumn2D 纤维、FourNodeQuad/SSPquad、Brick/SSPbrick、ShellMITC4 等）增加 ≥2 步加载的中断-恢复-续算对比（打印实际 max diff）；JS M4 分支补 `norms` 等量对比；补 B1/M1 畸形输入回归。
+
+### 修订后复验（父代理实测，2026-12-21）
+
+- `cargo fmt --all -- --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓ · `cargo test --workspace` **366 passed / 0 failed / 2 ignored** · `pnpm test` **29 files / 185 tests** · examples **27/27** · `pnpm docs:build` ✓ · `site/` 无 `codex`/`审查`/`M[0-9]-`。
+- 宿主 release wasm raw **1,289,395 B** / gzip-9 **446,118 B**（预算 1,572,864 / 512,000 B）；`pnpm --filter feajs-web build` + `test:e2e` **11 passed**（3.1 min）。
+- 审查修订提交：`9898532`（`M6.5 审查修订`）。
