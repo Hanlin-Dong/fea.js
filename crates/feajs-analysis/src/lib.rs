@@ -16,6 +16,6 @@ pub use static_analysis::{
     validate_nonlinear_algorithm, Algorithm, Integrator, RunStats,
 };
 pub use transient::{
-    run_transient_step, DampingK, Hht, Newmark, Rayleigh, TransientContext, TransientIntegrator,
-    Trbdf2, Trbdf2State,
+    run_transient_step, DampingK, ExplicitDifference, GeneralizedAlpha, GeneralizedAlphaOptions,
+    Hht, Newmark, Rayleigh, TransientContext, TransientIntegrator, Trbdf2, Trbdf2State,
 };

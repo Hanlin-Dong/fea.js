@@ -124,7 +124,9 @@ s.setTrialStrain(0.002); s.stress(); s.tangent();
 | `MinUnbalDispNorm` | `{ dlambda1, Jd?, minLambda?, maxLambda? }`（自适应荷载步；`Δλ_next = sign·clamp(|Δλ|·Jd/max(k,1))`；需非线性算法 `NewtonRaphson`/`ModifiedNewton`/`NewtonLineSearch`/`Broyden`/`BFGS`/`KrylovNewton`，未指定时默认 `NewtonRaphson`；显式 `Linear` → `badArgs`；首步不裁剪，min/max 仅约束后续步） |
 | `Newmark` | `{ gamma, beta }` |
 | `HHT` | `{ alpha }` |
-| `TRBDF2` | `{}`（M3 可后置） |
+| `TRBDF2` | `{}` |
+| `GeneralizedAlpha` | `{ rhoInf?, alphaM?, alphaF?, gamma?, beta? }`（Chung–Hulbert 广义-α；默认 `rhoInf=1` → `alphaM=alphaF=0.5, gamma=0.5, beta=0.25`；`rhoInf∈[0,1]` 或成对 `alphaM∈[-1,0.5]`、`alphaF∈[0,0.5]`、`alphaM≤alphaF`；显式 `gamma/beta` 须 `γ ≥ 1/2−α_m+α_f`、`β ≥ (γ+1/2)²/4`；与 `rhoInf` 冲突 → `badArgs`；`null`/`undefined` 取默认，未知键拒绝） |
+| `ExplicitDifference` | `{}`（中心差分显式；要求对角/集中质量、自由 dof 质量 `> 0`；仅 `alphaM` 质量比例阻尼（`betaK*` → `badArgs`）；外载位移推进取 `P(t_n)`（首步 `P(0)`）；条件稳定 `ω_max·dt < 2`，不自动调 `dt`；`iterations=[1]`、`norms=[0]`；`run(0)` 即校验质量/阻尼） |
 | `Linear` | `{}`（算法） |
 | `NewtonRaphson` | `{ tol?, maxIter?, test?: "normDispIncr" \| "normUnbalance" \| "energyIncr" \| "fixedNumIter" }` |
 | `ModifiedNewton` | 同上（默认 `test: "normUnbalance"`） |
@@ -137,7 +139,7 @@ s.setTrialStrain(0.002); s.stress(); s.tangent();
 
 ```ts
 {
-  integrator?: LoadControl | DisplacementControl | ArcLength | MinUnbalDispNorm | Newmark | HHT | TRBDF2,   // 默认: static→LoadControl(1), transient→Newmark(0.5,0.25)
+  integrator?: LoadControl | DisplacementControl | ArcLength | MinUnbalDispNorm | Newmark | HHT | TRBDF2 | GeneralizedAlpha | ExplicitDifference,   // 默认: static→LoadControl(1), transient→Newmark(0.5,0.25)
   algorithm?:  Linear | NewtonRaphson | ModifiedNewton | NewtonLineSearch | Broyden | BFGS | KrylovNewton,  // 默认: Linear（新 4 种仅静力）
   solver?:     "bandGeneral" | "bandSPD" | "fullGeneral" | "profileSPD" | "sparseGeneral" | "sparseSYM" | "diagonal",  // 默认 bandGeneral
   numberer?:   "plain" | "rcm",                                            // 默认 rcm

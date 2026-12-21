@@ -145,12 +145,198 @@ impl Default for Hht {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Trbdf2;
 
-/// 时程积分器（`m.analysis("transient", { integrator })`）：`Newmark` / `HHT` / `TRBDF2`。
+/// Generalized-α（M7-05；Chung–Hulbert 1993）构造参数（全部可选；`None` = 缺省）。
+///
+/// - 单参数模式：`rho_inf ∈ [0,1]`（缺省 `1.0`）→ `α_m = (2ρ∞−1)/(ρ∞+1)`、
+///   `α_f = ρ∞/(ρ∞+1)`；`γ = 1/2 − α_m + α_f`、`β = (1 − α_m + α_f)²/4`；
+/// - 双参数模式：显式给出 `alpha_m` 与 `alpha_f`（须成对；`α_m ∈ [-1, 0.5]`、`α_f ∈ [0, 0.5]`、
+///   `α_m ≤ α_f`）；`gamma`/`beta` 缺省同上式，显式给出时须满足 `γ ≥ 1/2 − α_m + α_f` 与
+///   `β ≥ (γ + 1/2)²/4`（Newmark 型无条件稳定条件；`γ` 取导出值时即 `β ≥ (1−α_m+α_f)²/4`）；
+/// - `rho_inf` 与 `alpha_m`/`alpha_f` 同时给出 → `badArgs`（二选一）；
+/// - 非有限 → `NonFinite`；范围/冲突/非法 → `badArgs`。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GeneralizedAlphaOptions {
+    pub rho_inf: Option<f64>,
+    pub alpha_m: Option<f64>,
+    pub alpha_f: Option<f64>,
+    pub gamma: Option<f64>,
+    pub beta: Option<f64>,
+}
+
+/// Generalized-α（M7-05；Chung–Hulbert 1993，clean-room）参数集（已校验，字段只读语义）。
+///
+/// 默认 `rho_inf = 1.0` → `alpha_m = alpha_f = 0.5`、`gamma = 0.5`、`beta = 0.25`（无高频耗散的
+/// 广义-α；线性问题且初始平衡加速度一致时与 `Newmark(0.5, 0.25)` 解法等价）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeneralizedAlpha {
+    pub rho_inf: f64,
+    pub alpha_m: f64,
+    pub alpha_f: f64,
+    pub gamma: f64,
+    pub beta: f64,
+}
+
+impl GeneralizedAlpha {
+    /// 由可选项构造并校验（见 [`GeneralizedAlphaOptions`]）。
+    pub fn new(opts: GeneralizedAlphaOptions) -> Result<Self, FeaError> {
+        for (name, v) in [
+            ("rhoInf", opts.rho_inf),
+            ("alphaM", opts.alpha_m),
+            ("alphaF", opts.alpha_f),
+            ("gamma", opts.gamma),
+            ("beta", opts.beta),
+        ] {
+            if let Some(x) = v {
+                if !x.is_finite() {
+                    return Err(FeaError::NonFinite(format!(
+                        "GeneralizedAlpha: {name} = {x}"
+                    )));
+                }
+            }
+        }
+        let has_explicit_alpha = opts.alpha_m.is_some() || opts.alpha_f.is_some();
+        if has_explicit_alpha && opts.rho_inf.is_some() {
+            return Err(FeaError::bad_args(
+                "GeneralizedAlpha: rhoInf conflicts with alphaM/alphaF (specify rhoInf OR alphaM + alphaF)",
+            ));
+        }
+        let (alpha_m, alpha_f, rho_inf) = if has_explicit_alpha {
+            let (am, af) = match (opts.alpha_m, opts.alpha_f) {
+                (Some(am), Some(af)) => (am, af),
+                _ => {
+                    return Err(FeaError::bad_args(
+                        "GeneralizedAlpha: alphaM and alphaF must be given together",
+                    ))
+                }
+            };
+            if !(-1.0..=0.5).contains(&am) {
+                return Err(FeaError::bad_args(format!(
+                    "GeneralizedAlpha: alphaM must be in [-1, 0.5], got {am}"
+                )));
+            }
+            if !(0.0..=0.5).contains(&af) {
+                return Err(FeaError::bad_args(format!(
+                    "GeneralizedAlpha: alphaF must be in [0, 0.5], got {af}"
+                )));
+            }
+            if am > af {
+                return Err(FeaError::bad_args(format!(
+                    "GeneralizedAlpha: alphaM <= alphaF required, got alphaM = {am}, alphaF = {af}"
+                )));
+            }
+            // 由 α_m 反推的等效 ρ∞（α_f 独立给定时不保证严格落在单参数曲线）
+            (am, af, (1.0 + am) / (2.0 - am))
+        } else {
+            let rho = opts.rho_inf.unwrap_or(1.0);
+            if !(0.0..=1.0).contains(&rho) {
+                return Err(FeaError::bad_args(format!(
+                    "GeneralizedAlpha: rhoInf must be in [0, 1], got {rho}"
+                )));
+            }
+            let am = (2.0 * rho - 1.0) / (rho + 1.0);
+            let af = rho / (rho + 1.0);
+            (am, af, rho)
+        };
+        let gamma_default = 0.5 - alpha_m + alpha_f;
+        let s = 1.0 - alpha_m + alpha_f;
+        let beta_default = 0.25 * s * s;
+        let gamma = opts.gamma.unwrap_or(gamma_default);
+        let beta = opts.beta.unwrap_or(beta_default);
+        let ga = Self {
+            rho_inf,
+            alpha_m,
+            alpha_f,
+            gamma,
+            beta,
+        };
+        ga.validate()?;
+        Ok(ga)
+    }
+
+    /// 校验参数集（`badArgs` / `nonFinite`）；同时用于 [`GeneralizedAlpha::new`] 与运行前复核。
+    pub fn validate(&self) -> Result<(), FeaError> {
+        for (name, v) in [
+            ("rhoInf", self.rho_inf),
+            ("alphaM", self.alpha_m),
+            ("alphaF", self.alpha_f),
+            ("gamma", self.gamma),
+            ("beta", self.beta),
+        ] {
+            if !v.is_finite() {
+                return Err(FeaError::NonFinite(format!(
+                    "GeneralizedAlpha: {name} = {v}"
+                )));
+            }
+        }
+        if !(0.0..=1.0).contains(&self.rho_inf) {
+            return Err(FeaError::bad_args(format!(
+                "GeneralizedAlpha: rhoInf must be in [0, 1], got {}",
+                self.rho_inf
+            )));
+        }
+        if !(-1.0..=0.5).contains(&self.alpha_m) {
+            return Err(FeaError::bad_args(format!(
+                "GeneralizedAlpha: alphaM must be in [-1, 0.5], got {}",
+                self.alpha_m
+            )));
+        }
+        if !(0.0..=0.5).contains(&self.alpha_f) {
+            return Err(FeaError::bad_args(format!(
+                "GeneralizedAlpha: alphaF must be in [0, 0.5], got {}",
+                self.alpha_f
+            )));
+        }
+        if self.alpha_m > self.alpha_f {
+            return Err(FeaError::bad_args(format!(
+                "GeneralizedAlpha: alphaM <= alphaF required, got alphaM = {}, alphaF = {}",
+                self.alpha_m, self.alpha_f
+            )));
+        }
+        let gamma_min = 0.5 - self.alpha_m + self.alpha_f;
+        let gamma_tol = 1e-12 * gamma_min.abs().max(1.0);
+        if self.gamma + gamma_tol < gamma_min {
+            return Err(FeaError::bad_args(format!(
+                "GeneralizedAlpha: gamma must be >= 1/2 - alphaM + alphaF = {gamma_min}, got {}",
+                self.gamma
+            )));
+        }
+        let beta_min = 0.25 * (self.gamma + 0.5) * (self.gamma + 0.5);
+        let beta_tol = 1e-12 * beta_min.max(1.0);
+        if self.beta + beta_tol < beta_min {
+            return Err(FeaError::bad_args(format!(
+                "GeneralizedAlpha: beta must be >= (gamma + 1/2)^2 / 4 = {beta_min}, got {}",
+                self.beta
+            )));
+        }
+        Ok(())
+    }
+}
+
+impl Default for GeneralizedAlpha {
+    fn default() -> Self {
+        Self {
+            rho_inf: 1.0,
+            alpha_m: 0.5,
+            alpha_f: 0.5,
+            gamma: 0.5,
+            beta: 0.25,
+        }
+    }
+}
+
+/// ExplicitDifference（M7-05；中心差分显式积分，无参数；对角线/集中质量 + 仅 `alphaM` 质量比例阻尼）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExplicitDifference;
+
+/// 时程积分器（`m.analysis("transient", { integrator })`）：`Newmark` / `HHT` / `TRBDF2` /
+/// `GeneralizedAlpha` / `ExplicitDifference`。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TransientIntegrator {
     Newmark(Newmark),
     Hht(Hht),
     Trbdf2(Trbdf2),
+    GeneralizedAlpha(GeneralizedAlpha),
+    ExplicitDifference(ExplicitDifference),
 }
 
 impl Default for TransientIntegrator {
@@ -476,6 +662,107 @@ impl TransientContext {
                 algorithm,
             )
         })();
+        revert_on_err(domain, r)
+    }
+
+    /// 一步 Generalized-α 时程（M7-05；Chung–Hulbert 1993）：`load_new = P(t_{n+1})`、
+    /// `load_old = P(t_n)`；`t_old` = 当前时刻（仅 `t_old == 0` 首步按 t=0 平衡确定初始加速度）。
+    /// 任何失败都会回滚到上一收敛步后返回错误。
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_generalized_alpha(
+        &mut self,
+        domain: &mut Domain,
+        load_new: &[f64],
+        load_old: &[f64],
+        solver: SolverKind,
+        dt: f64,
+        t_old: f64,
+        ga: GeneralizedAlpha,
+        damping: Rayleigh,
+        dk: DampingK,
+        algorithm: Algorithm,
+    ) -> Result<RunStats, FeaError> {
+        let r = generalized_alpha_inner(
+            self, domain, load_new, load_old, solver, dt, t_old, ga, damping, dk, algorithm,
+        );
+        revert_on_err(domain, r)
+    }
+
+    /// 校验 ExplicitDifference 前提并返回全 dof 对角质量逆（固定 dof 为 0）：
+    /// - 阻尼仅支持质量比例项 `alphaM`（任一 `betaK* != 0` → `badArgs`；非有限/负 → `nonFinite`/`badArgs`）；
+    /// - 质量矩阵须为对角/集中质量：存在非对角非零项 → `badArgs`；
+    /// - 每个自由 dof 的对角质量须有限且 `> 0`（否则 `badArgs`/`nonFinite`）。
+    pub fn explicit_diagonal_inv_mass(
+        &self,
+        ndf: usize,
+        damping: Rayleigh,
+    ) -> Result<Vec<f64>, FeaError> {
+        let _ = Rayleigh::new(
+            damping.alpha_m,
+            damping.beta_k,
+            damping.beta_k_init,
+            damping.beta_k_comm,
+        )?;
+        if damping.beta_k != 0.0 || damping.beta_k_init != 0.0 || damping.beta_k_comm != 0.0 {
+            return Err(FeaError::bad_args(format!(
+                "ExplicitDifference supports mass-proportional damping only (alphaM; set betaK = betaKinit = betaKcomm = 0), got betaK = {}, betaKinit = {}, betaKcomm = {}",
+                damping.beta_k, damping.beta_k_init, damping.beta_k_comm
+            )));
+        }
+        let ndof = self.order.len() * ndf;
+        let mut diag = vec![0.0f64; ndof];
+        for &(i, j, v) in &self.m_trip {
+            if !v.is_finite() {
+                return Err(FeaError::NonFinite(format!(
+                    "ExplicitDifference: mass matrix entry ({i},{j}) = {v}"
+                )));
+            }
+            if i != j {
+                if v != 0.0 {
+                    return Err(FeaError::bad_args(format!(
+                        "ExplicitDifference requires diagonal/lumped mass (no off-diagonal mass terms); found off-diagonal M[{i},{j}] = {v}"
+                    )));
+                }
+            } else if i < ndof {
+                diag[i] += v;
+            }
+        }
+        let mut inv = vec![0.0f64; ndof];
+        for g in 0..ndof {
+            if self.free_of[g].is_some() {
+                let d = diag[g];
+                if !d.is_finite() {
+                    return Err(FeaError::NonFinite(format!(
+                        "ExplicitDifference: diagonal mass at free dof {g} = {d}"
+                    )));
+                }
+                if d <= 0.0 {
+                    return Err(FeaError::bad_args(format!(
+                        "ExplicitDifference: diagonal mass at free dof {g} must be > 0 (got {d}); assign a lumped/point mass"
+                    )));
+                }
+                inv[g] = 1.0 / d;
+            }
+        }
+        Ok(inv)
+    }
+
+    /// 一步 ExplicitDifference（中心差分显式；M7-05）：`load_new = P(t_{n+1})`、`load_old = P(t_n)`。
+    ///
+    /// 每步：`a_n = M⁻¹(P_n − f_int(u_n) − C v_n)`；Taylor `u_{n−1} = u_n − dt v_n + 0.5 dt² a_n`；
+    /// `u_{n+1} = 2u_n − u_{n−1} + dt² a_n`；再以 `t_{n+1}` 平衡得 `v_{n+1}`、`a_{n+1}` 并写反力/提交。
+    /// 条件稳定（无阻尼 `dt < 2/ω_max`），不自动调整 `dt`；`iterations = [1]`、`norms = [0]`。
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_explicit_difference(
+        &mut self,
+        domain: &mut Domain,
+        load_new: &[f64],
+        load_old: &[f64],
+        dt: f64,
+        damping: Rayleigh,
+        algorithm: Algorithm,
+    ) -> Result<RunStats, FeaError> {
+        let r = explicit_difference_inner(self, domain, load_new, load_old, dt, damping, algorithm);
         revert_on_err(domain, r)
     }
 
@@ -1335,6 +1622,528 @@ fn bdf2_inner(
         steps: 1,
         iterations: vec![iterations],
         norms: vec![last_norm],
+        time: 0.0,
+    })
+}
+
+/// Generalized-α 单步（M7-05；Chung–Hulbert 1993）：`load_new = P(t_{n+1})`、`load_old = P(t_n)`。
+///
+/// 方程：`M a_{n+1−αm} + C v_{n+1−αf} + f_int(u_{n+1−αf}) = (1−α_f)P_{n+1} + α_f P_n`，
+/// `a_{n+1−αm} = (1−α_m)a_{n+1} + α_m a_n`、`v_{n+1−αf} = (1−α_f)v_{n+1} + α_f v_n`、
+/// `u_{n+1−αf} = (1−α_f)u_{n+1} + α_f u_n`；Newmark 运动学（`γ, β` 来自参数集）。
+/// `K_eff = (1−α_m)/(βdt²)·M + (1−α_f)·γ/(βdt)·C + (1−α_f)·K_t`（`C` 含 Rayleigh 4 项，当前 `K_t` 取
+/// `u_{n+1−αf}` 处切线）。`t_old == 0` 首步按 t=0 平衡确定初始加速度 `a_0 = M⁻¹(P_0 − C v_0 − f_int(u_0))`。
+/// 收敛后以最终状态物理残差写反力 `R = f_int(u_{n+1}) + M a_{n+1} + C v_{n+1} − P_{n+1}` 并提交。
+#[allow(clippy::too_many_arguments)]
+fn generalized_alpha_inner(
+    ctx: &mut TransientContext,
+    domain: &mut Domain,
+    load_new: &[f64],
+    load_old: &[f64],
+    solver: SolverKind,
+    dt: f64,
+    t_old: f64,
+    ga: GeneralizedAlpha,
+    damping: Rayleigh,
+    dk: DampingK,
+    algorithm: Algorithm,
+) -> Result<RunStats, FeaError> {
+    let (linear, tol, max_iter, modified) = validate_common(ctx, domain, load_new, dt, algorithm)?;
+    ga.validate()?;
+    let _ = Rayleigh::new(
+        damping.alpha_m,
+        damping.beta_k,
+        damping.beta_k_init,
+        damping.beta_k_comm,
+    )?;
+    let ndf = domain.ndf;
+    let nfree = ctx.nfree;
+    let ndof = ctx.order.len() * ndf;
+    if load_old.len() != ndof {
+        return Err(FeaError::bad_args(format!(
+            "generalizedAlpha: old load vector length {} != ndof {ndof}",
+            load_old.len()
+        )));
+    }
+    if load_old.iter().any(|v| !v.is_finite()) {
+        return Err(FeaError::NonFinite(
+            "generalizedAlpha: old load vector".to_string(),
+        ));
+    }
+    let (am, af) = (ga.alpha_m, ga.alpha_f);
+    let wm = 1.0 - am;
+    let wf = 1.0 - af;
+    let (alm, bkk) = (damping.alpha_m, damping.beta_k);
+
+    let a0 = 1.0 / (ga.beta * dt * dt);
+    let a1 = ga.gamma / (ga.beta * dt);
+    let a2 = 1.0 / (ga.beta * dt);
+    let a3 = 1.0 / (2.0 * ga.beta) - 1.0;
+    let c_v = 1.0 - ga.gamma / ga.beta;
+    let c_a = dt * (1.0 - ga.gamma / (2.0 * ga.beta));
+
+    let TransientContext {
+        order,
+        free_of,
+        m_trip,
+        elem_offsets,
+        elem_gmap,
+        scratch,
+        ..
+    } = ctx;
+    let Scratch {
+        u_n,
+        v_n,
+        a_n,
+        u,
+        acc,
+        vel,
+        wv,
+        vpred,
+        f_int,
+        k_trip,
+        trip,
+        rhs,
+        cv,
+        ma,
+        tmp,
+        du,
+        solver_band,
+        solver_piv,
+        ..
+    } = scratch;
+    gather_committed_into(order, domain, ndf, ndof, u_n, v_n, a_n)?;
+
+    // 首步（t_old == 0）：由 t=0 平衡确定初始加速度 a_0 = M⁻¹(P_0 − C v_0 − f_int(u_0))，
+    // 用于运动学与 α_m 加权（避免初始不平衡残差以 (−1)^n 持续振荡；续算 t_old > 0 直接用已存 a_n）。
+    if t_old == 0.0 && nfree > 0 {
+        for (i, tag) in order.iter().enumerate() {
+            let n = domain.node_mut(*tag)?;
+            for d in 0..ndf {
+                n.disp[d] = u_n[i * ndf + d];
+            }
+        }
+        ensure_len(f_int, ndof);
+        assemble_tangent_and_resisting_map(
+            domain,
+            elem_offsets.as_slice(),
+            elem_gmap.as_slice(),
+            f_int.as_mut_slice(),
+            k_trip,
+        )?;
+        damping_matvec_into(
+            ndof,
+            damping,
+            m_trip.as_slice(),
+            k_trip.as_slice(),
+            dk,
+            v_n.as_slice(),
+            cv,
+            tmp,
+        )?;
+        reset_zero(rhs, nfree);
+        for g in 0..ndof {
+            if let Some(f) = free_of[g] {
+                rhs[f] = load_old[g] - f_int[g] - cv[g];
+            }
+        }
+        trip.clear();
+        push_scaled(trip, m_trip.as_slice(), 1.0, free_of.as_slice());
+        solve_into(
+            solver,
+            nfree,
+            trip.as_slice(),
+            rhs.as_slice(),
+            du,
+            solver_band,
+            solver_piv,
+        )?;
+        reset_zero(a_n, ndof);
+        for g in 0..ndof {
+            if let Some(f) = free_of[g] {
+                a_n[g] = du[f];
+            }
+        }
+    }
+
+    // ---- 迭代（未知量 = u_{n+1}；初值 u_n；每迭代在 u_{n+1−αf} 装配切线/内力）----
+    let mut iterations = 0usize;
+    let mut last_norm: f64;
+    let mut converged = false;
+    let mut k_first: Option<Vec<(usize, usize, f64)>> = None;
+    reset_zero(u, ndof);
+    u.copy_from_slice(u_n);
+    reset_zero(acc, ndof);
+    reset_zero(vel, ndof);
+    reset_zero(wv, ndof);
+    reset_zero(vpred, ndof);
+    ensure_len(f_int, ndof);
+
+    loop {
+        // 由 u 得到 a_{n+1}, v_{n+1}
+        for g in 0..ndof {
+            let du = u[g] - u_n[g];
+            acc[g] = a0 * du - a2 * v_n[g] - a3 * a_n[g];
+            vel[g] = a1 * du + c_v * v_n[g] + c_a * a_n[g];
+        }
+        // 加权加速度（vpred 复用为 wa）与加权速度
+        for g in 0..ndof {
+            vpred[g] = wm * acc[g] + am * a_n[g];
+            wv[g] = wf * vel[g] + af * v_n[g];
+        }
+        // 加权位移 u_{n+1−αf} 写入节点（元素 update 读 node.disp）
+        for (i, tag) in order.iter().enumerate() {
+            let n = domain.node_mut(*tag)?;
+            for (d, disp) in n.disp.iter_mut().enumerate().take(ndf) {
+                let g = i * ndf + d;
+                if free_of[g].is_some() {
+                    *disp = wf * u[g] + af * u_n[g];
+                }
+            }
+        }
+        if modified {
+            match &k_first {
+                Some(k) => {
+                    k_trip.clear();
+                    k_trip.extend_from_slice(k);
+                    assemble_internal_force_map(
+                        domain,
+                        elem_offsets.as_slice(),
+                        elem_gmap.as_slice(),
+                        true,
+                        f_int.as_mut_slice(),
+                    )?;
+                }
+                None => {
+                    assemble_tangent_and_resisting_map(
+                        domain,
+                        elem_offsets.as_slice(),
+                        elem_gmap.as_slice(),
+                        f_int.as_mut_slice(),
+                        k_trip,
+                    )?;
+                    k_first = Some(k_trip.clone());
+                }
+            }
+        } else {
+            assemble_tangent_and_resisting_map(
+                domain,
+                elem_offsets.as_slice(),
+                elem_gmap.as_slice(),
+                f_int.as_mut_slice(),
+                k_trip,
+            )?;
+        }
+        damping_matvec_into(
+            ndof,
+            damping,
+            m_trip.as_slice(),
+            k_trip.as_slice(),
+            dk,
+            wv.as_slice(),
+            cv,
+            tmp,
+        )?;
+        matvec_into(ndof, m_trip.as_slice(), vpred.as_slice(), ma);
+
+        // 残差（自由 dof）：(1−α_f)P_{n+1} + α_f P_n − (M a_w + C v_w + f_int(u_w))
+        reset_zero(rhs, nfree);
+        for g in 0..ndof {
+            if let Some(f) = free_of[g] {
+                let p_w = wf * load_new[g] + af * load_old[g];
+                rhs[f] = p_w - (ma[g] + cv[g] + f_int[g]);
+            }
+        }
+
+        // K_eff = (1−α_m)·a0·M + (1−α_f)·[ (1 + a1·βK)K_t + a1·βKinit·K_0 + a1·βKcomm·K_c + a1·αM·M ]
+        let ck = wf * (1.0 + a1 * bkk);
+        let ck0 = wf * a1 * damping.beta_k_init;
+        let ckc = wf * a1 * damping.beta_k_comm;
+        let cm = wm * a0 + wf * a1 * alm;
+        trip.clear();
+        trip.reserve(k_trip.len() + m_trip.len());
+        push_scaled(trip, k_trip.as_slice(), ck, free_of.as_slice());
+        if ck0 != 0.0 {
+            if let Some(k0) = dk.k0 {
+                push_scaled(trip, k0, ck0, free_of.as_slice());
+            }
+        }
+        if ckc != 0.0 {
+            if let Some(kc) = dk.kc {
+                push_scaled(trip, kc, ckc, free_of.as_slice());
+            }
+        }
+        push_scaled(trip, m_trip.as_slice(), cm, free_of.as_slice());
+
+        solve_into(
+            solver,
+            nfree,
+            trip.as_slice(),
+            rhs.as_slice(),
+            du,
+            solver_band,
+            solver_piv,
+        )?;
+
+        let mut norm2 = 0.0f64;
+        for g in 0..ndof {
+            if let Some(f) = free_of[g] {
+                u[g] += du[f];
+                norm2 += du[f] * du[f];
+            }
+        }
+        iterations += 1;
+        last_norm = norm2.sqrt();
+        if linear || last_norm < tol {
+            converged = true;
+            break;
+        }
+        if iterations >= max_iter {
+            break;
+        }
+    }
+
+    if !converged {
+        return Err(FeaError::Convergence {
+            iter: iterations,
+            norm: last_norm,
+            test: "NormDispIncr",
+        });
+    }
+
+    // ---- 收尾：最终 u_{n+1} 的运动学、反力（n+1 物理残差）与提交 ----
+    for g in 0..ndof {
+        let du = u[g] - u_n[g];
+        acc[g] = a0 * du - a2 * v_n[g] - a3 * a_n[g];
+        vel[g] = a1 * du + c_v * v_n[g] + c_a * a_n[g];
+    }
+    for (i, tag) in order.iter().enumerate() {
+        let n = domain.node_mut(*tag)?;
+        for d in 0..ndf {
+            n.disp[d] = u[i * ndf + d];
+        }
+    }
+    let need_damp =
+        alm != 0.0 || bkk != 0.0 || damping.beta_k_init != 0.0 || damping.beta_k_comm != 0.0;
+    let k_final = if bkk != 0.0 {
+        Some(assemble_tangent(domain)?)
+    } else {
+        None
+    };
+    ensure_len(f_int, ndof);
+    assemble_internal_force_map(
+        domain,
+        elem_offsets.as_slice(),
+        elem_gmap.as_slice(),
+        k_final.is_none(),
+        f_int.as_mut_slice(),
+    )?;
+    if need_damp {
+        let kt: &[(usize, usize, f64)] = match &k_final {
+            Some(k) => k.as_slice(),
+            None => &[],
+        };
+        damping_matvec_into(
+            ndof,
+            damping,
+            m_trip.as_slice(),
+            kt,
+            dk,
+            vel.as_slice(),
+            cv,
+            tmp,
+        )?;
+    } else {
+        reset_zero(cv, ndof);
+    }
+    matvec_into(ndof, m_trip.as_slice(), acc.as_slice(), ma);
+    for (i, tag) in order.iter().enumerate() {
+        let n = domain.node_mut(*tag)?;
+        for d in 0..ndf {
+            let g = i * ndf + d;
+            n.vel[d] = vel[g];
+            n.accel[d] = acc[g];
+            n.reaction[d] = f_int[g] + ma[g] + cv[g] - load_new[g];
+        }
+    }
+    domain.commit_state()?;
+
+    Ok(RunStats {
+        steps: 1,
+        iterations: vec![iterations],
+        norms: vec![last_norm],
+        time: 0.0,
+    })
+}
+
+/// ExplicitDifference 单步（M7-05；中心差分显式）：`load_new = P(t_{n+1})`、`load_old = P(t_n)`。
+///
+/// `a_n = M⁻¹(P_n − f_int(u_n) − C v_n)`（`C = αM·M`）；Taylor 起步
+/// `u_{n−1} = u_n − dt v_n + 0.5 dt² a_n`；中心差分
+/// `u_{n+1} = 2u_n − u_{n−1} + dt² a_n`；`t_{n+1}` 平衡（`C = αM M` 对角 → 标量除法）：
+/// `A_{n+1} = M⁻¹(P_{n+1} − f_int(u_{n+1}))`、`v_{n+1} = (v_n + 0.5dt(a_n + A_{n+1}))/(1 + 0.5αM·dt)`、
+/// `a_{n+1} = A_{n+1} − αM v_{n+1}`。反力 `R = f_int + M a + C v − P_{n+1}`；`iterations=[1]`、`norms=[0]`。
+/// 无跨步历史：`u_{n−1}` 每次由 Taylor 重建（与携带历史代数等价），快照续算即时一致。
+fn explicit_difference_inner(
+    ctx: &mut TransientContext,
+    domain: &mut Domain,
+    load_new: &[f64],
+    load_old: &[f64],
+    dt: f64,
+    damping: Rayleigh,
+    algorithm: Algorithm,
+) -> Result<RunStats, FeaError> {
+    let _ = validate_common(ctx, domain, load_new, dt, algorithm)?;
+    let ndf = domain.ndf;
+    let ndof = ctx.order.len() * ndf;
+    if load_old.len() != ndof {
+        return Err(FeaError::bad_args(format!(
+            "explicitDifference: old load vector length {} != ndof {ndof}",
+            load_old.len()
+        )));
+    }
+    if load_old.iter().any(|v| !v.is_finite()) {
+        return Err(FeaError::NonFinite(
+            "explicitDifference: old load vector".to_string(),
+        ));
+    }
+    let inv_m = ctx.explicit_diagonal_inv_mass(ndf, damping)?;
+    let alpha_m = damping.alpha_m;
+    let dt2 = dt * dt;
+    let half_dt2 = 0.5 * dt2;
+    let denom = 1.0 + 0.5 * alpha_m * dt;
+
+    let TransientContext {
+        order,
+        free_of,
+        m_trip,
+        elem_offsets,
+        elem_gmap,
+        scratch,
+        ..
+    } = ctx;
+    let Scratch {
+        u_n,
+        v_n,
+        a_n,
+        u,
+        acc,
+        vel,
+        upred,
+        f_int,
+        cv,
+        ma,
+        tmp,
+        ..
+    } = scratch;
+    gather_committed_into(order, domain, ndf, ndof, u_n, v_n, a_n)?;
+
+    // 写 u_n 到 trial 位移并装配 f_int(u_n)（固定 dof 位移不变）
+    for (i, tag) in order.iter().enumerate() {
+        let n = domain.node_mut(*tag)?;
+        for (d, disp) in n.disp.iter_mut().enumerate().take(ndf) {
+            let g = i * ndf + d;
+            if free_of[g].is_some() {
+                *disp = u_n[g];
+            }
+        }
+    }
+    ensure_len(f_int, ndof);
+    assemble_internal_force_map(
+        domain,
+        elem_offsets.as_slice(),
+        elem_gmap.as_slice(),
+        true,
+        f_int.as_mut_slice(),
+    )?;
+
+    // a_n = M⁻¹(P_n − f_int(u_n)) − αM v_n（自由 dof）；固定 dof 保留已存 a_n
+    reset_zero(acc, ndof);
+    for g in 0..ndof {
+        if free_of[g].is_some() {
+            acc[g] = inv_m[g] * (load_old[g] - f_int[g]) - alpha_m * v_n[g];
+        } else {
+            acc[g] = a_n[g];
+        }
+    }
+    // Taylor 起步 u_{n−1} = u_n − dt v_n + 0.5 dt² a_n；中心差分 u_{n+1} = 2u_n − u_{n−1} + dt² a_n
+    reset_zero(upred, ndof);
+    reset_zero(u, ndof);
+    for g in 0..ndof {
+        if free_of[g].is_some() {
+            upred[g] = u_n[g] - dt * v_n[g] + half_dt2 * acc[g];
+            u[g] = 2.0 * u_n[g] - upred[g] + dt2 * acc[g];
+            if !u[g].is_finite() {
+                return Err(FeaError::NonFinite(format!(
+                    "ExplicitDifference: displacement at free dof {g} became non-finite (dt = {dt}); explicit scheme is conditionally stable (dt < 2/ω_max)"
+                )));
+            }
+        } else {
+            upred[g] = u_n[g];
+            u[g] = u_n[g];
+        }
+    }
+    // 写 u_{n+1} 并装配 f_int(u_{n+1})
+    for (i, tag) in order.iter().enumerate() {
+        let n = domain.node_mut(*tag)?;
+        for d in 0..ndf {
+            n.disp[d] = u[i * ndf + d];
+        }
+    }
+    ensure_len(f_int, ndof);
+    assemble_internal_force_map(
+        domain,
+        elem_offsets.as_slice(),
+        elem_gmap.as_slice(),
+        true,
+        f_int.as_mut_slice(),
+    )?;
+
+    // t_{n+1} 平衡：A_{n+1} = M⁻¹(P_{n+1} − f_int(u_{n+1}))；
+    // v_{n+1} = (v_n + 0.5 dt (a_n + A_{n+1}))/(1 + 0.5 αM dt)；a_{n+1} = A_{n+1} − αM v_{n+1}
+    reset_zero(vel, ndof);
+    for g in 0..ndof {
+        if free_of[g].is_some() {
+            let a_new = inv_m[g] * (load_new[g] - f_int[g]);
+            let v_new = (v_n[g] + 0.5 * dt * (acc[g] + a_new)) / denom;
+            let acc_new = a_new - alpha_m * v_new;
+            if !v_new.is_finite() || !acc_new.is_finite() {
+                return Err(FeaError::NonFinite(format!(
+                    "ExplicitDifference: velocity/acceleration at free dof {g} became non-finite (dt = {dt}); explicit scheme is conditionally stable (dt < 2/ω_max)"
+                )));
+            }
+            vel[g] = v_new;
+            acc[g] = acc_new;
+        } else {
+            vel[g] = v_n[g];
+            acc[g] = a_n[g];
+        }
+    }
+
+    // 反力：R = f_int(u_{n+1}) + M a_{n+1} + C v_{n+1} − P_{n+1}（自由 dof ≈ 0；固定 dof = f_int − P）
+    matvec_into(ndof, m_trip.as_slice(), acc.as_slice(), ma);
+    reset_zero(cv, ndof);
+    if alpha_m != 0.0 {
+        matvec_into(ndof, m_trip.as_slice(), vel.as_slice(), tmp);
+        for g in 0..ndof {
+            cv[g] = alpha_m * tmp[g];
+        }
+    }
+    for (i, tag) in order.iter().enumerate() {
+        let n = domain.node_mut(*tag)?;
+        for d in 0..ndf {
+            let g = i * ndf + d;
+            n.vel[d] = vel[g];
+            n.accel[d] = acc[g];
+            n.reaction[d] = f_int[g] + ma[g] + cv[g] - load_new[g];
+        }
+    }
+    domain.commit_state()?;
+
+    Ok(RunStats {
+        steps: 1,
+        iterations: vec![1],
+        norms: vec![0.0],
         time: 0.0,
     })
 }

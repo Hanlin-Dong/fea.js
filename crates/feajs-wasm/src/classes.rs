@@ -13,9 +13,10 @@ use std::rc::Rc;
 
 use feajs_api::{
     Algorithm, ElasticMembranePlateSection as CoreElasticMembranePlateSection, EleLoad, Envelope,
-    Hht as CoreHht, IntegrationRule, Integrator, Linear3D as CoreLinear3D, Newmark as CoreNewmark,
-    NodeResponse, Rayleigh as CoreRayleigh, RecorderSpec, RunStats, Session, StressForm,
-    TransientIntegrator,
+    ExplicitDifference as CoreExplicitDifference, GeneralizedAlpha as CoreGeneralizedAlpha,
+    GeneralizedAlphaOptions, Hht as CoreHht, IntegrationRule, Integrator, Linear3D as CoreLinear3D,
+    Newmark as CoreNewmark, NodeResponse, Rayleigh as CoreRayleigh, RecorderSpec, RunStats,
+    Session, StressForm, TransientIntegrator,
 };
 use feajs_core::{
     params_from_pairs, Constant as CoreConstant, FeaError, Linear as CoreLinear, NDMaterial,
@@ -638,6 +639,31 @@ impl Model {
                             transient_integrator = TransientIntegrator::Trbdf2(feajs_api::Trbdf2);
                             saw_transient_integrator = Some("TRBDF2");
                         }
+                        "GeneralizedAlpha" => {
+                            // 真正由 wasm 类构造的实例：getter 同时暴露 rhoInf/alphaM/alphaF（单参数模式
+                            // 也给出导出的 alphaM/alphaF）→ 用 alphaM/alphaF/gamma/beta 等值重建；
+                            // 裸 { kind, ... } 对象仍走构造规则（rhoInf 与 alphaM/alphaF 冲突 → badArgs）。
+                            let opts = if is_instance_of_registered(&integ, CLASS_GENERALIZED_ALPHA)
+                            {
+                                GeneralizedAlphaOptions {
+                                    rho_inf: None,
+                                    alpha_m: opt_f64(&integ, "alphaM").map_err(to_js_err)?,
+                                    alpha_f: opt_f64(&integ, "alphaF").map_err(to_js_err)?,
+                                    gamma: opt_f64(&integ, "gamma").map_err(to_js_err)?,
+                                    beta: opt_f64(&integ, "beta").map_err(to_js_err)?,
+                                }
+                            } else {
+                                parse_generalized_alpha_js(&integ).map_err(to_js_err)?
+                            };
+                            let ga = CoreGeneralizedAlpha::new(opts).map_err(to_js_err)?;
+                            transient_integrator = TransientIntegrator::GeneralizedAlpha(ga);
+                            saw_transient_integrator = Some("GeneralizedAlpha");
+                        }
+                        "ExplicitDifference" => {
+                            transient_integrator =
+                                TransientIntegrator::ExplicitDifference(CoreExplicitDifference);
+                            saw_transient_integrator = Some("ExplicitDifference");
+                        }
                         other => {
                             return Err(to_js_err(FeaError::bad_args(format!(
                                 "analysis: unknown integrator kind {other:?}"
@@ -713,7 +739,7 @@ impl Model {
         let flow = if is_transient {
             if static_integrator.is_some() {
                 return Err(to_js_err(FeaError::bad_args(
-                    "analysis: transient requires a Newmark / HHT / TRBDF2 integrator (not LoadControl / DisplacementControl)",
+                    "analysis: transient requires a Newmark / HHT / TRBDF2 / GeneralizedAlpha / ExplicitDifference integrator (not LoadControl / DisplacementControl)",
                 )));
             }
             let dt = dt.ok_or_else(|| {
@@ -1847,6 +1873,7 @@ const CLASS_NEWTON_LINE_SEARCH: &str = "NewtonLineSearch";
 const CLASS_BROYDEN: &str = "Broyden";
 const CLASS_BFGS: &str = "BFGS";
 const CLASS_KRYLOV_NEWTON: &str = "KrylovNewton";
+const CLASS_GENERALIZED_ALPHA: &str = "GeneralizedAlpha";
 
 thread_local! {
     /// facade 在模块加载（node）/ `init()`（web）时登记的 wasm-bindgen 类构造器（M4-03）。
@@ -1870,6 +1897,7 @@ pub fn feajs_register_class(name: &str, ctor: JsValue) -> Result<(), JsValue> {
         CLASS_BROYDEN => CLASS_BROYDEN,
         CLASS_BFGS => CLASS_BFGS,
         CLASS_KRYLOV_NEWTON => CLASS_KRYLOV_NEWTON,
+        CLASS_GENERALIZED_ALPHA => CLASS_GENERALIZED_ALPHA,
         other => {
             return Err(to_js_err(FeaError::bad_args(format!(
                 "__feajsRegisterClass: unknown class {other:?}"
@@ -3119,6 +3147,128 @@ impl TRBDF2 {
     #[wasm_bindgen(getter)]
     pub fn kind(&self) -> String {
         "TRBDF2".to_string()
+    }
+}
+
+/// 解析 `GeneralizedAlpha` 裸对象的 5 个可选字段（缺省/`null`/`undefined` → `None` 取默认）。
+fn parse_generalized_alpha_js(integ: &JsValue) -> Result<GeneralizedAlphaOptions, FeaError> {
+    Ok(GeneralizedAlphaOptions {
+        rho_inf: opt_f64(integ, "rhoInf")?,
+        alpha_m: opt_f64(integ, "alphaM")?,
+        alpha_f: opt_f64(integ, "alphaF")?,
+        gamma: opt_f64(integ, "gamma")?,
+        beta: opt_f64(integ, "beta")?,
+    })
+}
+
+/// `new GeneralizedAlpha({ rhoInf?, alphaM?, alphaF?, gamma?, beta? })` — 广义-α 时程积分器（M7-05；
+/// Chung–Hulbert 1993，clean-room）。
+///
+/// 默认 `rhoInf = 1.0`（无高频耗散；`alphaM = alphaF = 0.5, gamma = 0.5, beta = 0.25`）；
+/// `rhoInf ∈ [0,1]` → `alphaM = (2ρ∞−1)/(ρ∞+1)`、`alphaF = ρ∞/(ρ∞+1)`、`gamma = 1/2 − alphaM + alphaF`、
+/// `beta = (1 − alphaM + alphaF)²/4`。也可显式给 `alphaM`/`alphaF`（须成对；`alphaM ∈ [-1, 0.5]`、
+/// `alphaF ∈ [0, 0.5]`、`alphaM ≤ alphaF`；与 `rhoInf` 同时给出 → `badArgs`）；显式 `gamma`/`beta`
+/// 须满足 `gamma ≥ 1/2 − alphaM + alphaF`、`beta ≥ (gamma + 1/2)²/4`。`null`/`undefined` 视同缺省；
+/// 未知键 → `badArgs`。
+#[wasm_bindgen]
+pub struct GeneralizedAlpha {
+    rho_inf: f64,
+    alpha_m: f64,
+    alpha_f: f64,
+    gamma: f64,
+    beta: f64,
+}
+
+#[wasm_bindgen]
+impl GeneralizedAlpha {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<GeneralizedAlpha, JsValue> {
+        let (rho_inf, alpha_m, alpha_f, gamma, beta) = if opts.is_undefined() || opts.is_null() {
+            (None, None, None, None, None)
+        } else {
+            check_opts_keys(
+                &opts,
+                "GeneralizedAlpha",
+                &["rhoInf", "alphaM", "alphaF", "gamma", "beta"],
+            )
+            .map_err(to_js_err)?;
+            (
+                opt_f64(&opts, "rhoInf").map_err(to_js_err)?,
+                opt_f64(&opts, "alphaM").map_err(to_js_err)?,
+                opt_f64(&opts, "alphaF").map_err(to_js_err)?,
+                opt_f64(&opts, "gamma").map_err(to_js_err)?,
+                opt_f64(&opts, "beta").map_err(to_js_err)?,
+            )
+        };
+        let ga = CoreGeneralizedAlpha::new(GeneralizedAlphaOptions {
+            rho_inf,
+            alpha_m,
+            alpha_f,
+            gamma,
+            beta,
+        })
+        .map_err(to_js_err)?;
+        Ok(GeneralizedAlpha {
+            rho_inf: ga.rho_inf,
+            alpha_m: ga.alpha_m,
+            alpha_f: ga.alpha_f,
+            gamma: ga.gamma,
+            beta: ga.beta,
+        })
+    }
+
+    #[wasm_bindgen(getter, js_name = rhoInf)]
+    pub fn rho_inf(&self) -> f64 {
+        self.rho_inf
+    }
+
+    #[wasm_bindgen(getter, js_name = alphaM)]
+    pub fn alpha_m(&self) -> f64 {
+        self.alpha_m
+    }
+
+    #[wasm_bindgen(getter, js_name = alphaF)]
+    pub fn alpha_f(&self) -> f64 {
+        self.alpha_f
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn gamma(&self) -> f64 {
+        self.gamma
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn beta(&self) -> f64 {
+        self.beta
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "GeneralizedAlpha".to_string()
+    }
+}
+
+/// `new ExplicitDifference()` — 中心差分显式时程积分器（M7-05；无参数；`{}`/`null`/`undefined` 均可）。
+///
+/// 要求对角/集中质量（非对角非零项 → `badArgs`；自由 dof 对角质量须 > 0）且仅支持质量比例阻尼
+/// `alphaM`（任一 `betaK* != 0` → `badArgs`）；条件稳定 `dt < 2/ω_max`（不自动调整 `dt`）。
+/// 外载取 `P(t_n)` 推进 `u_{n+1}`（首步含 `P(0)`）；`iterations = [1]`、`norms = [0]`。
+#[wasm_bindgen]
+pub struct ExplicitDifference;
+
+#[wasm_bindgen]
+impl ExplicitDifference {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<ExplicitDifference, JsValue> {
+        if !opts.is_undefined() && !opts.is_null() {
+            check_opts_keys(&opts, "ExplicitDifference", &[]).map_err(to_js_err)?;
+        }
+        Ok(ExplicitDifference)
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "ExplicitDifference".to_string()
     }
 }
 

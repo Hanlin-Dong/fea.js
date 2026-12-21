@@ -16,7 +16,7 @@ const res = a.run(1);   // { ok: true, steps: 1, iterations: [...], norms: [...]
 | `kind` | `"static"` \| `"transient"` | — | 静力 / 动力时程（`"transient"` 需 `dt`）；其他值 → `unimplemented` |
 | `opts.dt` | `number` | — | 动力时程必填：时间步（`> 0`）；静力不接受（→ `badArgs`） |
 | `opts.solver` | `SolverName` | `"bandGeneral"` | 线性解法器（见下表） |
-| `opts.integrator` | `LoadControl` \| `DisplacementControl` \| `ArcLength` \| `MinUnbalDispNorm` \| `Newmark` \| `HHT` \| `TRBDF2` | static：`new LoadControl({ stepSize: 1 })`；transient：`new Newmark()` | 荷载控制 / 位移控制 / 弧长法 / 自适应荷载步 / 时程积分（Newmark、HHT-α、TRBDF2） |
+| `opts.integrator` | `LoadControl` \| `DisplacementControl` \| `ArcLength` \| `MinUnbalDispNorm` \| `Newmark` \| `HHT` \| `TRBDF2` \| `GeneralizedAlpha` \| `ExplicitDifference` | static：`new LoadControl({ stepSize: 1 })`；transient：`new Newmark()` | 荷载控制 / 位移控制 / 弧长法 / 自适应荷载步 / 时程积分（Newmark、HHT-α、TRBDF2、广义-α、中心差分显式） |
 | `opts.algorithm` | `Linear` \| `NewtonRaphson` \| `ModifiedNewton` \| `NewtonLineSearch` \| `Broyden` \| `BFGS` \| `KrylovNewton` | 普通静力 `new Linear()`；`ArcLength` / `MinUnbalDispNorm` 未指定时默认 `NewtonRaphson`（`tol=1e-10`, `maxIter=30`） | 一次线性求解或 6 种非线性迭代算法（新增 `NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton`）；`ArcLength` / `MinUnbalDispNorm` 显式 `Linear` → `badArgs`；**`ArcLength` 仅支持 `NewtonRaphson` / `ModifiedNewton`**（其余四种新算法 + `ArcLength` → `badArgs`） |
 
 - **未知选项键**（不在 `solver` / `integrator` / `algorithm` / `numberer` / `constraints`，以及仅 transient 的 `dt` 之内）→ `FeaError("badArgs")`。
@@ -244,6 +244,8 @@ const r = a.run(1);      // 1 步：t += dt
 | `new Newmark({ gamma?, beta? })` | 默认 `gamma = 0.5, beta = 0.25`（平均加速度法）；`beta > 0`、`gamma ≥ 0` |
 | `new HHT({ alpha? })` | HHT-α；`alpha ∈ [0, 1]` 默认 `0.9`（`alpha = 1` ≡ Newmark 平均加速度法，越小数值阻尼越强）；`γ = 1.5 − alpha`，`β = (2 − alpha)²/4` |
 | `new TRBDF2()` | TRBDF2（无选项）；交替整步「梯形 = Newmark(0.5, 0.25)」与「BDF2」 |
+| `new GeneralizedAlpha({ rhoInf?, alphaM?, alphaF?, gamma?, beta? })` | 广义-α（Chung–Hulbert 1993）。默认 `rhoInf = 1`（`alphaM = alphaF = 0.5, gamma = 0.5, beta = 0.25`，线性问题等价于 `Newmark(0.5, 0.25)`）；`rhoInf ∈ [0, 1]` → `α_m = (2ρ−1)/(ρ+1)`、`α_f = ρ/(ρ+1)`、`γ = 1/2 − α_m + α_f`、`β = (1 − α_m + α_f)²/4`；或成对给 `alphaM ∈ [-1, 0.5]`、`alphaF ∈ [0, 0.5]`、`alphaM ≤ alphaF`（与 `rhoInf` 同给 → `badArgs`）；显式 `gamma/beta` 须满足 `γ ≥ 1/2 − α_m + α_f` 且 `β ≥ (γ + 1/2)²/4`。`rhoInf = 0` 高频耗散最强，`0.8` 常用折中；`null`/`undefined` 取默认，未知键 → `badArgs` |
+| `new ExplicitDifference()` | 中心差分显式（无选项，`null`/`undefined`/`{}` 可；未知键 → `badArgs`）。要求**对角/集中质量**（非对角质量 → `badArgs`；自由 dof 质量 `> 0`）、**仅 `alphaM` 质量比例阻尼**（`betaK`/`betaKinit`/`betaKcomm` 非零 → `badArgs`）；条件稳定 `ω_max·dt < 2`（不自动调整 `dt`，超临界发散至非有限 → `nonFinite`） |
 | `n.mass({ ux?, uy?, … })` | 节点**对角质量**（未给的 dof = 0） |
 | `m.rayleigh({ alphaM?, betaK?, betaKinit?, betaKcomm? })` | `C = alphaM·M + betaK·K_t + betaKinit·K_0 + betaKcomm·K_c`（`K_t` 当前切线、`K_0` 段首切线、`K_c` 上一收敛步切线；4 项缺省 0、均须 `≥ 0`；调用即重置 `K_0`/`K_c` 开新段） |
 | `n.vel()` / `n.accel()` | 速度 / 加速度（最近一次提交的值） |
@@ -257,6 +259,8 @@ const r = a.run(1);      // 1 步：t += dt
 - 质量矩阵 `M` = 节点对角质量（`node.mass`）+ 单元质量（`Truss` / `ElasticBeamColumn2D` / `ElasticBeamColumn3D` / `DispBeamColumn2D` / `ForceBeamColumn2D` 的 `rho` 与 `consistent`，`m = rho·A·L`，纤维梁 `A = Σ 纤维 A`）。Rayleigh 阻尼 `C = αM·M + βK·K` 作用于总 `M`。
 - HHT-α：`M a_{n+1} + [alpha·C v_{n+1} + (1−alpha)·C v_n] + [alpha·f_{n+1} + (1−alpha)·f_n] = alpha·P_{n+1} + (1−alpha)·P_n`（`f_n` 步首装配；反力按最终状态 `f_int + M a + C v − P_{n+1}`）。
 - TRBDF2：第 1 步（及 `dt` 变化 / `time = 0` 后）做梯形整步；下一步做 BDF2：`u_{n+1} = (4/3)u_n − (1/3)u_{n−1} + (2/3)dt·v_{n+1}`、`v_{n+1} = (4/3)v_n − (1/3)v_{n−1} + (2/3)dt·a_{n+1}`（`k_h = 3/(2dt)`，`K_eff = K_t + k_h² M + k_h C`），之后交替。奇偶/历史跨 `a.run` 调用持续；失败步不推进；中间插入其它积分器的步后从梯形重开。
+- GeneralizedAlpha：`M a_{n+1−α_m} + C v_{n+1−α_f} + f_int(u_{n+1−α_f}) = (1−α_f)P_{n+1} + α_f P_n`，`a_{n+1−α_m}=(1−α_m)a_{n+1}+α_m a_n`、`v_{n+1−α_f}=(1−α_f)v_{n+1}+α_f v_n`、`u_{n+1−α_f}=(1−α_f)u_{n+1}+α_f u_n`；Newmark 运动学（`γ, β`）；`K_eff = (1−α_m)/(βdt²)·M + (1−α_f)·[(1 + βK·γ/(βdt))K_t + (βKinit·K_0 + βKcomm·K_c)·γ/(βdt) + αM·γ/(βdt)·M]`（`K_t` 在 `u_{n+1−α_f}` 处；Rayleigh 4 项权重）；首步（`t = 0`）自动按 `t = 0` 平衡确定 `a_0 = M⁻¹(P_0 − C v_0 − f_int(u_0))`；反力按最终状态 `f_int + M a + C v − P_{n+1}`。`rhoInf = 0` 时 Ω = 2 谱半径约 `0.7071`；`rhoInf = 1` 无高频耗散。
+- ExplicitDifference：`a_n = M⁻¹(P_n − f_n) − αM v_n`、Taylor 起步 `u_{n−1} = u_n − dt·v_n + ½dt²·a_n`、`u_{n+1} = 2u_n − u_{n−1} + dt²·a_n`；`A_{n+1} = M⁻¹(P_{n+1} − f_{n+1})`、`v_{n+1} = (v_n + ½dt(a_n + A_{n+1}))/(1 + ½αM·dt)`、`a_{n+1} = A_{n+1} − αM v_{n+1}`。**外载时刻**：位移推进取 `P(t_n)`（首步含 `P(0)`；与其它瞬态积分器用 `P(t_{n+1})` 不同），速度/加速度用 `P(t_{n+1})`。`iterations = [1]`、`norms = [0]`；`Linear` / `NewtonRaphson` / `ModifiedNewton` 均可传但跳过迭代。质量/阻尼校验在 `run(0)` 即执行；无跨步历史（`u_{n−1}` 每步由 Taylor 重建），快照恢复续算一致。
 - 单元质量已支持：`Truss`、`ElasticBeamColumn2D`、`ElasticBeamColumn3D`、`DispBeamColumn2D`、`ForceBeamColumn2D`（`rho` + `consistent`）；`ZeroLengthSection` 零长度单元无分布质量（惯性由节点质量与相邻单元质量提供）。
 
 ## 地震动激励与时程序列
@@ -331,6 +335,9 @@ const kvals = new Float64Array(kbuf, 8, nnz);
 | `m.analysis("static", { dt: 0.1 })` | `badArgs`（`dt` 只用于 transient） |
 | `new Newmark({ beta: 0 })` | `badArgs` |
 | `new HHT({ alpha: 1.5 })` / `new HHT({ alpha: NaN })` / `new TRBDF2({ alpha: 1 })` | `badArgs` / `nonFinite` / `badArgs` |
+| `new GeneralizedAlpha({ rhoInf: -0.1 })` / `{ rhoInf: 0.8, alphaM: 0, alphaF: 0.3 }` / `{ alphaM: 0 }` / `{ rhoInf: NaN }` | `badArgs` / `badArgs` / `badArgs` / `nonFinite` |
+| `new ExplicitDifference({ any: 1 })` / 一致质量（非对角）/ 自由 dof 零质量 / `betaK` 阻尼非零 | `badArgs`（消息含 `diagonal/lumped mass` / `mass` / `mass-proportional damping only`） |
+| `ExplicitDifference` 超临界 `dt`（如 `ω = 10, dt = 0.3`） | 发散；至非有限 → `nonFinite`（`conditionally stable`）并回滚 |
 | `m.analysis("static", { integrator: new HHT() })` | `badArgs`（时程积分器不能用于静力） |
 | `m.rayleigh({ betaKinit: -1 })` | `badArgs` |
 | `m.analysis("static", { solver: "nope" })` | `badArgs` |

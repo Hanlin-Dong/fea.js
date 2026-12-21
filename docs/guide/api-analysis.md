@@ -16,7 +16,7 @@ const a = m.analysis("static", { solver: "bandSPD" });
 > `opts.numberer` / `opts.constraints`：未实现 → `unimplemented`（不会静默忽略）。
 > **未知选项键**（不在 `solver` / `integrator` / `algorithm` / `numberer` / `constraints`，以及仅 transient 的 `dt` 之内）→ `FeaError("badArgs")`（不看值是否为 `undefined`，一律拒绝）。
 > 未知 solver 字符串 / 未知 `integrator` / `algorithm` 类型 → `FeaError("badArgs")`；
-> 已知但未实现（如 `GeneralizedAlpha` / `ExplicitDifference` 等时程项）→ `unimplemented`；`DisplacementControl`（M2-03）· `Newmark`（M3-01）· `HHT` / `TRBDF2`（M3-05）· `ArcLength` / `MinUnbalDispNorm`（M7-01）· `NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton`（M7-04，静力）已支持（见下）。
+> 已知但未实现（如静力/时程其它项）→ `unimplemented`；`DisplacementControl`（M2-03）· `Newmark`（M3-01）· `HHT` / `TRBDF2`（M3-05）· `GeneralizedAlpha` / `ExplicitDifference`（M7-05）· `ArcLength` / `MinUnbalDispNorm`（M7-01）· `NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton`（M7-04，静力）已支持（见下）。
 
 ```js
 const a = m.analysis("static", {
@@ -289,7 +289,7 @@ m.systemMatrix();       // { n, values, rowIndices, colIndices } 全局切线刚
   `f_int − P`：从节点受约束 dof 上为约束反力，主节点对应 dof 为从节点约束力之和（自平衡）；总反力仍满足平衡。
 - 平衡检查：`Σ reactions + Σ applied loads = 0`。
 
-## 动力时程（`transient`，M3-01 · M3-05）
+## 动力时程（`transient`，M3-01 · M3-05 · M7-05）
 
 ```js
 const a = m.analysis("transient", {
@@ -305,10 +305,12 @@ const res = a.run(1);   // 1 步：t += dt；res = { ok, steps, iterations, time
 | `new Newmark({ gamma?, beta? })` | 默认 `0.5, 0.25`；getters `gamma beta kind="Newmark"`。校验：有限 → 否则 `nonFinite`；`beta > 0`、`gamma ≥ 0` → 否则 `badArgs` |
 | `new HHT({ alpha? })`（M3-05） | HHT-α；`alpha ∈ [0, 1]` 默认 `0.9`（`alpha = 1` ≡ 平均加速度法 / Newmark）；getters `alpha kind="HHT"`；非有限 → `nonFinite`，越界 / 未知键 → `badArgs` |
 | `new TRBDF2()`（M3-05） | TRBDF2（无选项；传任何键 → `badArgs`）；getter `kind="TRBDF2"` |
+| `new GeneralizedAlpha({ rhoInf?, alphaM?, alphaF?, gamma?, beta? })`（M7-05） | 广义-α（Chung–Hulbert 1993）。默认 `rhoInf=1`（`alphaM=alphaF=0.5, gamma=0.5, beta=0.25`，线性问题 ≡ `Newmark(0.5,0.25)`）；`rhoInf∈[0,1]` → `α_m=(2ρ−1)/(ρ+1)`、`α_f=ρ/(ρ+1)`、`γ=1/2−α_m+α_f`、`β=(1−α_m+α_f)²/4`；也可成对给 `alphaM∈[-1,0.5]`、`alphaF∈[0,0.5]`、`alphaM≤alphaF`（与 `rhoInf` 同时给 → `badArgs`）；显式 `gamma/beta` 须满足 `γ ≥ 1/2−α_m+α_f` 且 `β ≥ (γ+1/2)²/4`。getters `rhoInf alphaM alphaF gamma beta kind="GeneralizedAlpha"`；`null`/`undefined`/`{}` 取默认；未知键/越界/冲突 → `badArgs`，非有限 → `nonFinite` |
+| `new ExplicitDifference()`（M7-05） | 中心差分显式（无选项；传任何键 → `badArgs`；`null`/`undefined`/`{}` 可）；getter `kind="ExplicitDifference"`。要求**对角/集中质量**（非对角非零 → `badArgs`；自由 dof 对角质量 `≤0` → `badArgs`）、**仅 `alphaM` 质量比例阻尼**（任一 `betaK*≠0` → `badArgs`）；条件稳定 `ω_max·dt < 2`（不自动调 `dt`） |
 | `n.mass({ ux?, uy?, … })` | 节点**对角质量**（未给 dof = 0；`< 0` → `badArgs`；NaN → `nonFinite`） |
 | `m.rayleigh({ alphaM?, betaK?, betaKinit?, betaKcomm? })` | 4 项均 `≥ 0`、缺省 0：`C = alphaM·M + betaK·K_t + betaKinit·K_0 + betaKcomm·K_c`（`K_t` 当前切线、`K_0` 段首切线、`K_c` 上一收敛步切线；`m.rayleigh(...)` 重置 `K_0`/`K_c` 开新段） |
 | `n.vel()`, `n.accel()` | 速度、加速度（`Float64Array(ndf)`；最近一次提交的值） |
-| `m.analysis("transient", opts)` | `dt` 缺失或 `≤ 0` → `badArgs`；`integrator` 为 `LoadControl`/`DisplacementControl` → `badArgs`；其他未知键 → `badArgs`；`integrator` 缺省 `new Newmark()` |
+| `m.analysis("transient", opts)` | `dt` 缺失或 `≤ 0` → `badArgs`；`integrator` 为 `LoadControl`/`DisplacementControl` → `badArgs`；其他未知键 → `badArgs`；`integrator` 缺省 `new Newmark()`；支持 `Newmark` / `HHT` / `TRBDF2` / `GeneralizedAlpha` / `ExplicitDifference`（裸对象 `{kind}` 不识别） |
 | `m.analysis("static", { integrator: new Newmark() })` | `badArgs` |
 
 **Newmark 公式**（`M a_{n+1} + C v_{n+1} + f_int(u_{n+1}) = P(t_{n+1})`）：
@@ -328,6 +330,8 @@ K_eff = K_t + a0 M + a1 C ，  R = P − (M a + C v + f_int(u))
 - 质量矩阵 `M` = 节点对角质量（`Node.mass`）+ 单元质量（`Truss` / `ElasticBeamColumn2D` / `ElasticBeamColumn3D` / `DispBeamColumn2D` / `ForceBeamColumn2D` 的 `rho` + `consistent`，`m = rho·A·L`，纤维梁 `A = Σ 纤维 A`；M3-02 / M3-07）；`C = αM·M + βK·K` 统一作用于总 `M`（含 Truss 单元质量；OpenSees 的 Truss 单元质量不吃 αM/βK，属其特有行为，未跟随）。
 - **HHT-α**（M3-05）：`γ = 1.5 − alpha`、`β = (2 − alpha)²/4`；平衡 `M a + [alpha·C v + (1−alpha)·C v_n] + [alpha·f_{n+1} + (1−alpha)·f_n] = alpha·P_{n+1} + (1−alpha)·P_n`（`f_n` 步首装配；`alpha = 1` 与 Newmark 平均加速度法等价）；反力按最终状态 `f_int + M a + C v − P_{n+1}`。
 - **TRBDF2**（M3-05）：不做子步，交替整步「梯形」（= Newmark(0.5, 0.25)；第 1 步、`dt` 变化或 `time = 0` 后）与「BDF2」：`u_{n+1} = (4/3)u_n − (1/3)u_{n−1} + (2/3)dt·v_{n+1}`、`v_{n+1} = (4/3)v_n − (1/3)v_{n−1} + (2/3)dt·a_{n+1}`（`k_h = 3/(2dt)`，`K_eff = K_t + k_h² M + k_h C`）。奇偶与历史跨 `a.run(...)` 调用持续（`a.run(1)` 循环 ≡ `a.run(n)`）；失败步不推进；插入非 TRBDF2 步 / 新 `Model` 后从梯形重开。
+- **GeneralizedAlpha**（M7-05，Chung–Hulbert 1993）：`M a_{n+1−α_m} + C v_{n+1−α_f} + f_int(u_{n+1−α_f}) = (1−α_f)P_{n+1} + α_f P_n`，`a_{n+1−α_m}=(1−α_m)a_{n+1}+α_m a_n`、`v_{n+1−α_f}=(1−α_f)v_{n+1}+α_f v_n`、`u_{n+1−α_f}=(1−α_f)u_{n+1}+α_f u_n`；Newmark 运动学（`γ, β` 来自参数集）；`K_eff = (1−α_m)/(βdt²)·M + (1−α_f)·[(1 + βK·γ/(βdt))K_t + (βKinit·K_0 + βKcomm·K_c)·γ/(βdt) + αM·γ/(βdt)·M]`（`K_t` 在 `u_{n+1−α_f}` 处；Rayleigh 4 项）；`t_old = 0` 首步按 `t=0` 平衡自动确定 `a_0 = M⁻¹(P_0 − C v_0 − f_int(u_0))`；反力按最终 `n+1` 状态 `f_int + M a + C v − P_{n+1}`；收敛/回滚/`iterations/norms` 同既有瞬态。`rhoInf=1` 线性问题 ≡ `Newmark(0.5,0.25)`；`rhoInf=0` 强高频耗散（Ω=2 谱半径 `0.7071`）；`rhoInf=0.8` 常用折中。
+- **ExplicitDifference**（M7-05，中心差分显式）：`a_n = M⁻¹(P_n − f_n) − αM v_n`；Taylor `u_{n−1} = u_n − dt v_n + ½dt² a_n`；`u_{n+1} = 2u_n − u_{n−1} + dt² a_n`；`A_{n+1} = M⁻¹(P_{n+1} − f_{n+1})`；`v_{n+1} = (v_n + ½dt(a_n + A_{n+1}))/(1 + ½αM dt)`；`a_{n+1} = A_{n+1} − αM v_{n+1}`；反力 `f_int + M a + C v − P_{n+1}`。**外载时刻**：位移推进取 `P(t_n)`（`t=0` 首步用 `P(0)`；与其它瞬态积分器用 `P_{n+1}` 不同），速度/加速度用 `P(t_{n+1})`。`iterations=[1]`、`norms=[0]`；`Linear` / `NewtonRaphson` / `ModifiedNewton` 均可传（跳过迭代）；M7-04 算法 → `unimplemented`。**条件稳定**：`ω_max·dt < 2`（不自动调 `dt`；超临界发散至非有限 → `nonFinite` 并回滚）。**质量/阻尼**：对角/集中质量（非对角非零 → `badArgs`）、自由 dof 质量 `> 0`（否则 `badArgs`）、仅 `alphaM` 质量比例阻尼（`betaK*≠0` → `badArgs`）；`run(0)` 也校验。无跨步历史（`u_{n−1}` 每步由 Taylor 重建），M6.5 快照恢复续算一致。
 - **Rayleigh 4 项**（M3-05）：`K_t` = 每次迭代的当前切线；`K_0` = 段首切线（装配一次后保持）；`K_c` = 上一收敛步切线（每成功步后刷新）；均缓存在 `Session` 上、`m.rayleigh(...)` 重置；只有对应系数非 0 时才装配。
 - 单元质量：`Truss`、`ElasticBeamColumn2D`、`ElasticBeamColumn3D`、`DispBeamColumn2D`、`ForceBeamColumn2D` 均已支持 `rho` / `consistent`（M3-02 / M3-07）；`ZeroLengthSection` 零长度单元**无分布质量**（设计如此；惯性由节点质量与相邻单元质量提供，不接受 `rho`/`consistent`）。
 
@@ -421,6 +425,10 @@ const kvals = new Float64Array(kbuf, 8, nnz);
 | `new KrylovNewton({ maxDim: 0 })` / `{ maxDim: 1.5 }` / `{ tol: NaN }` | `badArgs` / `badArgs` / `nonFinite` |
 | `m.analysis("static", { integrator: { kind: "Newmark" } })`（或 `new HHT()` / `new TRBDF2()`） | `badArgs`（时程积分器只用于 transient） |
 | `new HHT({ alpha: 1.5 })` / `new HHT({ alpha: NaN })` / `new TRBDF2({ any: 1 })` | `badArgs` / `nonFinite` / `badArgs` |
+| `new GeneralizedAlpha({ rhoInf: -0.1 })` / `{ rhoInf: 0.8, alphaM: 0, alphaF: 0.3 }` / `{ alphaM: 0 }` / `{ alphaM: 0, alphaF: 1/3, gamma: 0.8 }` / `{ rhoInf: 0.8, foo: 1 }` | `badArgs`（冲突/未成对/稳定条件/未知键）；`{ rhoInf: NaN }` / `{ alphaM: NaN, alphaF: 0.2 }` → `nonFinite` |
+| `new ExplicitDifference({ any: 1 })` / `new ExplicitDifference(5)` | `badArgs` |
+| `ExplicitDifference` + 一致质量（非对角）/ 自由 dof 零质量 / `betaK`·`betaKinit`·`betaKcomm ≠ 0` | `badArgs`（消息含 `diagonal/lumped mass` / `mass` / `mass-proportional damping only`）；`run(0)` 即校验 |
+| `ExplicitDifference` 超临界 `dt`（如 `ω=10, dt=0.3`） | 发散；至非有限 → `nonFinite`（消息含 `conditionally stable (dt < 2/ω_max)`）并回滚 |
 | `m.analysis("static", { dt: 0.1 })` | `badArgs`（`dt` 只用于 transient） |
 | `m.analysis("static", { bogus: 1 })` | `badArgs`（未知选项，不静默忽略） |
 | `m.analysis("static", { numberer: "rcm" })` / `{ constraints: "plain" }` | `unimplemented`（rcm 暂缓） |

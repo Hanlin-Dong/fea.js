@@ -1468,8 +1468,17 @@ impl Session {
                 let _ = Hht::new(h.alpha)?;
             }
             TransientIntegrator::Trbdf2(_) => {}
+            TransientIntegrator::GeneralizedAlpha(ga) => {
+                ga.validate()?;
+            }
+            TransientIntegrator::ExplicitDifference(_) => {}
         }
         if steps == 0 {
+            // M7-05：ExplicitDifference 的 `run(0)` 也校验质量（对角/集中 + 正）与阻尼（仅 alphaM）
+            if matches!(integrator, TransientIntegrator::ExplicitDifference(_)) {
+                let ctx = TransientContext::new(&mut self.domain)?;
+                let _ = ctx.explicit_diagonal_inv_mass(self.domain.ndf, self.rayleigh)?;
+            }
             return Ok(());
         }
         if !self.domain.diaphragms.is_empty() {
@@ -1621,6 +1630,52 @@ impl Session {
                         };
                         snap = Some(pre);
                         s
+                    }
+                    TransientIntegrator::GeneralizedAlpha(ga) => {
+                        load_p_into(
+                            &self.patterns,
+                            &uniform,
+                            ndf,
+                            &load_order,
+                            &load_pos,
+                            t_old,
+                            &mut p_old,
+                        );
+                        let dk = DampingK {
+                            k0: k0.as_deref(),
+                            kc: kc.as_deref(),
+                        };
+                        ctx.run_generalized_alpha(
+                            &mut self.domain,
+                            &p_new,
+                            &p_old,
+                            solver,
+                            dt,
+                            t_old,
+                            ga,
+                            d,
+                            dk,
+                            algorithm,
+                        )?
+                    }
+                    TransientIntegrator::ExplicitDifference(_) => {
+                        load_p_into(
+                            &self.patterns,
+                            &uniform,
+                            ndf,
+                            &load_order,
+                            &load_pos,
+                            t_old,
+                            &mut p_old,
+                        );
+                        ctx.run_explicit_difference(
+                            &mut self.domain,
+                            &p_new,
+                            &p_old,
+                            dt,
+                            d,
+                            algorithm,
+                        )?
                     }
                 };
                 if let Some((su, sv)) = snap {

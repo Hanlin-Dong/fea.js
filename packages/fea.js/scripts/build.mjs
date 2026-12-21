@@ -217,6 +217,8 @@ const __registerFacadeClasses = () => {
   wasm.__feajsRegisterClass("Broyden", wasm.Broyden);
   wasm.__feajsRegisterClass("BFGS", wasm.BFGS);
   wasm.__feajsRegisterClass("KrylovNewton", wasm.KrylovNewton);
+  // M7-05 GeneralizedAlpha 实例识别（analysis 解析时区分实例 getter 与裸 {kind} 对象）
+  wasm.__feajsRegisterClass("GeneralizedAlpha", wasm.GeneralizedAlpha);
 };
 // facade: M6-03 WASM 插件运行时（loadWasmPlugin；Node / 浏览器 / Worker 通用）
 //   - uniaxial：校验 feajs_abi_version() === 1 → 构造 proto（内部句柄存 Symbol("feajs.plugin.handle")
@@ -833,7 +835,7 @@ __registerFacadeClasses();
 export const init = async () => {};
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Concrete04, BoucWen, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, ArcLength, MinUnbalDispNorm, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, NewtonLineSearch, Broyden, BFGS, KrylovNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version, registerUniaxialMaterial } = wasm;
+export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Concrete04, BoucWen, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, ArcLength, MinUnbalDispNorm, Newmark, HHT, TRBDF2, GeneralizedAlpha, ExplicitDifference, Linear, NewtonRaphson, ModifiedNewton, NewtonLineSearch, Broyden, BFGS, KrylovNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version, registerUniaxialMaterial } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
 `,
 );
@@ -852,7 +854,7 @@ export async function init(...args) {
 }
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Concrete04, BoucWen, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, ArcLength, MinUnbalDispNorm, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, NewtonLineSearch, Broyden, BFGS, KrylovNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version, registerUniaxialMaterial } = wasm;
+export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Concrete04, BoucWen, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, ArcLength, MinUnbalDispNorm, Newmark, HHT, TRBDF2, GeneralizedAlpha, ExplicitDifference, Linear, NewtonRaphson, ModifiedNewton, NewtonLineSearch, Broyden, BFGS, KrylovNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version, registerUniaxialMaterial } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
 `,
 );
@@ -933,7 +935,7 @@ export declare class Model {
   rigidDiaphragm(opts: { direction: 1 | 2 | 3 | "x" | "y" | "z"; master: Node; nodes: Node[] }): void;
   plainPattern(series?: LinearSeries | ConstantSeries | Path | Trig): PlainPattern;
   analysis(kind: "static", opts?: { solver?: SolverName; integrator?: LoadControl | DisplacementControl | ArcLength | MinUnbalDispNorm; algorithm?: Linear | NewtonRaphson | ModifiedNewton | NewtonLineSearch | Broyden | BFGS | KrylovNewton }): Analysis;
-  analysis(kind: "transient", opts: { dt: number; solver?: SolverName; integrator?: Newmark | HHT | TRBDF2; algorithm?: Linear | NewtonRaphson | ModifiedNewton }): Analysis;
+  analysis(kind: "transient", opts: { dt: number; solver?: SolverName; integrator?: Newmark | HHT | TRBDF2 | GeneralizedAlpha | ExplicitDifference; algorithm?: Linear | NewtonRaphson | ModifiedNewton }): Analysis;
   rayleigh(opts: { alphaM?: number; betaK?: number; betaKinit?: number; betaKcomm?: number }): void;
   /** 特征值 / 模态分析：自由 dof 上 K φ = λ M φ（当前切线刚度 K + 节点/单元质量 M；不修改模型状态）。 */
   eigen(numModes?: number | { numModes?: number }): EigenResult;
@@ -1235,6 +1237,21 @@ export declare class HHT {
 export declare class TRBDF2 {
   constructor();
   readonly kind: "TRBDF2";
+}
+/** 广义-α 时程积分器（Chung–Hulbert）：默认 rhoInf=1（alphaM=alphaF=0.5, gamma=0.5, beta=0.25）；rhoInf∈[0,1] 或成对 alphaM∈[-1,0.5]、alphaF∈[0,0.5]（alphaM≤alphaF）；显式 gamma/beta 须满足稳定性条件；null/undefined 取默认。 */
+export declare class GeneralizedAlpha {
+  constructor(opts?: { rhoInf?: number; alphaM?: number; alphaF?: number; gamma?: number; beta?: number } | null);
+  readonly rhoInf: number;
+  readonly alphaM: number;
+  readonly alphaF: number;
+  readonly gamma: number;
+  readonly beta: number;
+  readonly kind: "GeneralizedAlpha";
+}
+/** 中心差分显式时程积分器：要求对角/集中质量（非对角质量 → badArgs；自由 dof 质量 > 0）、仅 alphaM 质量比例阻尼（betaK* → badArgs）；条件稳定 dt < 2/ω_max；外载取 P(t_n)；iterations=[1]、norms=[0]。 */
+export declare class ExplicitDifference {
+  constructor(opts?: Record<string, never> | null);
+  readonly kind: "ExplicitDifference";
 }
 export declare class Linear {
   constructor();

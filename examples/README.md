@@ -35,6 +35,7 @@
 | [`modal_analysis.js`](modal_analysis.js) | **M7-02** · `eigen` 模态分析：2D 悬臂梁（8 单元 `ElasticBeamColumn2D` 一致质量）前 3 阶 `λ/ω/f/T` + Euler–Bernoulli 理论对照（一阶 ω 相对误差 2.08e-6）+ 振型摘要 + 残差 `9.43e-13` / `ΦᵀMΦ−I` `4.31e-15` + Steel01 屈服前后切线频率 λ 100→10 | `tests/js/m7_eigen.test.ts` | —（解析 / 理论） |
 | [`materials_boucwen_concrete04.js`](materials_boucwen_concrete04.js) | **M7-03** · `BoucWen`（Bouc–Wen–Baber–Noori 光滑滞回 + 退化，40 步闭环）与 `Concrete04`（Popovics + Karsan–Jirsa + 指数受拉，18 步循环）；纤维截面压弯（`RectPatch Concrete04 + 2×StraightLayer BoucWen` + `DispBeamColumn2D` Lobatto3，6 步） | —（解析/能量） | —（解析） |
 | [`advanced_algorithms.js`](advanced_algorithms.js) | **M7-04** · 四种静力收敛算法：Concrete01 软化桁架 `LoadControl 0.5×8` 下 `NewtonRaphson` / `NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton` 迭代数与末态对照（与 Newton 差 ≤`1e-14`）；BoucWen `n=10` 单步 `P=970` 展示 `KrylovNewton` 9 次 < Newton 10 次（`maxIter=9` 时 Newton 失败并回滚、Krylov 成功）；`ArcLength` 仅支持 `NewtonRaphson`/`ModifiedNewton`：2-DOF Steel01 `Δs=0.1×8` 逐步约束误差 ≤`1e-12`、四种新算法 + `ArcLength` → `badArgs` | `tests/js/m7_algorithms.test.ts` | —（与 Newton 对照） |
+| [`transient_integrators.js`](transient_integrators.js) | **M7-05** · 时程积分器：SDOF 自由振动 `Newmark` / `GeneralizedAlpha(ρ∞=1, 0.8, 0)` / `ExplicitDifference` 解析误差、能量漂移与 `ρ∞=0` 高频耗散；阶跃受迫解析；2-DOF 链 + Rayleigh 4 项 `GA(ρ∞=1)` vs Newmark；显式稳定 `dt=0.05` / 超临界 `dt=0.3` 爆炸 / 一致质量、`betaK`、零质量 `badArgs` 拒绝（`16/16 checks`） | —（解析/交叉验证） | —（解析） |
 
 ## 运行
 
@@ -74,6 +75,7 @@ node examples/arc_length_pushover.js
 node examples/modal_analysis.js
 node examples/materials_boucwen_concrete04.js
 node examples/advanced_algorithms.js
+node examples/transient_integrators.js
 ```
 
 ## 预期输出
@@ -436,4 +438,48 @@ $ node examples/advanced_algorithms.js
 advanced_algorithms: OK（15/15 checks）
 ```
 
-共 **31** 个示例（全部 `node examples/*.js` 可跑；`save_restore_pushover.js` 退出码 0 且末行 `PASS`）。
+```text
+$ node examples/transient_integrators.js
+1) SDOF 自由振动 u0=1, v0=0, m=1, k=100（ω=10）；dt=0.02，63 步（t=1.26）
+   Newmark                : max|u−cos|=3.647e-2  max|ΔE|/E0=5.542e-15  u_end=0.999967
+   GeneralizedAlpha(ρ=1)  : max|u−cos|=3.647e-2  max|ΔE|/E0=3.837e-15  u_end=0.999967
+   GeneralizedAlpha(ρ=0.8): max|u−cos|=3.850e-2  max|ΔE|/E0=2.415e-4  u_end=0.999878
+   GeneralizedAlpha(ρ=0)  : max|u−cos|=1.877e-1  max|ΔE|/E0=8.166e-2  u_end=0.944456
+   ExplicitDifference     : max|u−cos|=1.841e-2  max|ΔE|/E0=9.995e-3  u_end=0.998503
+  [ok] GA(ρ∞=1) 与 Newmark(0.5,0.25) 同解 — err=3.65e-2/3.65e-2, Δu_end=1.8e-15
+  [ok] GA(ρ∞=0.8) 保持二阶精度 — 3.85e-2
+  [ok] Explicit 二阶精度（离散色散） — 1.84e-2
+  [ok] 无耗散方案能量近似守恒（Newmark/GA；Explicit O(dt²) 振荡） — ΔE/E0 = 5.5e-15 / 3.8e-15 / 1.0e-2
+   ρ∞=0 高频耗散（Ω=2, 60 步）: |u_end|=1.384e-9（理论 ~0）；ρ∞=1 max|u|=1.000000
+  [ok] ρ∞=0 数值耗散衰减 — |u|=1.38e-9
+  [ok] ρ∞=1 无高频耗散（振幅≈1） — max|u|=1.000000
+
+2) SDOF 受迫阶跃荷载 P=1（Constant）：解析 u(t) = (1−cos ωt)/k；dt=0.01，t=1.0
+   Newmark                 max|u−u_exact|=5.650e-4
+   GeneralizedAlpha(ρ=0.8) max|u−u_exact|=6.955e-5
+   ExplicitDifference      max|u−u_exact|=3.301e-5
+  [ok] 受迫振动 GA 二阶精度 — 6.95e-5
+  [ok] 受迫振动 Explicit 二阶精度 — 3.30e-5
+  [ok] Newton 迭代诊断（GA 首步） — iterations=[2]
+
+3) 2-DOF 链（节点 1 固、节点 2/3 ux 自由，m=1，k=100）+ Rayleigh 4 项阻尼
+   GA(ρ∞=1) vs Newmark（含 4 项阻尼，30 步）: max|Δu|=2.776e-17；末位移 u2=0.015723, u3=0.020783
+  [ok] 2-DOF + Rayleigh 4 项：GA(ρ∞=1) 与 Newmark 等值 — max|Δu|=2.78e-17
+  [ok] 2-DOF 响应有阻尼衰减（有限）
+
+4) 显式条件稳定 dt < 2/ω = 0.2；一致质量 / betaK 阻尼 / 零质量拒绝
+   dt=0.05（稳定）200 步: max|u|=0.999951（有界 ≈1）
+  [ok] 显式稳定 dt 有界 — max|u|=0.999951
+   dt=0.3（ωdt=3 > 2，超临界）8 步: |u|=2.435e+6（指数增长 6.854^n）
+  [ok] 显式超临界 dt 发散 — |u|=2.44e+6
+   一致质量拒绝: badArgs — bad arguments: ExplicitDifference requires diagonal/lumped mass (no off-diagon…
+  [ok] 一致质量 → badArgs（diagonal/lumped mass）
+   betaK 阻尼拒绝（run(0) 即校验）: badArgs — bad arguments: ExplicitDifference supports mass-proportional damping only (alp…
+  [ok] betaK 阻尼 → badArgs（mass-proportional only）
+   零质量拒绝: badArgs — bad arguments: ExplicitDifference: diagonal mass at free dof 2 must be > 0 (go…
+  [ok] 自由 dof 零质量 → badArgs
+
+OK: M7-05 transient integrators complete (16/16 checks).
+```
+
+共 **32** 个示例（全部 `node examples/*.js` 可跑；`save_restore_pushover.js` 退出码 0 且末行 `PASS`）。
