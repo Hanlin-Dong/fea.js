@@ -6,10 +6,10 @@
 
 use feajs_analysis::{
     assemble_mass_matrix, assemble_tangent, run_arc_length_step, run_disp_ctrl_step,
-    run_min_unbal_step, run_newton_step, run_static_step, solve_eigen,
+    run_min_unbal_step, run_newton_step, run_static_step, solve_eigen, solve_response_spectrum,
     validate_arc_length_algorithm, validate_nonlinear_algorithm, Algorithm, DampingK, EigenResult,
-    Hht, Integrator, Newmark, Rayleigh, RunStats, TransientContext, TransientIntegrator,
-    Trbdf2State,
+    Hht, Integrator, Newmark, Rayleigh, ResponseSpectrumOptions, ResponseSpectrumResult, RunStats,
+    TransientContext, TransientIntegrator, Trbdf2State,
 };
 use feajs_core::{
     Domain, ElemCtx, Element, FeaError, FxHashMap, Linear, NDMaterial, Params, Registry, Section2D,
@@ -1948,6 +1948,25 @@ impl Session {
     /// （机构）/ M 全零或正特征值不足 → `badArgs`；`rigidDiaphragm` → `unimplemented`。
     pub fn eigen(&mut self, num_modes: usize) -> Result<EigenResult, FeaError> {
         solve_eigen(&mut self.domain, num_modes)
+    }
+
+    /// 反应谱分析（M7-06）：基于 [`Session::eigen`] 的模态 + 设计反应谱 `Sa(T)` 分段线性插值。
+    ///
+    /// `r` = 影响向量（每节点 `direction` dof 为 1，固定 dof 不参与自由子空间）；`Γ_i = φ_iᵀ M r`、
+    /// `M_eff_i = Γ_i²`、`M_tot = rᵀ M r`；`Sa_i = interp(T_i)`（范围外端点常值外推）、
+    /// `Sd_i = Sa_i/ω_i²`、`Sv_i = Sa_i/ω_i`、`u_i = Γ_i φ_i Sd_i`、`V_i = M_eff_i Sa_i`；
+    /// 组合 `SRSS`（默认）或 `CQC`（Der Kiureghian 1981，`damping` 默认 0.05）。
+    ///
+    /// **只读**：在 `Domain` 克隆上装配（同 [`Session::eigen`]）→ 不 commit、不改 `time` / 位移 /
+    /// 材料状态，调用前后 `toJSON()` 逐位一致。错误：选项/谱非法 → `badArgs` / `nonFinite`；
+    /// `numModes` 越界 / 无自由 dof → `badArgs`；`eigen` 错误透传（`K` 非正定 / `M` 全零 /
+    /// 可用正特征值不足 → `badArgs`；`rigidDiaphragm` → `unimplemented`）；该方向无质量
+    /// （`M_tot <= 0`）→ `badArgs`（消息含 `no mass in direction`）。
+    pub fn response_spectrum(
+        &mut self,
+        opts: &ResponseSpectrumOptions,
+    ) -> Result<ResponseSpectrumResult, FeaError> {
+        solve_response_spectrum(&self.domain, opts)
     }
 
     /// 位移控制（DisplacementControl）：每步受控 dof `+= step`；荷载因子/伪时间 `t` 由平衡解出。

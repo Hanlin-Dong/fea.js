@@ -514,6 +514,11 @@ res.iterations;   // 本步实际迭代次数（数组，长度 = steps）
 
 > 示例：`newton_steel01`（`examples/steel01_bar.js`）— Steel01 杆 5 步：iterations = [2, 2, 3, 2, 2]（与 OpenSees 相同）。
 
+## 反应谱与模态分析（`eigen` / `responseSpectrum`，M7）
+
+- `m.eigen(numModes?)` → `{ numModes, eigenvalues, frequencies, periods, modeShapes }`：自由 dof 上 `K φ = λ M φ`（当前切线 `K` + 节点/单元质量 `M`；M-归一振型；只读）。
+- `m.responseSpectrum(opts)` → 反应谱分析：`opts = { spectrum: [[T,Sa],...], direction, numModes?, combine?: "SRSS"|"CQC", damping? }`（`direction` 为 **0-based** 每节点 dof 索引，必填；`numModes` 默认 `min(n_free,6)`；`combine` 默认 `"SRSS"`；`damping` 默认 `0.05`，`0<ζ<1`，仅 CQC 用）。基于 `eigen` 模态 + `Sa(T)` 分段线性插值（范围外端点常值外推）→ `Γ_i = φ_iᵀMr`、`M_eff = Γ_i²`、`M_tot = rᵀMr`、`Sd = Sa/ω²`、`Sv = Sa/ω`、`u_i = Γ_i φ_i Sd`、`V_i = M_eff Sa_i` → SRSS / CQC（Der Kiureghian 1981；`ρ_ik = 8ζ²(1+r)r^{3/2}/((1−r²)²+4ζ²r(1+r)²)`，`r=ω_i/ω_k`）组合逐 dof 位移与基底剪力；返回 `{ numModes, direction, combine, damping, totalMass, modes[], combined{ displacements: Float64Array, baseShear, massRatioSum, combine }, modeCorrelation }`。只读（`toJSON()` 逐位一致）；`eigen` 错误透传（`K` 非 SPD / `M` 全零 / 正特征值不足 → `badArgs`；`rigidDiaphragm` → `unimplemented`）。详见 [api-model](api-model.md) 与 `docs/specs/M7-06-response-spectrum.md`、示例 `examples/response_spectrum.js`。
+
 ## 还没做的（后续）
 
 - `rigidDiaphragm` 在动力时程、`DisplacementControl` 与 `ArcLength` 中支持（现返回 `unimplemented`）；一般 MPC / 多个主节点 / 隔板质量
@@ -523,5 +528,5 @@ res.iterations;   // 本步实际迭代次数（数组，长度 = steps）
 - `numberer: "rcm"` 真正重编号 → **暂缓**（现在固定按 tag 升序 = plain）
 - `constraints` 选项（`plain` 之外）→ 以后
 - 弧长法进阶：自适应 `Δs`、荷载-位移组合约束（`alpha`）、线搜索；`ArcLength` 与 `rigidDiaphragm` 组合；`ArcLength` 与四种新收敛算法组合（现明确 `badArgs`，仅 `NewtonRaphson` / `ModifiedNewton`）
-- 模态分析进阶：`responseSpectrum`、`modalDamping`、稀疏 Lanczos / 大模型特征值、`rigidDiaphragm` 投影（见 [api-model](api-model.md)）
+- 模态分析进阶：`modalDamping`、稀疏 Lanczos / 大模型特征值、`rigidDiaphragm` 投影（`responseSpectrum` 已实现，见 [api-model](api-model.md)）
 - M7 其余 backlog：更多材料（`HystereticSM` / `SteelDRC(V)` / `Pinching4` / `ReinforcingSteel`）、`Accelerator` 独立对象与更多收敛算法、更多约束类型（`equalDOF` / `rigidLink` / `imposedMotion`）、更多单元（`ZeroLengthContact*` / `Joint2D/3D` / `MVLEM` / `Corotational` / `TwoNodeLink` 更多方向）

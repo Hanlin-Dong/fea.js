@@ -210,7 +210,7 @@ fn jacobi(a_in: &[Vec<f64>], max_sweeps: usize) -> Result<(Vec<f64>, Vec<Vec<f64
 }
 
 /// 稠密 n×n 对称矩阵三元组装配（自由 dof 子空间；重复项相加，对称化）。
-fn assemble_dense(
+pub(crate) fn assemble_dense(
     trip: &[(usize, usize, f64)],
     free_of: &[Option<usize>],
     nfree: usize,

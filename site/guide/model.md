@@ -39,6 +39,7 @@ const m = new Model({ ndm: 2, ndf: 2 });
 | `node(tag)` | `Node` | 按 tag 取节点句柄；不存在 → `notFound` |
 | `element(tag)` | `ElementRef` | 按 tag 取单元句柄；不存在 → `notFound` |
 | `eigen(numModes?)` | `EigenResult` | 特征值 / 模态分析：自由 dof 上 `K φ = λ M φ`（当前切线刚度 `K` + 节点/单元质量 `M`）；`numModes` 正整数（缺省 1）或 `{ numModes? }`；返回 `{ numModes, eigenvalues[], frequencies[], periods[], modeShapes: Float64Array[] }`；振型 M-归一 `φᵀMφ=1`、固定 dof 为 0；真正只读（在模型克隆上装配切线，调用前后 `toJSON()` 逐位一致）。`K` 非正定 / 奇异（机构）/ 无自由 dof / `numModes` 越界 / 无质量 → `badArgs`；隔板 → `unimplemented` |
+| `responseSpectrum(opts)` | `ResponseSpectrumResult` | 反应谱分析：`{ spectrum: [[T,Sa],...], direction, numModes?, combine?: "SRSS"\|"CQC", damping? }`；基于 `eigen` 模态 + `Sa(T)` 分段线性插值（范围外端点常值外推）→ 参与系数 / 有效模态质量 / 谱位移 / 模态基底剪力 → SRSS / CQC 组合；`direction` **必填** 0-based 每节点 dof 索引；返回 `{ numModes, direction, combine, damping, totalMass, modes[], combined{ displacements: Float64Array, baseShear, massRatioSum, combine }, modeCorrelation }`；只读（`toJSON()` 逐位一致）。详见下文 |
 
 > **save / restore 支持范围**（`version = 1`）：节点全字段 · 8 内置单轴材料（`Elastic`/`ElasticPP`/`Steel01`/`Steel02`/`Concrete01`/`Concrete02`/`Concrete04`/`BoucWen`，参数 + committed/trial 全字段）· `ElasticIsotropic` · `FiberSection2D`（纤维与每纤维材料状态）· `ElasticMembranePlateSection`（随 `ShellMITC4`）· 12 内置单元（`Truss` / `ElasticBeamColumn2D/3D` / `DispBeamColumn2D` / `ForceBeamColumn2D` / `ZeroLengthSection` / `FourNodeQuad` / `Tri31` / `SSPquad` / `Brick` / `SSPbrick` / `ShellMITC4`）· `PlainPattern`（`LinearSeries`/`ConstantSeries`/`Path`/`Trig` + 节点荷载与 `eleLoad` 折算条目 + `loadConst` 冻结）· 隔板 · `time` · Rayleigh 4 项与切线缓存 · TRBDF2 奇偶/历史。
 > **不支持**（明确 `unimplemented`）：`recorder` / `envelopeRecorder` / `uniformExcitation` 非空；插件（原生 / WASM）与 JS class 自定义材料/单元；跨版本（仅 version 1）。`eleLoad` 只保留折算后的等价节点荷载；求解器/积分器/步长等分析配置不保存。**未知 JSON 字段**严格拒绝（顶层与所有已知对象层级，`badArgs` 含路径与键名）；恢复时校验全部 state 数组长度、积分点/截面数组行数与积分规则、`rayleighK0/Kc` 稀疏索引 `< ndof` 且无重复、TRBDF2 历史长度、节点/pattern 数组长度，以及 `sections[1..]`/`materials[1..]` 参数与原型一致（state 可不同），失败均在 `fromJSON`/`loadBinary` 阶段抛 `FeaError`。
@@ -145,8 +146,8 @@ res.modeShapes[0];               // Float64Array(节点数 × ndf)，固定 dof 
   （无自由 dof）/ `numModes = 0` / 超过自由 dof 数 / `M` 全零 / `M` 奇异导致可用正特征值不足 → `badArgs`；
   `rigidDiaphragm` 非空 → `unimplemented`；`numModes` 非有限 → `nonFinite`；未知选项键 / 非整数 / 负值 → `badArgs`。
 - 限制：稠密 `O(n³)`（`n` = 自由 dof 数，`n ≤ 300` 可接受）；`M` 半正定（如集中质量梁转动 dof 无质量）时只返回
-  有效正特征值对应模态，请求过多 → `badArgs`；无 `rigidDiaphragm` 投影；无 `responseSpectrum` / `modalDamping`
-  （后续 backlog）。
+  有效正特征值对应模态，请求过多 → `badArgs`；无 `rigidDiaphragm` 投影；`modalDamping`（后续 backlog）；
+  反应谱分析见下节 `m.responseSpectrum(opts)`。
 
 ```js
 // 2D 悬臂梁（ElasticBeamColumn2D 一致质量）前 3 阶
@@ -158,3 +159,75 @@ console.log(r.frequencies[0], r.periods[0], r.modeShapes[0].length);
 
 > 示例：`examples/modal_analysis.js`（悬臂梁前 3 阶 + Euler–Bernoulli 理论对照 + 残差/正交性 + Steel01 屈服前后
 > 切线频率变化）。
+
+## `m.responseSpectrum(opts)` — 反应谱分析
+
+```js
+const res = m.responseSpectrum({
+  spectrum: [[0, 0.3], [0.1, 0.8], [0.5, 0.5], [2.0, 0.1]], // [T (s), Sa (m/s²)]
+  direction: 0,          // 必填：0-based 每节点 dof 索引（ux=0, uy=1, rz=2；< ndf）
+  numModes: 3,           // 可省：默认 min(自由 dof 数, 6)
+  combine: "CQC",        // 可省：默认 "SRSS"
+  damping: 0.05,         // 可省：默认 0.05（CQC 用；SRSS 下校验后忽略）
+});
+res.numModes;                    // 3
+res.direction;                   // 0
+res.combine;                     // "SRSS" | "CQC"
+res.damping;                     // 0.05
+res.totalMass;                   // M_tot = rᵀ M r（自由 dof 子空间）
+res.modes[0];                    // { mode: 1, eigenvalue, omega, frequency, period, participationFactor,
+                                 //   effectiveModalMass, massRatio, spectralAccel, spectralDisp,
+                                 //   spectralVel, baseShear }
+res.combined.displacements;      // Float64Array(节点数 × ndf)，节点 tag 升序 × ndf，固定 dof = 0
+res.combined.baseShear;          // 组合基底剪力
+res.combined.massRatioSum;       // Σ M_eff / M_tot
+res.combined.combine;            // "SRSS" | "CQC"
+res.modeCorrelation;             // number[][]：CQC 为 ρ 矩阵；SRSS 为单位阵
+```
+
+**选项**
+
+| 选项 | 必填 | 默认 | 说明 / 校验 |
+|---|---|---|---|
+| `spectrum` | 是 | — | 非空 `Array` 的 `[T, Sa]` 点列（`T` 秒、`Sa` m/s²；**仅支持 `number[][]` 对**，不接受扁平数组/对象/TypedArray）。每点有限；`T >= 0` 且**严格递增**；`Sa >= 0`。空 / 负 / 重复 T / 非递增 / 形状类型错 → `badArgs`；非有限 → `nonFinite` |
+| `direction` | 是 | — | **0-based 每节点 dof 索引**（如 2D 框架 `ux=0, uy=1, rz=2`；`< ndf`）。缺失/非整数/负数/越界 → `badArgs`；`NaN`/`±Inf` → `nonFinite`。注意与 `fix`/`nodalLoad` 的 1-based 或 dof 名不同 |
+| `numModes` | 否 | `min(自由 dof 数, 6)` | `1..=自由 dof 数`；小数/0/负数/超界 → `badArgs`；非有限 → `nonFinite` |
+| `combine` | 否 | `"SRSS"` | `"SRSS"` 或 `"CQC"`（大小写敏感）；其它/非字符串 → `badArgs` |
+| `damping` | 否 | `0.05` | `0 < ζ < 1`；**SRSS 与 CQC 都校验**（非法 → `badArgs`；非有限 → `nonFinite`）；仅 CQC 组合使用，SRSS 结果与 ζ 无关 |
+
+- 可选字段 `null` / `undefined` 视同缺省取默认；选项必须是普通对象，**未知键拒绝**（`badArgs`）。
+- **插值**：分段线性；`T` 恰在谱点 → 精确取该点 `Sa`；范围外**端点常值外推**：`T <= T_min → Sa(T_min)`、
+  `T >= T_max → Sa(T_max)`（不报错）。
+- **计算**（只读，在模型克隆上装配 `K`/`M`，同 `eigen`）：影响向量 `r` = 每节点 `direction` dof 为 1（固定 dof 不参与）；
+  `Γ_i = φ_iᵀ M r`、`M_eff_i = Γ_i²`、`M_tot = rᵀ M r`（自由 dof 子空间；固定端质量份额不计入）、`massRatio = M_eff_i / M_tot`；
+  `Sa_i = interp(T_i)`、`Sd_i = Sa_i/ω_i²`、`Sv_i = Sa_i/ω_i`、`u_i = Γ_i φ_i Sd_i`（全 dof，固定 dof = 0）、
+  `V_i = M_eff_i · Sa_i`（模态基底剪力，非负）。
+- **SRSS**：`u[j] = sqrt(Σ_i u_i[j]²)`、`V = sqrt(Σ_i V_i²)`。
+- **CQC**（Der Kiureghian 1981，等阻尼）：`ρ_ik = 8ζ²(1+r)r^{3/2}/((1−r²)² + 4ζ²r(1+r)²)`，`r = ω_i/ω_k`
+  （`ρ_ii = 1`、`ρ_ik = ρ_ki`、相关矩阵正定）；`u[j] = sqrt(Σ_i Σ_k ρ_ik u_i[j]u_k[j])`、`V` 同理（负二次型截 0）。
+  `ζ → 0` 时 CQC ≈ SRSS；`CQC 基底剪力 ≥ SRSS`（`ρ ≥ 0`、`V_i ≥ 0`）；位移的 CQC 与 SRSS 大小取决于各 dof 上模态贡献符号。
+- **不修改模型状态（真正只读）**：`toJSON()` 调用前后逐位一致（冷启动与预热均成立）；不 commit、不改 `time`/位移/反力/材料状态；
+  可随时调用，之后可继续 `analysis(...).run()`。
+- **错误**：谱/选项/`damping`/`numModes` 越界/`direction` 越界/全固定 → `badArgs`；非有限 → `nonFinite`；
+  该方向无质量（`M_tot <= 0`，如集中质量梁的 `rz`）→ `badArgs`（消息含 `no mass in direction`）；
+  `eigen` 错误透传：`K` 非正定 / 奇异（机构 / 软化负切线）→ `badArgs`（`K not positive definite`）、`M` 全零 → `badArgs`、
+  可用正特征值不足（集中质量模型请求模态过多，包括默认 `numModes=min(n_free,6)` 可能触发）→ `badArgs`、
+  `rigidDiaphragm` → `unimplemented`；结果溢出为非有限 → `nonFinite`。
+- **限制**：仅线弹性当前切线 `K`（与 `eigen` 相同）；继承 `eigen` 限制（`K` SPD、稠密 `O(n³)`、无隔板投影、`M` 半正定/正特征值受限）；
+  仅单方向 / 单点影响向量（无双向/扭转组合、无多点激励）；CQC 仅单一等阻尼 ζ（`modalDamping` 后续）；
+  仅组合位移逐分量与基底剪力（不组合内力/层间位移）。
+
+```js
+// 3 层剪切型框架（Truss 等效每层刚度 k=1000，楼面质量 m=1）反应谱分析
+const m = new Model({ ndm: 2, ndf: 2 });
+const nodes = [m.addNode(1, 0, 0), m.addNode(2, 1, 0), m.addNode(3, 2, 0), m.addNode(4, 3, 0)];
+nodes[0].fix("all");
+for (let i = 1; i <= 3; i++) { nodes[i].fix("uy"); nodes[i].mass({ ux: 1 }); }
+for (let i = 0; i < 3; i++) m.addElement(new Truss({ i: nodes[i], j: nodes[i + 1], A: 1, material: new Elastic({ E: 1000 }) }));
+const spec = [[0, 0.3], [0.1, 0.8], [0.5, 0.5], [2.0, 0.1]];
+console.log(m.responseSpectrum({ spectrum: spec, direction: 0, numModes: 3 }).combined.baseShear);              // SRSS
+console.log(m.responseSpectrum({ spectrum: spec, direction: 0, numModes: 3, combine: "CQC" }).modeCorrelation); // ρ 矩阵
+```
+
+> 示例：`examples/response_spectrum.js`（3 层剪切型框架模态表 + SRSS/CQC 顶层位移/基底剪力/`massRatioSum` +
+> 独立手算对照 + 1-DOF `u = Sd` 解析核对）。

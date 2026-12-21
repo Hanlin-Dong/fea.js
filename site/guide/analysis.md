@@ -327,6 +327,29 @@ const kvals = new Float64Array(kbuf, 8, nnz);
 - `dof` 可写 dof 名（`"ux"`/`"uy"`/`"rz"`…）或 1-based 序号；`node` 与 `element` 二选一、选项严格校验（未知键/错类型 → `badArgs`）。
 - 目前单元字段只有 `"axialForce"`；`basicForce` / `sectionForce` 等更多字段后续提供。
 
+## 模态与反应谱（`eigen` / `responseSpectrum`）
+
+```js
+const eig = m.eigen(3);                 // { numModes, eigenvalues, frequencies, periods, modeShapes }
+const rs = m.responseSpectrum({
+  spectrum: [[0, 0.3], [0.1, 0.8], [0.5, 0.5], [2.0, 0.1]], // [T (s), Sa (m/s²)]；分段线性，范围外端点常值
+  direction: 0,          // 必填：0-based 每节点 dof 索引（ux=0, uy=1, rz=2）
+  numModes: 3,           // 可省：默认 min(自由 dof 数, 6)
+  combine: "CQC",        // 可省：默认 "SRSS"
+  damping: 0.05,         // 可省：默认 0.05（CQC 用）
+});
+rs.combined.displacements; // Float64Array(节点数 × ndf)，固定 dof = 0
+rs.combined.baseShear;     // 组合基底剪力
+rs.modes[0];               // { mode, eigenvalue, omega, frequency, period, participationFactor,
+                           //   effectiveModalMass, massRatio, spectralAccel, spectralDisp, spectralVel, baseShear }
+rs.modeCorrelation;        // number[][]：CQC 为 ρ 矩阵；SRSS 为单位阵
+```
+
+- 基于 `m.eigen` 的模态（当前切线 `K` + 节点/单元质量 `M`，M-归一振型）：`Γ_i = φ_iᵀ M r`、`M_eff_i = Γ_i²`、`M_tot = rᵀ M r`（自由 dof 子空间）、`Sa_i = interp(T_i)`、`Sd_i = Sa_i/ω_i²`、`Sv_i = Sa_i/ω_i`、`u_i = Γ_i φ_i Sd_i`、`V_i = M_eff_i Sa_i`；然后 SRSS 或 CQC 组合（Der Kiureghian 1981，等阻尼 `ρ_ik = 8ζ²(1+r)r^{3/2}/((1−r²)²+4ζ²r(1+r)²)`，`r=ω_i/ω_k`）。
+- 不修改模型状态：`toJSON()` 调用前后逐位一致；可随时调用，之后继续 `analysis(...).run()`。
+- 错误：谱非法 / 未知键 / `direction` 越界 / `numModes` 越界 / `damping` 不在 `(0,1)` / 该方向无质量（`M_tot<=0`）→ `badArgs`；非有限 → `nonFinite`；`eigen` 侧错误透传（`K` 非正定 → `badArgs`、`M` 全零 / 正特征值不足 → `badArgs`、`rigidDiaphragm` → `unimplemented`）。
+- 限制：仅线弹性当前切线；单方向影响向量；等阻尼 CQC；仅组合位移与基底剪力；`modalDamping` 后续提供。详见 [`api-model`](model.md) 与示例 `examples/response_spectrum.js`。
+
 ## 错误速查
 
 | 调用 | 错误码 |

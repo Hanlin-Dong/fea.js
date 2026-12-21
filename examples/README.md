@@ -33,6 +33,7 @@
 | [`save_restore_pushover.js`](save_restore_pushover.js) | **M6.5** · save / restore：同一非线性纤维柱 pushover（`Concrete02`+`Steel01` 纤维截面 + `DispBeamColumn2D` Lobatto 5）连续 10 步 vs 第 5 步后 `toJSON/fromJSON` 与 `saveBinary/loadBinary` 恢复续 5 步；打印快照规模、往返一致性与 max diff | `tests/js/m6_5_save_restore.test.ts` | —（与连续路径对比） |
 | [`arc_length_pushover.js`](arc_length_pushover.js) | **M7-01** · `ArcLength`（位移范数 `‖Δu‖₂=Δs`）软化路径 pushover：Concrete01 受压软化桁架（L=10, A=2）15 步越过峰值 `t=8 @ u=-0.02`（采样峰值步 7 `t=7.961111`、末步 `7.027778`）+ 与 `DisplacementControl` 同 u 对照 `max |Δt| = 8.882e-16` + `MinUnbalDispNorm` 上升段 8 步自适应 Δλ | `tests/js/m7_integrators.test.ts` | —（解析平衡路径） |
 | [`modal_analysis.js`](modal_analysis.js) | **M7-02** · `eigen` 模态分析：2D 悬臂梁（8 单元 `ElasticBeamColumn2D` 一致质量）前 3 阶 `λ/ω/f/T` + Euler–Bernoulli 理论对照（一阶 ω 相对误差 2.08e-6）+ 振型摘要 + 残差 `9.43e-13` / `ΦᵀMΦ−I` `4.31e-15` + Steel01 屈服前后切线频率 λ 100→10 | `tests/js/m7_eigen.test.ts` | —（解析 / 理论） |
+| [`response_spectrum.js`](response_spectrum.js) | **M7-06** · `responseSpectrum` 反应谱分析：3 层剪切型框架（串联弹簧-质量 k=1000/m=1，Truss 等效，`numModes=3`）+ 设计谱 `[[0,0.3],[0.1,0.8],[0.5,0.5],[2.0,0.1]]` → 模态 T/Γ/M_eff/ratio/Sa/Sd/V + SRSS/CQC 顶层位移/基底剪力/`massRatioSum` + 独立手算对照；1-DOF `u=Sd`、`V=m·Sa`；11/11 checks | `tests/js/m7_response_spectrum.test.ts` | —（解析 / 独立手算） |
 | [`materials_boucwen_concrete04.js`](materials_boucwen_concrete04.js) | **M7-03** · `BoucWen`（Bouc–Wen–Baber–Noori 光滑滞回 + 退化，40 步闭环）与 `Concrete04`（Popovics + Karsan–Jirsa + 指数受拉，18 步循环）；纤维截面压弯（`RectPatch Concrete04 + 2×StraightLayer BoucWen` + `DispBeamColumn2D` Lobatto3，6 步） | —（解析/能量） | —（解析） |
 | [`advanced_algorithms.js`](advanced_algorithms.js) | **M7-04** · 四种静力收敛算法：Concrete01 软化桁架 `LoadControl 0.5×8` 下 `NewtonRaphson` / `NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton` 迭代数与末态对照（与 Newton 差 ≤`1e-14`）；BoucWen `n=10` 单步 `P=970` 展示 `KrylovNewton` 9 次 < Newton 10 次（`maxIter=9` 时 Newton 失败并回滚、Krylov 成功）；`ArcLength` 仅支持 `NewtonRaphson`/`ModifiedNewton`：2-DOF Steel01 `Δs=0.1×8` 逐步约束误差 ≤`1e-12`、四种新算法 + `ArcLength` → `badArgs` | `tests/js/m7_algorithms.test.ts` | —（与 Newton 对照） |
 | [`transient_integrators.js`](transient_integrators.js) | **M7-05** · 时程积分器：SDOF 自由振动 `Newmark` / `GeneralizedAlpha(ρ∞=1, 0.8, 0)` / `ExplicitDifference` 解析误差、能量漂移与 `ρ∞=0` 高频耗散；阶跃受迫解析；2-DOF 链 + Rayleigh 4 项 `GA(ρ∞=1)` vs Newmark；显式稳定 `dt=0.05` / 超临界 `dt=0.3` 爆炸 / 一致质量、`betaK`、零质量 `badArgs` 拒绝（`16/16 checks`） | —（解析/交叉验证） | —（解析） |
@@ -482,4 +483,35 @@ $ node examples/transient_integrators.js
 OK: M7-05 transient integrators complete (16/16 checks).
 ```
 
-共 **32** 个示例（全部 `node examples/*.js` 可跑；`save_restore_pushover.js` 退出码 0 且末行 `PASS`）。
+```text
+$ node examples/response_spectrum.js
+1) 3 层剪切型框架（串联弹簧-质量：k=1000, m=1；Truss 等效）
+   设计谱 [[T,Sa]] = [[0,0.3],[0.1,0.8],[0.5,0.5],[2,0.1]]；direction=0（ux）；numModes=3
+
+mode   T (s)       Γ           M_eff       ratio       Sa          Sd           Sv           V
+   1   0.446456    1.655971    2.742238    0.914079    0.540158   0.00272721   0.03838130    1.481241
+   2   0.159338    0.473952    0.224631    0.074877    0.755496   0.00048586   0.01915900    0.169708
+   3   0.110266   -0.182018    0.033131    0.011044    0.792301   0.00024401   0.01390434    0.026249
+
+SRSS: 顶层 ux = 0.0033311322  baseShear = 1.4911625311  massRatioSum = 1.000000000000  combine = SRSS
+CQC : 顶层 ux = 0.0033301182  baseShear = 1.4927215949  massRatioSum = 1.000000000000  damping = 0.05  combine = CQC
+  [ok] 前 3 阶特征值 vs 解析 λ_j=(4k/m)sin²((2j−1)π/14) — max rel = 4.39e-16
+  [ok] 各模态 Γ/M_eff/ratio/Sa/Sd/V vs 独立手算 — max |Δ| = 1.11e-16
+  [ok] SRSS 顶层位移/基底剪力/massRatioSum vs 独立手算 — max |Δ| = 0.00e+0
+  [ok] CQC 顶层位移/基底剪力/massRatioSum/ρ vs 独立手算 — max |Δ| = 4.44e-16
+  [ok] 全 3 模态 massRatioSum = ΣM_eff/M_tot ≈ 1 — = 1.000000000000
+  [ok] CQC 基底剪力 > SRSS（ρ>0 且 V_i>0） — CQC=1.492722 > SRSS=1.491163
+  [ok] ρ_ij = ρ_ji（逐位）且 ρ_ii = 1 — ρ12=0.007534, ρ23=0.066862
+
+2) 1-DOF 弹簧-质量（k=100, m=2 → λ=50；常量谱 Sa=0.3）
+   λ=50.000000  ω=7.071068  T=0.888577  Γ=1.414214  M_eff=2.000000  massRatio=1.000000  Sa=0.300000  Sd=0.00600000  V=0.600000
+   组合：u_ux=0.0060000000（Sa/ω²=0.0060000000） baseShear=0.6000000000（m·Sa=0.6000000000） massRatioSum=1.000000000000
+  [ok] 1-DOF u = Sd = Sa/ω² — |Δ| = 1.73e-18
+  [ok] 1-DOF V = m·Sa — |Δ| = 1.11e-16
+  [ok] 1-DOF Γ = √m, M_eff = m, massRatio = 1
+  [ok] 1-DOF T = 2π/ω — T=0.888576587632
+
+OK: M7-06 responseSpectrum example complete (11/11 checks).
+```
+
+共 **33** 个示例（全部 `node examples/*.js` 可跑；`save_restore_pushover.js` 退出码 0 且末行 `PASS`）。

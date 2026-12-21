@@ -15,8 +15,8 @@ use feajs_api::{
     Algorithm, ElasticMembranePlateSection as CoreElasticMembranePlateSection, EleLoad, Envelope,
     ExplicitDifference as CoreExplicitDifference, GeneralizedAlpha as CoreGeneralizedAlpha,
     GeneralizedAlphaOptions, Hht as CoreHht, IntegrationRule, Integrator, Linear3D as CoreLinear3D,
-    Newmark as CoreNewmark, NodeResponse, Rayleigh as CoreRayleigh, RecorderSpec, RunStats,
-    Session, StressForm, TransientIntegrator,
+    Newmark as CoreNewmark, NodeResponse, Rayleigh as CoreRayleigh, RecorderSpec,
+    ResponseSpectrumOptions, RunStats, Session, SpectrumCombine, StressForm, TransientIntegrator,
 };
 use feajs_core::{
     params_from_pairs, Constant as CoreConstant, FeaError, Linear as CoreLinear, NDMaterial,
@@ -52,6 +52,11 @@ fn to_f64_array(v: &JsValue, what: &str) -> Result<Vec<f64>, JsValue> {
     Err(to_js_err(FeaError::bad_args(format!(
         "{what}: expected an array of numbers"
     ))))
+}
+
+/// `obj[key] = val`（忽略失败；属性设置仅用于构造返回对象）。
+fn js_set(obj: &js_sys::Object, key: &str, val: JsValue) {
+    let _ = js_sys::Reflect::set(obj, &JsValue::from_str(key), &val);
 }
 
 // ---------------------------------------------------------------------------
@@ -1077,6 +1082,92 @@ impl Model {
             shapes.push(&js_sys::Float64Array::from(shape.as_slice()).into());
         }
         set("modeShapes", shapes.into());
+        Ok(obj.into())
+    }
+
+    /// `m.responseSpectrum(opts) → ResponseSpectrumResult`（M7-06 反应谱分析）
+    ///
+    /// 选项 `{ spectrum: [[T, Sa], ...], direction, numModes?, combine?: "SRSS"|"CQC", damping? }`：
+    /// - `spectrum` 必填：非空 `[T, Sa]` 点列（`T` 单位 s、`Sa` 单位 m/s²；`T >= 0` 严格递增、`Sa >= 0`、
+    ///   有限；分段线性插值，范围外取端点常值）；`direction` 必填：**0-based 每节点 dof 索引**（`< ndf`）；
+    /// - `numModes` 缺省 `min(自由 dof 数, 6)`；`combine` 缺省 `"SRSS"`；`damping` 缺省 `0.05`（`0 < ζ < 1`，
+    ///   CQC 用；SRSS 下校验后忽略）；可选字段 `null`/`undefined` 取默认；未知键 → `badArgs`。
+    ///
+    /// 返回 `{ numModes, direction, combine, damping, totalMass, modes: [{ mode, eigenvalue, omega, frequency,
+    /// period, participationFactor, effectiveModalMass, massRatio, spectralAccel, spectralDisp, spectralVel,
+    /// baseShear }], combined: { displacements: Float64Array, baseShear, massRatioSum, combine },
+    /// modeCorrelation: number[][] }`。不修改模型状态（`toJSON()` 逐位不变）。
+    #[wasm_bindgen(js_name = responseSpectrum)]
+    pub fn response_spectrum(&self, opts: JsValue) -> Result<JsValue, JsValue> {
+        let parsed = parse_response_spectrum_opts(&opts).map_err(to_js_err)?;
+        let res = self
+            .inner
+            .borrow_mut()
+            .response_spectrum(&parsed)
+            .map_err(to_js_err)?;
+        let obj = js_sys::Object::new();
+        js_set(&obj, "numModes", JsValue::from_f64(res.num_modes as f64));
+        js_set(&obj, "direction", JsValue::from_f64(res.direction as f64));
+        js_set(&obj, "combine", JsValue::from_str(res.combine.as_str()));
+        js_set(&obj, "damping", JsValue::from_f64(res.damping));
+        js_set(&obj, "totalMass", JsValue::from_f64(res.total_mass));
+        let modes = js_sys::Array::new();
+        for m in &res.modes {
+            let mo = js_sys::Object::new();
+            js_set(&mo, "mode", JsValue::from_f64(m.mode as f64));
+            js_set(&mo, "eigenvalue", JsValue::from_f64(m.eigenvalue));
+            js_set(&mo, "omega", JsValue::from_f64(m.omega));
+            js_set(&mo, "frequency", JsValue::from_f64(m.frequency));
+            js_set(&mo, "period", JsValue::from_f64(m.period));
+            js_set(
+                &mo,
+                "participationFactor",
+                JsValue::from_f64(m.participation_factor),
+            );
+            js_set(
+                &mo,
+                "effectiveModalMass",
+                JsValue::from_f64(m.effective_modal_mass),
+            );
+            js_set(&mo, "massRatio", JsValue::from_f64(m.mass_ratio));
+            js_set(&mo, "spectralAccel", JsValue::from_f64(m.spectral_accel));
+            js_set(&mo, "spectralDisp", JsValue::from_f64(m.spectral_disp));
+            js_set(&mo, "spectralVel", JsValue::from_f64(m.spectral_vel));
+            js_set(&mo, "baseShear", JsValue::from_f64(m.base_shear));
+            modes.push(&mo);
+        }
+        js_set(&obj, "modes", modes.into());
+        let combined = js_sys::Object::new();
+        js_set(
+            &combined,
+            "displacements",
+            js_sys::Float64Array::from(res.combined.displacements.as_slice()).into(),
+        );
+        js_set(
+            &combined,
+            "baseShear",
+            JsValue::from_f64(res.combined.base_shear),
+        );
+        js_set(
+            &combined,
+            "massRatioSum",
+            JsValue::from_f64(res.combined.mass_ratio_sum),
+        );
+        js_set(
+            &combined,
+            "combine",
+            JsValue::from_str(res.combined.combine.as_str()),
+        );
+        js_set(&obj, "combined", combined.into());
+        let corr = js_sys::Array::new();
+        for row in &res.mode_correlation {
+            let r = js_sys::Array::new();
+            for &v in row {
+                r.push(&JsValue::from_f64(v));
+            }
+            corr.push(&r);
+        }
+        js_set(&obj, "modeCorrelation", corr.into());
         Ok(obj.into())
     }
 
@@ -4874,6 +4965,163 @@ pub(crate) fn single_dof(v: &JsValue, ndm: usize, ndf: usize) -> Result<usize, F
 // ---------------------------------------------------------------------------
 // 非线性算法对象（M2-02）：NewtonRaphson / ModifiedNewton
 // ---------------------------------------------------------------------------
+
+/// 解析 `m.responseSpectrum(opts)` 的选项对象（M7-06）：
+/// `{ spectrum: [[T, Sa], ...], direction, numModes?, combine?: "SRSS"|"CQC", damping? }`。
+///
+/// - 必须是普通对象（`null`/`undefined`/数组/原始值 → `badArgs`）；未知键 → `badArgs`；
+/// - `spectrum`：非空 `Array`，每项为长度 2 的 `Array` `[T, Sa]`；非数 → `badArgs`；NaN/±Inf → `nonFinite`；
+/// - `direction`：**必填**，0-based 每节点 dof 索引（有限、整数、`>= 0`；非有限 → `nonFinite`）；
+/// - `numModes`：可选；缺省/`null`/`undefined` → 默认；有限、正整数（非有限 → `nonFinite`）；
+/// - `combine`：可选；`"SRSS"` / `"CQC"`（大小写敏感），其它 → `badArgs`；
+/// - `damping`：可选；缺省/`null`/`undefined` → 默认 0.05；非数 → `badArgs`；非有限 → `nonFinite`（范围在分析层校验）。
+fn parse_response_spectrum_opts(v: &JsValue) -> Result<ResponseSpectrumOptions, FeaError> {
+    let what = "responseSpectrum";
+    if v.is_null() || v.is_undefined() || !v.is_object() || js_sys::Array::is_array(v) {
+        return Err(FeaError::bad_args(
+            "responseSpectrum: options must be an object { spectrum, direction, numModes?, combine?, damping? }",
+        ));
+    }
+    check_opts_keys(
+        v,
+        what,
+        &["spectrum", "direction", "numModes", "combine", "damping"],
+    )?;
+    // spectrum
+    let spectrum_js = get_prop(v, "spectrum").ok_or_else(|| {
+        FeaError::bad_args(
+            "responseSpectrum: missing option \"spectrum\" (non-empty array of [T, Sa] pairs)",
+        )
+    })?;
+    if !js_sys::Array::is_array(&spectrum_js) {
+        return Err(FeaError::bad_args(
+            "responseSpectrum: option \"spectrum\" must be an array of [T, Sa] pairs",
+        ));
+    }
+    let arr = js_sys::Array::from(&spectrum_js);
+    let mut spectrum = Vec::with_capacity(arr.length() as usize);
+    for (i, pair) in arr.iter().enumerate() {
+        if !js_sys::Array::is_array(&pair) {
+            return Err(FeaError::bad_args(format!(
+                "responseSpectrum: spectrum[{i}] must be a [T, Sa] pair (array of length 2)"
+            )));
+        }
+        let p = js_sys::Array::from(&pair);
+        if p.length() != 2 {
+            return Err(FeaError::bad_args(format!(
+                "responseSpectrum: spectrum[{i}] must be a [T, Sa] pair (length 2, got {})",
+                p.length()
+            )));
+        }
+        let t = p.get(0).as_f64().ok_or_else(|| {
+            FeaError::bad_args(format!(
+                "responseSpectrum: spectrum[{i}][0] (period T) must be a number"
+            ))
+        })?;
+        let sa = p.get(1).as_f64().ok_or_else(|| {
+            FeaError::bad_args(format!(
+                "responseSpectrum: spectrum[{i}][1] (spectral acceleration Sa) must be a number"
+            ))
+        })?;
+        if !t.is_finite() {
+            return Err(FeaError::NonFinite(format!(
+                "responseSpectrum: spectrum[{i}] T = {t}"
+            )));
+        }
+        if !sa.is_finite() {
+            return Err(FeaError::NonFinite(format!(
+                "responseSpectrum: spectrum[{i}] Sa = {sa}"
+            )));
+        }
+        spectrum.push((t, sa));
+    }
+    // direction（必填，0-based）
+    let dir_js = get_prop(v, "direction").ok_or_else(|| {
+        FeaError::bad_args(
+            "responseSpectrum: missing option \"direction\" (0-based dof index, e.g. 0 = ux)",
+        )
+    })?;
+    let dir_f = dir_js.as_f64().ok_or_else(|| {
+        FeaError::bad_args(
+            "responseSpectrum: option \"direction\" must be a non-negative integer (0-based dof index)",
+        )
+    })?;
+    if !dir_f.is_finite() {
+        return Err(FeaError::NonFinite(format!(
+            "responseSpectrum: direction = {dir_f}"
+        )));
+    }
+    if dir_f.fract() != 0.0 || dir_f < 0.0 || dir_f > 1e15 {
+        return Err(FeaError::bad_args(format!(
+            "responseSpectrum: direction must be a non-negative integer (0-based dof index), got {dir_f}"
+        )));
+    }
+    let direction = dir_f as usize;
+    // numModes（可选）
+    let num_modes = match get_prop(v, "numModes") {
+        None => None,
+        Some(x) => {
+            let f = x.as_f64().ok_or_else(|| {
+                FeaError::bad_args(
+                    "responseSpectrum: option \"numModes\" must be a positive integer",
+                )
+            })?;
+            if !f.is_finite() {
+                return Err(FeaError::NonFinite(format!(
+                    "responseSpectrum: numModes = {f}"
+                )));
+            }
+            if f.fract() != 0.0 || f < 1.0 || f > 1e15 {
+                return Err(FeaError::bad_args(format!(
+                    "responseSpectrum: numModes must be a positive integer, got {f}"
+                )));
+            }
+            Some(f as usize)
+        }
+    };
+    // combine（可选）
+    let combine = match get_prop(v, "combine") {
+        None => None,
+        Some(x) => {
+            let s = x.as_string().ok_or_else(|| {
+                FeaError::bad_args(
+                    "responseSpectrum: option \"combine\" must be \"SRSS\" or \"CQC\"",
+                )
+            })?;
+            match s.as_str() {
+                "SRSS" => Some(SpectrumCombine::Srss),
+                "CQC" => Some(SpectrumCombine::Cqc),
+                other => {
+                    return Err(FeaError::bad_args(format!(
+                        "responseSpectrum: unknown combine {other:?} (supported: \"SRSS\", \"CQC\")"
+                    )));
+                }
+            }
+        }
+    };
+    // damping（可选；范围在分析层校验）
+    let damping = match get_prop(v, "damping") {
+        None => None,
+        Some(x) => {
+            let f = x.as_f64().ok_or_else(|| {
+                FeaError::bad_args("responseSpectrum: option \"damping\" must be a number")
+            })?;
+            if !f.is_finite() {
+                return Err(FeaError::NonFinite(format!(
+                    "responseSpectrum: damping = {f}"
+                )));
+            }
+            Some(f)
+        }
+    };
+    Ok(ResponseSpectrumOptions {
+        spectrum,
+        direction,
+        num_modes,
+        combine,
+        damping,
+    })
+}
 
 /// 解析 `m.eigen(numModes?)` 的入参（M7-02）：缺省 / `undefined` / `null` → `1`；正整数字面量，
 /// 或 `{ numModes?: number }`（未知键 → `badArgs`）；非有限 → `nonFinite`；0 / 负数 / 小数 /

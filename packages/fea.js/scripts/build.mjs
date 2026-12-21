@@ -12,7 +12,7 @@
 // M5: 绑定复核 — node 入口补同构 `init()`（异步 no-op），d.ts 补 `init` 声明（浏览器入口加载 wasm）。
 // M6-03: WASM 插件运行时 `loadWasmPlugin(source, opts)`（uniaxial + element）、`addElement` 插件分派、
 //        d.ts `PluginElement` / `WasmPluginInfo`。
-// M7: `ArcLength` / `MinUnbalDispNorm` 静力积分器 + `Model.eigen()` 特征值/模态；M7-03: `BoucWen` / `Concrete04`。
+// M7: `ArcLength` / `MinUnbalDispNorm` 静力积分器 + `Model.eigen()` 特征值/模态；M7-03: `BoucWen` / `Concrete04`；M7-06: `Model.responseSpectrum()` 反应谱分析。
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -943,6 +943,8 @@ export declare class Model {
   rayleigh(opts: { alphaM?: number; betaK?: number; betaKinit?: number; betaKcomm?: number }): void;
   /** 特征值 / 模态分析：自由 dof 上 K φ = λ M φ（当前切线刚度 K + 节点/单元质量 M；不修改模型状态）。 */
   eigen(numModes?: number | { numModes?: number }): EigenResult;
+  /** 反应谱分析（基于 eigen 模态 + 设计反应谱 Sa(T) 分段线性插值 + SRSS/CQC 组合；不修改模型状态）。 */
+  responseSpectrum(opts: ResponseSpectrumOptions): ResponseSpectrumResult;
   uniformExcitation(opts: { direction: number | "ux" | "uy" | "uz"; series: LinearSeries | ConstantSeries | Path | Trig }): void;
   loadConst(opts?: { time?: number }): void;
   setTime(t: number): void;
@@ -1226,6 +1228,51 @@ export interface EigenResult {
   frequencies: number[];
   periods: number[];
   modeShapes: Float64Array[];
+}
+export type ResponseSpectrumCombine = "SRSS" | "CQC";
+export interface ResponseSpectrumOptions {
+  /** 设计反应谱点列 [T (s), Sa (m/s²)]：非空、有限、T >= 0 严格递增、Sa >= 0；分段线性；范围外取端点常值。 */
+  spectrum: Array<[number, number]>;
+  /** 地震方向：必填，0-based 每节点 dof 索引（ux=0, uy=1, rz=2；< ndf）。 */
+  direction: number;
+  /** 模态数；缺省/null → min(自由 dof 数, 6)；1..=自由 dof 数。 */
+  numModes?: number | null;
+  /** 组合方式；缺省/null → "SRSS"。 */
+  combine?: ResponseSpectrumCombine | null;
+  /** 阻尼比 ζ；缺省/null → 0.05；0 < ζ < 1；CQC 用（SRSS 下校验后忽略）。 */
+  damping?: number | null;
+}
+export interface ResponseSpectrumMode {
+  mode: number;
+  eigenvalue: number;
+  omega: number;
+  frequency: number;
+  period: number;
+  participationFactor: number;
+  effectiveModalMass: number;
+  massRatio: number;
+  spectralAccel: number;
+  spectralDisp: number;
+  spectralVel: number;
+  baseShear: number;
+}
+export interface ResponseSpectrumCombined {
+  /** 全 dof 组合位移（长度 = 节点数 × ndf；节点 tag 升序 × ndf；固定 dof = 0）。 */
+  displacements: Float64Array;
+  baseShear: number;
+  massRatioSum: number;
+  combine: ResponseSpectrumCombine;
+}
+export interface ResponseSpectrumResult {
+  numModes: number;
+  direction: number;
+  combine: ResponseSpectrumCombine;
+  damping: number;
+  totalMass: number;
+  modes: ResponseSpectrumMode[];
+  combined: ResponseSpectrumCombined;
+  /** 模态相关系数矩阵 ρ（CQC 为 Der Kiureghian 公式；SRSS 为单位阵）。 */
+  modeCorrelation: number[][];
 }
 export declare class Newmark {
   constructor(opts?: { gamma?: number; beta?: number });

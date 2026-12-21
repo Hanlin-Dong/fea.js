@@ -37,7 +37,7 @@ import { Model, Elastic, Truss } from "fea.js";
 
 | 类 | 构造 | 方法（v0.1） |
 |---|---|---|
-| `Model` | `new Model({ ndm: 1\|2\|3, ndf })` | `addNode(tag, ...coords) → Node` · `addElement(el) → el` · `rigidDiaphragm({ direction, master, nodes })`（静力）· `plainPattern(series?) → PlainPattern` · `addPattern(p)` · `analysis(type, cfg?) → Analysis` · `eigen(numModes?) → EigenResult` · `rayleigh(opts)` · `loadConst()` · `setTime(t)` · `reactions() → Float64Array` · `systemMatrix(opts?)` · `recorder(opts) → Recorder` · `toJSON() → string` · `Model.fromJSON(json) → Model` · `saveBinary() → Uint8Array` · `Model.loadBinary(bytes) → Model` · `node(tag) → Node` · `element(tag) → ElementRef` · `log()` · `dispose()` |
+| `Model` | `new Model({ ndm: 1\|2\|3, ndf })` | `addNode(tag, ...coords) → Node` · `addElement(el) → el` · `rigidDiaphragm({ direction, master, nodes })`（静力）· `plainPattern(series?) → PlainPattern` · `addPattern(p)` · `analysis(type, cfg?) → Analysis` · `eigen(numModes?) → EigenResult` · `responseSpectrum(opts) → ResponseSpectrumResult` · `rayleigh(opts)` · `loadConst()` · `setTime(t)` · `reactions() → Float64Array` · `systemMatrix(opts?)` · `recorder(opts) → Recorder` · `toJSON() → string` · `Model.fromJSON(json) → Model` · `saveBinary() → Uint8Array` · `Model.loadBinary(bytes) → Model` · `node(tag) → Node` · `element(tag) → ElementRef` · `log()` · `dispose()` |
 | `Analysis` | 由 `m.analysis()` 返回 | `run(n, {onStep}?) → Result` · `iterations() → number[]` · `testNorms() → number[]` · `time` · `loadFactor` |
 | `Result` | 由 `run()` 返回 | `{ ok: true, steps: n, iterations: number[], time: number }` |
 
@@ -283,6 +283,7 @@ console.log(n3.disp()[0], n3.accel()[0]);
 | `ops.eleForce(1)` | `el.force()` |
 | `ops.printA('-ret')` | `m.systemMatrix()` |
 | `ops.eigen(n)` | `m.eigen(n)` → `{ numModes, eigenvalues, frequencies, periods, modeShapes }`（当前切线 `K` + 质量 `M`；M-归一振型） |
+| `ops.responseSpectrumAnalysis(...)`（概念对应） | `m.responseSpectrum({ spectrum: [[T,Sa],...], direction, numModes?, combine?: "SRSS"\|"CQC", damping? })` → `{ numModes, direction, combine, damping, totalMass, modes[], combined{ displacements, baseShear, massRatioSum, combine }, modeCorrelation }`（单方向 0-based `direction`；仅 SRSS/CQC 位移+基底剪力；clean-room 公式，不兼容 OpenSees 命令语法） |
 
 ---
 
