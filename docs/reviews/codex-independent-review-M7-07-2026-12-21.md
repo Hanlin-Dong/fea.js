@@ -55,4 +55,4 @@
 
 - `cargo fmt --all -- --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓ · `cargo test --workspace` **483 passed / 0 failed / 2 ignored** · `pnpm test` **36 files / 261 tests** · examples **34/34** · `pnpm docs:build` ✓ · `site/` 无 `codex`/`审查`/`M[0-9]-`。
 - 宿主 release wasm raw **1,316,507 B** / gzip-9 **452,994 B**（预算 1,572,864 / 512,000 B；gzip 余量 59,006 B ≈11.5%）；`pnpm --filter feajs-web build` + `test:e2e` **11 passed**（2.9 min）。
-- 审查报告入库 `docs/reviews/codex-independent-review-M7-07-2026-12-21.md`；审查修订提交紧随 `46c2153`（见 `git log`）。
+- 审查报告入库 `docs/reviews/codex-independent-review-M7-07-2026-12-21.md`；审查修订提交 `101e4b9`（`M7-07 审查修订`，紧随 `46c2153`）。
