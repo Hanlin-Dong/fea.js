@@ -43,4 +43,4 @@
 
 - `cargo fmt --all -- --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓ · `cargo test --workspace` **500 passed / 0 failed / 2 ignored**（`m7_modal_damping.rs` 15 tests）· `pnpm test` **37 files / 271 tests** · examples **35/35**（`modal_damping.js` 46/46）· `pnpm docs:build` ✓ · `site/` 无 `codex`/`审查`/`M[0-9]-`。
 - 宿主 release wasm raw **1,327,053 B**（较 `aa5ac31` +271 B）/ gzip-9 **456,650 B**（+90 B；预算 1,572,864 / 512,000 B；余量 55,350 B ≈10.8%）；`pnpm --filter feajs-web build` + `test:e2e` **11 passed**。
-- 审查报告入库 `docs/reviews/codex-independent-review-M7-08-2026-12-22.md`；审查修订提交紧随 `aa5ac31`（见 `git log`）。
+- 审查报告入库 `docs/reviews/codex-independent-review-M7-08-2026-12-22.md`；审查修订提交 `deaa30b`（`M7-08 审查修订`，紧随 `aa5ac31`）。
