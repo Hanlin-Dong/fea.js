@@ -9,6 +9,13 @@
 > `recorders[{spec,times,values}]` 与 `envelopes[{spec,count,max,maxTime,min,minTime,absMax,absMaxTime}]`，恢复后续算与连续运行逐字节一致；
 > 旧快照缺这两个字段按空列表兼容；`uniformExcitation` 与自定义/插件对象仍 `unimplemented`。详见
 
+> **M7-09 更新（2026-12-22）**：`equalDOF` 与 `rigidLink("bar"|"beam")` 约束从「未实现」移入**支持**——JSON 顶层 `equalDofs`
+> `[{master, slave, dofs}]` / `rigidLinks` `[{type:"bar"|"beam", master, slave}]`（追加在 `diaphragms` 之后、`patterns` 之前）；
+> 二进制新增记录类型 `EqualDof` / `RigidLink`（tag = 序号，位于 `Diaphragm` 之后、`PlainPattern` 之前）；旧快照缺字段/缺记录按空列表兼容；
+> 恢复逐条走创建期校验（节点存在 / 自约束 / dof 范围与重复 / 同一从 dof 重复约束（含与隔板 / rigidLink 冲突）/ beam 的 ndf 要求）→ 畸形即 `badArgs`。
+> **`imposedMotion` 仍未实现、仍不支持快照**（本 schema 无该对象；`uniformExcitation` 仍 `unimplemented`）。详见 §4.9 与
+> [`docs/specs/M7-09-constraints-equal-dof-rigid-link.md`](M7-09-constraints-equal-dof-rigid-link.md)。
+>
 > **M7-08 更新（2026-12-22）**：会话启用 `modalDamping`（模态阻尼，`C = M Φ diag(2 ζ_i ω_i) Φᵀ M`）期间，`toJSON()` / `toBinary()` / `saveBinary()` 明确拒绝 → `unimplemented`（消息含 `modal damping`）；`clearModalDamping()` 后恢复；模态基（`Φ`/`ω`）不序列化、不新增快照字段（version 1 schema 不变）。
 > [`docs/specs/M7-07-recorders-snapshot.md`](M7-07-recorders-snapshot.md)。
 
@@ -60,6 +67,8 @@
     }
   ],
   "diaphragms": [{ "axis": 2, "master": 5, "slaves": [2, 3] }],
+  "equalDofs": [{ "master": 2, "slave": 4, "dofs": [0, 1] }],
+  "rigidLinks": [{ "type": "bar", "master": 4, "slave": 5 }],
   "patterns": [
     {
       "loadFactor": 1.0,
@@ -88,7 +97,7 @@
 
 约定：
 
-- **确定性排序**：`nodes` 按 tag 升序；`elements` 按 tag 升序；`diaphragms` 按添加顺序；`patterns` 按添加顺序；每对象字段顺序由 `feajs-api::model_io` 固定。`Model.fromJSON(m.toJSON()).toJSON() === m.toJSON()` 逐字节成立（空模型、单节点、pushover 中断、Newmark、TRBDF2、M4 线性均实测）。
+- **确定性排序**：`nodes` 按 tag 升序；`elements` 按 tag 升序；`diaphragms` / `equalDofs` / `rigidLinks` 按添加顺序；`patterns` 按添加顺序；每对象字段顺序由 `feajs-api::model_io` 固定。`Model.fromJSON(m.toJSON()).toJSON() === m.toJSON()` 逐字节成立（空模型、单节点、pushover 中断、Newmark、TRBDF2、M4 线性均实测）。
 - **单位与含义**：`mass/fixed/disp/reaction/vel/accel` 长度 = `ndf`；`coords` 长度 = `ndm`。`disp`/`vel`/`accel` 与 `*Commit` 分别是 trial / committed 状态；`reaction` 保留最近一次求解写入值（继续求解会被重算覆盖）。
 - **`rayleighK0` / `rayleighKc`**：`null` 或稀疏三元组数组 `[[row, col, value], …]`（Rayleigh `betaKinit`/`betaKcomm` 的切线缓存，跨 `run(1)` 调用保持）。恢复后继续时程与连续路径一致。
 - **`trbdf2`**：`{valid, parity(0|1), dt, prevU, prevV}`（TRBDF2 的奇偶与上两步历史；`valid=false` 表示尚未开始/被非 TRBDF2 步打断）。
@@ -204,6 +213,8 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 
 - `PlainPattern`：`loadFactor`（pattern 缩放因子）、`series`（见 §2）、`loads`（`[{node, values}]`，节点荷载与 `eleLoad` 折算后的等价节点荷载全部包含）、`frozen`（`loadConst` 冻结因子或 `null`）。
 - `diaphragms`：`[{axis, master, slaves}]`（`axis` 0-based：0=x、1=y、2=z 法向；恢复时经 `Domain::add_diaphragm` 重新校验同平面/去重/主从关系）。
+- `equalDofs`（M7-09）：`[{master, slave, dofs}]`；`dofs` 为 0-based 内部 dof 索引数组（非空、互异、每项 `< ndf`，按创建顺序保存）；恢复经 `Domain::add_equal_dof`（§4.9）。
+- `rigidLinks`（M7-09）：`[{type: "bar"|"beam", master, slave}]`；恢复经 `Domain::add_rigid_link`（§4.9）。
 - `time`、`nextElemTag`、`stamp`（`Domain.stamp` 单调计数，恢复后保持；避免拓扑缓存误判）。
 - `rayleigh`：`{alphaM, betaK, betaKinit, betaKcomm}`；`rayleighK0`/`rayleighKc` 稀疏三元组或 `null`。
 - `trbdf2`：`{valid, parity, dt, prevU, prevV}`。
@@ -211,7 +222,7 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 
 ### 4.6 Registry 路由
 
-- **解码路由表**（`feajs-api::model_io`）：`UNIAXIAL_TYPE_NAMES`（8）· `ND_TYPE_NAMES`（`ElasticIsotropic`）· `SECTION_TYPE_NAMES`（`FiberSection2D`）· `ELEMENT_TYPE_NAMES`（12，见 §4.4；与 `Element::type_name()` 一致）· `SERIES_TYPE_NAMES`（`Linear`, `Constant`, `Path`, `Trig`）；记录类型另有 `Node`、`Diaphragm`、`PlainPattern`、`Session`。
+- **解码路由表**（`feajs-api::model_io`）：`UNIAXIAL_TYPE_NAMES`（8）· `ND_TYPE_NAMES`（`ElasticIsotropic`）· `SECTION_TYPE_NAMES`（`FiberSection2D`）· `ELEMENT_TYPE_NAMES`（12，见 §4.4；与 `Element::type_name()` 一致）· `SERIES_TYPE_NAMES`（`Linear`, `Constant`, `Path`, `Trig`）；记录类型另有 `Node`、`Diaphragm`、`EqualDof`（M7-09）、`RigidLink`（M7-09）、`PlainPattern`、`Session`。
 - **入口**：`uniaxial_from_state` / `nd_from_state` / `section_from_state` / `element_from_state`（`pub` 导出）；通过 `StateValue` 的 `type` 字段查表，命中后构造同参数实例并调用 `restore_state` 回填状态；子对象（材料/截面/纤维材料）同样按 `type` 校验一致。
 - **未知类型**：消息含未知 `type_name` 与支持名单（`unknown type_name "X" (supported: …)`）；插件/JS class 的自定义对象在**序列化**侧即失败（`unimplemented`），不会写出无法读回的记录。
 
@@ -221,6 +232,8 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 - **`modalDamping` 生效**（`m.modalDamping({...})` / `Session::set_modal_damping`；`Session.modal_damping.is_some()`）→ 消息 `cannot serialize session with modal damping: modalDamping is not supported by save/restore (call clearModalDamping() before snapshot, then re-apply modalDamping after restore)`；`clearModalDamping()` 后恢复。
 - 非内置单轴/ND 材料、单元、截面、时间序列（`registerUniaxialMaterial` 的 JS 类、`loadWasmPlugin` 的 WASM 插件材料/单元、原生 dylib 插件材料、任何自定义 `impl Element/Section2D/TimeSeries`）。
 - 恢复跨进程/跨引擎后，用户需先重新注册同名 JS/插件材料，再加载快照？**不支持**：含插件/JS 材料的模型无法做快照（无状态字节协议）；请改用内置材料或自行保存外部状态。
+
+- **未实现的约束类对象不支持快照**：`imposedMotion`（支座运动激励）**尚未实现**；本 schema 无该对象（未来若实现需在此登记字段与校验；当前无静默丢弃路径）。
 
 ### 4.8 记录器 / 包络记录器（M7-07 新增支持）
 
@@ -237,6 +250,19 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 - **记录时长度变化策略**：创建期已按当前元素响应校验字段/分量；若运行中某步响应为 `None` 或长度不足，该步样本写 `NaN` 并继续（不改变步成功/失败语义；包络对 NaN 计 `count` 不参与极值），文档与测试固化。
 
 
+
+### 4.9 `equalDOF` / `rigidLink` 约束（M7-09 新增支持）
+
+| 对象 | 字段 | 说明 |
+|---|---|---|
+| `equalDofs[i]` | `master`, `slave`, `dofs` | 等自由度：从节点 `slave` 的 `dofs`（**0-based** 内部 dof 索引；非空、互异、每项 `< ndf`）与主节点 `master` 同号 dof 相等；`master != slave` 且两节点均须存在 |
+| `rigidLinks[i]` | `type`, `master`, `slave` | 刚性连接：`type` ∈ `"bar"`（从节点平动 `0..min(ndm, ndf)` = 主节点，转动不约束）/ `"beam"`（从节点全部 dof 按主节点刚体运动学：2D `ndm=2, ndf=3` / 3D `ndm=3, ndf=6`；其它组合含 `ndf=2` → `badArgs`）；`master != slave` 且两节点均须存在 |
+
+- **二进制记录**：`EqualDof`（`tag` = 序号、payload 同 `equalDofs[i]`）与 `RigidLink`（`tag` = 序号、payload 同 `rigidLinks[i]`）；写出顺序 `Diaphragm` → `EqualDof` → `RigidLink` → `PlainPattern` → `Session`；`tag` 必须等于序号（否则 `badArgs` `snapshot: equalDof record tag T must equal its index I` / `rigidLink record tag …`）。
+- **旧快照兼容**：缺 `equalDofs` / `rigidLinks` 字段（JSON）或无 `EqualDof` / `RigidLink` 记录（二进制）→ 空列表；字段存在时必须是数组（否则 `badArgs`）。
+- **恢复校验**（`fromJSON` / `fromJsonValue` / `fromBinary` / `loadBinary` 阶段即失败，统一 `badArgs`，含路径 `equalDofs[i]` / `rigidLinks[i]`）：键白名单（`master`/`slave`/`dofs`；`type`/`master`/`slave`）、缺字段、类型错（`dofs` 非整数 / 负数 / 非数组）、未知 `type`（消息 `unknown rigidLink type … (supported: bar, beam)`）；语义校验逐条走创建期 `Domain::add_equal_dof` / `add_rigid_link`：节点不存在、自约束、dof 越界 / 重复 / 空、同一从 dof 重复约束（`equalDOF` 之间、`equalDOF` ↔ `rigidLink`、与隔板从 dof 冲突）、`beam` 的 `(ndm, ndf)` 要求。恢复顺序 `diaphragms → equalDofs → rigidLinks`（冲突时错误落在后加入的条目上）。
+- **续算语义**：约束为主从变换（`u_full = T·u_retained`），随快照恢复后 `reactions()` / 位移 / 后续静力步与连续运行一致（多步静力中途快照 → 恢复 → 续算 `toJSON()` 逐字节相等）；时程 / `eigen` / `modalDamping` / `responseSpectrum` 遇恢复出的约束 → `unimplemented`（与隔板一致）；`uniformExcitation` 仍 `unimplemented`。
+- 详见 `docs/specs/M7-09-constraints-equal-dof-rigid-link.md` §5。
 
 ## 5. API 签名
 

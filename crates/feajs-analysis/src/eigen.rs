@@ -249,9 +249,9 @@ pub fn solve_eigen(domain: &mut Domain, num_modes: usize) -> Result<EigenResult,
     if num_modes == 0 {
         return Err(FeaError::bad_args("eigen: numModes must be >= 1"));
     }
-    if !domain.diaphragms.is_empty() {
+    if domain.has_constraints() {
         return Err(FeaError::Unimplemented(
-            "eigen with rigidDiaphragm is not supported".to_string(),
+            "eigen with rigidDiaphragm/equalDOF/rigidLink constraints is not supported".to_string(),
         ));
     }
     let ndf = domain.ndf;

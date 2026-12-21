@@ -101,6 +101,19 @@ const res = a.run(1);                    // 主从变换 K_r = Tᵀ K T, P_r = T
   `m.systemMatrix()` 仍返回**未凝聚**完整 `K`。**仅静力**：`transient` 与 `DisplacementControl` 遇隔板返回
   `unimplemented`。
 
+### 等自由度与刚性连接 `m.equalDOF` / `m.rigidLink` — 静力约束
+
+```js
+m.equalDOF(n2, n3, [1, 2, 3]);         // 从节点 n3 的 dof 1,2,3（1-based）= 主节点 n2 的同号 dof
+m.rigidLink("bar", n2, n3);            // 刚杆：从节点平动 = 主节点，转动不约束
+m.rigidLink("beam", n2, n3);           // 刚梁：2D ux_s = ux_m − Δy·rz_m、uy_s = uy_m + Δx·rz_m、rz_s = rz_m；3D u_s = u_m + θ_m × Δx、θ_s = θ_m
+```
+
+- `m.equalDOF(master, slave, dofs)`：`dofs` 为 **1-based** 整数数组（非空、每项 `1..=ndf`、不重复）；`master`/`slave` 真实 `Node` 句柄且 `master != slave`；缺失/非句柄/非数组/空/非整数/越界 → `badArgs`（消息含 `1-based`、`1..=ndf`）；`NaN`/±Infinity → `nonFinite`；节点不存在/自约束/重复 dof → `badArgs`。
+- `m.rigidLink(type, master, slave)`：`type` ∈ `"bar"`（平动相等、转动不约束）/ `"beam"`（全部 dof 按主节点小转动刚体运动学；仅 2D `ndm=2, ndf=3` 或 3D `ndm=3, ndf=6`，其它含 `ndf=2` → `badArgs`）。
+- **同一从 dof 只允许一条约束**：`equalDOF` 之间、`equalDOF` ↔ `rigidLink`、与 `rigidDiaphragm` 从 dof 双向冲突 → 创建期 `badArgs`（`already constrained`）；失败不改状态；主从链允许、环 → 求解期 `badArgs`（`cyclic`）；主 dof 固定 → 从 dof 约束为 0；从 dof 已固定 → 求解期 `badArgs`（`fixed (conflicting constraints)`）。
+- 支持范围与 `rigidDiaphragm` 相同：静力 `LoadControl` 全算法与 `MinUnbalDispNorm`；`DisplacementControl` / `ArcLength` / 时程（含 `run(0)`）/ `eigen` / `modalDamping` / `responseSpectrum` → `unimplemented`。`m.reactions()` 仍为全 dof `f_int − P`；快照保留 `equalDofs` / `rigidLinks`（旧快照缺字段按空列表兼容）。
+
 ## `DisplacementControl`
 
 ```js
@@ -144,8 +157,8 @@ const r = a.run(1);   // r.time = 荷载因子（越过峰值后可下降）；r
 - 算法**仅支持 `NewtonRaphson` / `ModifiedNewton`**（未指定时默认 `NewtonRaphson`；显式 `new Linear()` → `badArgs`）；
   新增的 `NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton` 与 `ArcLength` 组合在 `analysis(...)` 构造期
   即返回 `badArgs`（消息 `ArcLength supports only NewtonRaphson/ModifiedNewton`），不会静默输出违反
-  `‖Δu‖₂ = Δs` 的状态；**不支持** `rigidDiaphragm`（`unimplemented`）。
-- `run(0)` 仍校验 `step` / 算法 / `rigidDiaphragm`；合法参数下为空操作。
+  `‖Δu‖₂ = Δs` 的状态；**不支持** `rigidDiaphragm` / `equalDOF` / `rigidLink`（`unimplemented`）。
+- `run(0)` 仍校验 `step` / 算法 / 主从约束（`rigidDiaphragm` / `equalDOF` / `rigidLink`）；合法参数下为空操作。
 - 失败（无实根 / 不收敛 / 奇异）→ 退回上一收敛步（位移 / 材料 / `time`）并抛 `FeaError`，可换 `maxIter`
   或更小 `step` 继续。
 - 峰后 `toJSON()` / `saveBinary()` 快照保存方向状态；恢复后新建 `ArcLength` 继续沿原分支（旧快照缺方向字段时
@@ -183,7 +196,7 @@ a.run(15);   // 每步 t += Δλ；下一步 Δλ 按上一步迭代次数 k 自
   并让按迭代次数调整的步长放大下一步；此外它是**绝对位移尺度**判据，高刚度/小位移模型（如 `E=1e12`、默认
   `tol=1e-10` 实测 `‖Δu‖=2e-12` 但残差 `0.95`）也可能假收敛——建议按位移尺度收紧 `tol`（≤1e-9 或更小）并用残差诊断。
 - 自适应状态跨 `run(1)` 调用持久；新建 `analysis(...)` 重新从 `dlambda1` 开始；快照不保存自适应状态。
-- 支持 `rigidDiaphragm`；不收敛 / 奇异 → 回滚（位移 / 材料 / `time` 不变）并抛错；换更小 `dlambda1` 可继续。
+- 支持 `rigidDiaphragm` / `equalDOF` / `rigidLink`；不收敛 / 奇异 → 回滚（位移 / 材料 / `time` 不变）并抛错；换更小 `dlambda1` 可继续。
 
 ## 算法 `algorithm`
 
@@ -368,13 +381,14 @@ rs.modeCorrelation;        // number[][]：CQC 为 ρ 矩阵；SRSS 为单位阵
 | `m.analysis("transient", { dt: 0.1, integrator: { kind: "GeneralizedAlpha", rhoInf: 0.8 } })`（裸对象） | `badArgs`（五种瞬态积分器均须 `new` 实例；消息含 `instance`） |
 | `new ExplicitDifference({ any: 1 })` 等构造器未知键 / 一致质量（非对角）/ 自由 dof 零质量 / `betaK` 阻尼非零 | `badArgs`（消息含 `diagonal/lumped mass` / `mass` / `mass-proportional damping only`）；旋转集中质量梁 θ=0/π/4/0.3/1.2 通过 |
 | `ExplicitDifference` 超临界 `dt`（如 `ω = 10, dt = 0.3`） | 发散；至非有限 → `nonFinite`（`conditionally stable`）并回滚；`dt = 2/ω_max` 为中性稳定边界（有界交替/线性漂移） |
-| `m.rigidDiaphragm` 后 `analysis("transient").run(0)` / `run(1)` | `unimplemented`（`run(0)` 与 `run(1)` 一致；三种瞬态积分器均如此） |
+| `m.rigidDiaphragm` / `m.equalDOF` / `m.rigidLink` 后 `analysis("transient").run(0)` / `run(1)` | `unimplemented`（`run(0)` 与 `run(1)` 一致；五种瞬态积分器均如此） |
+| `m.equalDOF` / `m.rigidLink` 非法参数（缺失 / 非 Node 句柄 / `dofs` 非数组·空·非整数·越界 / 未知 `type` / 同一从 dof 重复 / `"beam"` 在 `ndf=2`） | `badArgs`（`dofs` 元素 `NaN`/±Infinity → `nonFinite`） |
 | `m.analysis("static", { integrator: new HHT() })` | `badArgs`（时程积分器不能用于静力） |
 | `m.rayleigh({ betaKinit: -1 })` | `badArgs` |
 | `m.modalDamping({ ratios: [] })` / 重复 mode / `ζ<0` / `ζ≥1` / `mode` 越界 / 未知键 / `ratios` 缺失 | `badArgs` |
 | `m.modalDamping({ ratios: [[0, NaN]] })` / `[[Infinity, 0.05]]` | `nonFinite` |
 | `m.modalDamping({ ratios: [[0, 0.05]] })`（`K` 非正定/机构、`M` 全零、无自由 dof） | `badArgs`（消息含 `not positive definite` 等） |
-| `m.modalDamping(...)` 含 `rigidDiaphragm` | `unimplemented`（消息含 `rigidDiaphragm`） |
+| `m.modalDamping(...)` 含 `rigidDiaphragm` / `equalDOF` / `rigidLink` | `unimplemented`（消息含 `rigidDiaphragm`） |
 | modal 生效时 `analysis("transient", { integrator: new ExplicitDifference() }).run(0)` / `run(1)` | `badArgs`（消息含 `ExplicitDifference does not support modal damping`；`m.rayleigh(...)` 后恢复） |
 | modal 生效时 `m.toJSON()` / `m.saveBinary()` | `unimplemented`（消息含 `modal damping`；`m.clearModalDamping()` 后恢复） |
 | `m.analysis("static", { solver: "nope" })` | `badArgs` |
@@ -388,7 +402,7 @@ rs.modeCorrelation;        // number[][]：CQC 为 ρ 矩阵；SRSS 为单位阵
 | `new ArcLength({ step: 0 })` / `{ step: NaN }` / 缺少 `step` | `badArgs` / `nonFinite` / `badArgs` |
 | `ArcLength` + `Linear` 算法 / 仅 `ConstantSeries` / 无荷载 / `Path` 冻结段 | `badArgs` |
 | `ArcLength` + `NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton` | `badArgs`（`analysis` 构造期 / `run(0)` / `run(1)` 均拒绝：`ArcLength supports only NewtonRaphson/ModifiedNewton`） |
-| `ArcLength` + `rigidDiaphragm` | `unimplemented`（`run(0)` 也校验） |
+| `ArcLength` + `rigidDiaphragm` / `equalDOF` / `rigidLink` | `unimplemented`（`run(0)` 也校验） |
 | `new MinUnbalDispNorm({})` / `dlambda1: 0` / `Jd: 0` 或小数 / `minLambda <= 0` / `minLambda > maxLambda` | `badArgs` |
 | `MinUnbalDispNorm` 参数为 `NaN`/`Inf` | `nonFinite` |
 | `MinUnbalDispNorm` + `Linear` 算法 | `badArgs`（`analysis` 构造期 / `run(0)` / `run(1)` 均拒绝） |

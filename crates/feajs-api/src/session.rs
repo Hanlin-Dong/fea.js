@@ -13,8 +13,8 @@ use feajs_analysis::{
     TransientIntegrator, Trbdf2State,
 };
 use feajs_core::{
-    Domain, ElemCtx, Element, FeaError, FxHashMap, Linear, NDMaterial, Params, Registry, Section2D,
-    StressForm, Tag, TimeSeries, UniaxialMaterial, Vector,
+    Domain, ElemCtx, Element, FeaError, FxHashMap, Linear, NDMaterial, Params, Registry,
+    RigidLinkKind, Section2D, StressForm, Tag, TimeSeries, UniaxialMaterial, Vector,
 };
 use feajs_elements::{
     check_brick_geometry, check_quad_geometry, check_shell_geometry, check_ssp_brick_geometry,
@@ -1033,6 +1033,40 @@ impl Session {
         self.domain.add_diaphragm(direction - 1, master, nodes)
     }
 
+    /// 等自由度约束（M7-09，静力）：从节点 `slave` 的 `dofs`（**0-based** 内部 dof 索引）
+    /// 与主节点 `master` 的同号 dof 相等（`u_slave[d] = u_master[d]`）。
+    /// 校验见 [`Domain::add_equal_dof`]（全部 `badArgs`、失败不改状态）：节点存在、
+    /// `master != slave`、`dofs` 非空 / 每项 `< ndf` / 不重复、同一从 dof 未被既有约束占用。
+    /// 与 `rigidDiaphragm` 共用主从变换 `u_full = T·u_retained`（静力 `LoadControl` 全路径 +
+    /// `MinUnbalDispNorm`）；`DisplacementControl` / `ArcLength` / 时程 / `eigen` / `modalDamping` /
+    /// `responseSpectrum` 遇约束 → `unimplemented`。
+    pub fn equal_dof(&mut self, master: Tag, slave: Tag, dofs: &[usize]) -> Result<(), FeaError> {
+        self.domain.add_equal_dof(master, slave, dofs)
+    }
+
+    /// 刚性连接约束（M7-09，静力）：`kind` = `RigidLinkKind::Bar`（从节点平动 = 主节点，转动自由）
+    /// 或 `RigidLinkKind::Beam`（从节点全部 dof 按主节点刚体运动学：2D `ndm=2, ndf=3` /
+    /// 3D `ndm=3, ndf=6`）。校验见 [`Domain::add_rigid_link`]（全部 `badArgs`、失败不改状态）。
+    /// 支持范围与 `equal_dof` 相同。
+    pub fn rigid_link(
+        &mut self,
+        kind: RigidLinkKind,
+        master: Tag,
+        slave: Tag,
+    ) -> Result<(), FeaError> {
+        self.domain.add_rigid_link(kind, master, slave)
+    }
+
+    /// 已创建的 `equalDOF` 约束条数（M7-09；测试/查询用）。
+    pub fn equal_dof_count(&self) -> usize {
+        self.domain.equal_dofs.len()
+    }
+
+    /// 已创建的 `rigidLink` 约束条数（M7-09；测试/查询用）。
+    pub fn rigid_link_count(&self) -> usize {
+        self.domain.rigid_links.len()
+    }
+
     /// 新建一个 Plain 荷载模式（默认时间序列 `Linear{factor:1}`），返回其下标。
     pub fn plain_pattern(&mut self) -> usize {
         self.plain_pattern_with(Box::new(Linear::default()))
@@ -1699,10 +1733,11 @@ impl Session {
                 "ExplicitDifference does not support modal damping (use Newmark / HHT / TRBDF2 / GeneralizedAlpha, or clearModalDamping)",
             ));
         }
-        // M7-05 审查修订：`run(0)` 与 `run(n)` 一致先检查 rigidDiaphragm（三种积分器均 `unimplemented`）。
-        if !self.domain.diaphragms.is_empty() {
+        // M7-05 审查修订：`run(0)` 与 `run(n)` 一致先检查主从约束（隔板 / M7-09 equalDOF / rigidLink；
+        // 各积分器均 `unimplemented`）。
+        if self.domain.has_constraints() {
             return Err(FeaError::Unimplemented(
-                "transient analysis with rigidDiaphragm is not supported (static LoadControl only)"
+                "transient analysis with rigidDiaphragm/equalDOF/rigidLink constraints is not supported (static LoadControl only)"
                     .to_string(),
             ));
         }
@@ -2045,9 +2080,9 @@ impl Session {
                 self.time
             )));
         }
-        if !self.domain.diaphragms.is_empty() {
+        if self.domain.has_constraints() {
             return Err(FeaError::Unimplemented(
-                "ArcLength with rigidDiaphragm is not supported (use LoadControl or DisplacementControl)"
+                "ArcLength with rigidDiaphragm/equalDOF/rigidLink constraints is not supported (use LoadControl or DisplacementControl)"
                     .to_string(),
             ));
         }

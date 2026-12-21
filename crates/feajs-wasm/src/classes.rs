@@ -16,8 +16,8 @@ use feajs_api::{
     ElementField, Envelope, ExplicitDifference as CoreExplicitDifference,
     GeneralizedAlpha as CoreGeneralizedAlpha, GeneralizedAlphaOptions, Hht as CoreHht,
     IntegrationRule, Integrator, Linear3D as CoreLinear3D, Newmark as CoreNewmark, NodeResponse,
-    Rayleigh as CoreRayleigh, RecorderSpec, ResponseSpectrumOptions, RunStats, Session,
-    SpectrumCombine, StressForm, TransientIntegrator,
+    Rayleigh as CoreRayleigh, RecorderSpec, ResponseSpectrumOptions, RigidLinkKind, RunStats,
+    Session, SpectrumCombine, StressForm, TransientIntegrator,
 };
 use feajs_core::{
     params_from_pairs, Constant as CoreConstant, FeaError, Linear as CoreLinear, NDMaterial,
@@ -499,6 +499,150 @@ impl Model {
         self.inner
             .borrow_mut()
             .rigid_diaphragm(direction, master, &tags)
+            .map_err(to_js_err)
+    }
+
+    /// `m.equalDOF(masterNode, slaveNode, dofs) → void`（M7-09；`dofs` 为 **1-based** 整数数组，
+    /// 非空、每项在 `1..=ndf`；从节点这些 dof 与主节点同号 dof 相等）。
+    /// - 缺失 / 非 Node 句柄 / 非数组 / 空 / 非数 / 非整数 / 越界 → FeaError("badArgs")；
+    /// - `NaN` / `±Infinity` → FeaError("nonFinite")（与 `fix`/`nodalLoad` 的 dof 解析一致）；
+    /// - 语义校验（节点存在 / 自约束 / 重复 dof / 同一从 dof 重复约束）由 Rust 侧 `Domain::add_equal_dof`。
+    #[wasm_bindgen(js_name = equalDOF)]
+    pub fn equal_dof(
+        &self,
+        master: Option<JsValue>,
+        slave: Option<JsValue>,
+        dofs: Option<JsValue>,
+    ) -> Result<(), JsValue> {
+        let master_js = match master {
+            Some(v) if !v.is_undefined() && !v.is_null() => v,
+            _ => {
+                return Err(to_js_err(FeaError::bad_args(
+                    "equalDOF: master node is required (1st argument must be a Node handle)",
+                )))
+            }
+        };
+        let slave_js = match slave {
+            Some(v) if !v.is_undefined() && !v.is_null() => v,
+            _ => {
+                return Err(to_js_err(FeaError::bad_args(
+                    "equalDOF: slave node is required (2nd argument must be a Node handle)",
+                )))
+            }
+        };
+        let dofs_js = match dofs {
+            Some(v) if !v.is_undefined() && !v.is_null() => v,
+            _ => {
+                return Err(to_js_err(FeaError::bad_args(
+                    "equalDOF: dofs is required (3rd argument must be an array of 1-based dof indices, e.g. [1, 2])",
+                )))
+            }
+        };
+        let master = node_tag_from(&master_js, "equalDOF: master").map_err(to_js_err)?;
+        let slave = node_tag_from(&slave_js, "equalDOF: slave").map_err(to_js_err)?;
+        if !js_sys::Array::is_array(&dofs_js) {
+            return Err(to_js_err(FeaError::bad_args(
+                "equalDOF: dofs must be an array of 1-based dof indices (e.g. [1, 2])",
+            )));
+        }
+        let arr = js_sys::Array::from(&dofs_js);
+        if arr.length() == 0 {
+            return Err(to_js_err(FeaError::bad_args(
+                "equalDOF: dofs must contain at least one 1-based dof index",
+            )));
+        }
+        let ndf = self.inner.borrow().domain.ndf;
+        let mut zero_based: Vec<usize> = Vec::with_capacity(arr.length() as usize);
+        for (i, x) in arr.iter().enumerate() {
+            let f = match x.as_f64() {
+                Some(f) => f,
+                None => {
+                    return Err(to_js_err(FeaError::bad_args(format!(
+                    "equalDOF: dofs[{i}] must be a 1-based integer dof index in 1..={ndf} (got {})",
+                    if x.is_string() {
+                        "a string"
+                    } else {
+                        "a non-number"
+                    }
+                ))))
+                }
+            };
+            if !f.is_finite() {
+                return Err(to_js_err(FeaError::NonFinite(format!(
+                    "equalDOF: dofs[{i}] = {f}"
+                ))));
+            }
+            if f.fract() != 0.0 || f < 1.0 || f > ndf as f64 {
+                return Err(to_js_err(FeaError::bad_args(format!(
+                    "equalDOF: dofs[{i}] = {f} must be a 1-based integer dof index in 1..={ndf}"
+                ))));
+            }
+            zero_based.push(f as usize - 1);
+        }
+        self.inner
+            .borrow_mut()
+            .equal_dof(master, slave, &zero_based)
+            .map_err(to_js_err)
+    }
+
+    /// `m.rigidLink("bar" | "beam", masterNode, slaveNode) → void`（M7-09）
+    /// - `"bar"`：从节点全部平动 dof = 主节点，转动不约束；
+    /// - `"beam"`：从节点全部 dof 按主节点刚体运动学（2D `ndm=2, ndf=3`；3D `ndm=3, ndf=6`；
+    ///   `ndf=2` → FeaError("badArgs")）；
+    /// - 类型非字符串 / 未知字符串 / 缺失参数 / 非 Node 句柄 → FeaError("badArgs")。
+    #[wasm_bindgen(js_name = rigidLink)]
+    pub fn rigid_link(
+        &self,
+        kind: Option<JsValue>,
+        master: Option<JsValue>,
+        slave: Option<JsValue>,
+    ) -> Result<(), JsValue> {
+        let kind_js = match kind {
+            Some(v) if !v.is_undefined() && !v.is_null() => v,
+            _ => {
+                return Err(to_js_err(FeaError::bad_args(
+                    "rigidLink: type is required (1st argument must be \"bar\" or \"beam\")",
+                )))
+            }
+        };
+        let ty = match kind_js.as_string() {
+            Some(s) => s,
+            None => {
+                return Err(to_js_err(FeaError::bad_args(
+                    "rigidLink: type must be the string \"bar\" or \"beam\"",
+                )))
+            }
+        };
+        let kind = match ty.as_str() {
+            "bar" => RigidLinkKind::Bar,
+            "beam" => RigidLinkKind::Beam,
+            other => {
+                return Err(to_js_err(FeaError::bad_args(format!(
+                    "rigidLink: unknown type {other:?} (expected \"bar\" or \"beam\")"
+                ))))
+            }
+        };
+        let master_js = match master {
+            Some(v) if !v.is_undefined() && !v.is_null() => v,
+            _ => {
+                return Err(to_js_err(FeaError::bad_args(
+                    "rigidLink: master node is required (2nd argument must be a Node handle)",
+                )))
+            }
+        };
+        let slave_js = match slave {
+            Some(v) if !v.is_undefined() && !v.is_null() => v,
+            _ => {
+                return Err(to_js_err(FeaError::bad_args(
+                    "rigidLink: slave node is required (3rd argument must be a Node handle)",
+                )))
+            }
+        };
+        let master = node_tag_from(&master_js, "rigidLink: master").map_err(to_js_err)?;
+        let slave = node_tag_from(&slave_js, "rigidLink: slave").map_err(to_js_err)?;
+        self.inner
+            .borrow_mut()
+            .rigid_link(kind, master, slave)
             .map_err(to_js_err)
     }
 

@@ -23,6 +23,61 @@ pub struct Diaphragm {
     pub slaves: Vec<Tag>,
 }
 
+/// 等自由度约束（M7-09）：从节点 `slave` 的内部 dof `dofs[k]`（0-based）与主节点 `master`
+/// 的同号 dof 相等（`u_slave[d] = u_master[d]`）。`dofs` 非空、互异、按调用顺序保存（每项 `< ndf`）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EqualDof {
+    /// 主节点 tag。
+    pub master: Tag,
+    /// 从节点 tag（≠ `master`）。
+    pub slave: Tag,
+    /// 被约束的 dof 索引（0-based，非空、互异、`< ndf`）。
+    pub dofs: Vec<usize>,
+}
+
+/// 刚性连接类型（M7-09）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RigidLinkKind {
+    /// 刚杆（`"bar"`）：从节点全部**平动** dof 等于主节点（`0..min(ndm, ndf)`），转动不约束。
+    Bar,
+    /// 刚梁（`"beam"`）：从节点全部 dof 按主节点刚体运动学（小转动）确定：
+    /// 2D（`ndm=2, ndf=3`）`ux_s = ux_m − Δy·rz_m`、`uy_s = uy_m + Δx·rz_m`、`rz_s = rz_m`；
+    /// 3D（`ndm=3, ndf=6`）`u_s = u_m + θ_m × Δx`、`θ_s = θ_m`。
+    Beam,
+}
+
+/// 刚性连接约束（M7-09）：从节点 `slave` 的若干 dof 由主节点 `master` 的刚体运动学确定
+/// （见 [`RigidLinkKind`]）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RigidLink {
+    /// 连接类型（刚杆 / 刚梁）。
+    pub kind: RigidLinkKind,
+    /// 主节点 tag。
+    pub master: Tag,
+    /// 从节点 tag（≠ `master`）。
+    pub slave: Tag,
+}
+
+/// 刚性隔板从节点被约束的内部 dof（0-based）：axis 0（yz 平面）→ `uy,uz,rx`；
+/// axis 1（xz 平面）→ `ux,uz,ry`；axis 2（xy 平面）→ `ux,uy,rz`。
+pub fn diaphragm_slave_dofs(axis: usize) -> &'static [usize] {
+    match axis {
+        0 => &[1, 2, 3],
+        1 => &[0, 2, 4],
+        _ => &[0, 1, 5],
+    }
+}
+
+/// 刚性连接从节点被约束的内部 dof（0-based）：
+/// - `Bar`：平动 `0..min(ndm, ndf)`（2D → `ux,uy`；3D → `ux,uy,uz`；`ndf=2` → `ux,uy`），不约束转动；
+/// - `Beam`：全部 `0..ndf`（2D `ndf=3` / 3D `ndf=6`，由创建校验保证）。
+pub fn rigid_link_slave_dofs(kind: RigidLinkKind, ndm: usize, ndf: usize) -> Vec<usize> {
+    match kind {
+        RigidLinkKind::Bar => (0..ndm.min(ndf)).collect(),
+        RigidLinkKind::Beam => (0..ndf).collect(),
+    }
+}
+
 pub struct Domain {
     pub ndm: usize,
     pub ndf: usize,
@@ -31,7 +86,11 @@ pub struct Domain {
     pub elements: BTreeMap<Tag, Box<dyn Element>>,
     /// 刚性隔板约束（M4-03；静力求解用主从变换）。
     pub diaphragms: Vec<Diaphragm>,
-    /// 结构改动计数（增删节点/单元/隔板约束 → +1）。
+    /// 等自由度约束（M7-09；静力求解与隔板共用主从变换）。
+    pub equal_dofs: Vec<EqualDof>,
+    /// 刚性连接约束（M7-09；静力求解与隔板共用主从变换）。
+    pub rigid_links: Vec<RigidLink>,
+    /// 结构改动计数（增删节点/单元/约束 → +1）。
     pub stamp: u64,
 }
 
@@ -47,6 +106,8 @@ impl Clone for Domain {
                 .map(|(&tag, el)| (tag, el.clone_box()))
                 .collect(),
             diaphragms: self.diaphragms.clone(),
+            equal_dofs: self.equal_dofs.clone(),
+            rigid_links: self.rigid_links.clone(),
             stamp: self.stamp,
         }
     }
@@ -66,8 +127,17 @@ impl Domain {
             nodes: NodeMap::default(),
             elements: BTreeMap::new(),
             diaphragms: Vec::new(),
+            equal_dofs: Vec::new(),
+            rigid_links: Vec::new(),
             stamp: 0,
         })
+    }
+
+    /// 是否存在任何主从约束（刚性隔板 / 等自由度 / 刚性连接，M7-09）：
+    /// 静力求解据此路由到主从变换 `u_full = T·u_retained`（`K_r = TᵀKT`、`P_r = TᵀP`）；
+    /// 时程 / 特征值 / 模态阻尼 / 反应谱据此返回 `unimplemented`。
+    pub fn has_constraints(&self) -> bool {
+        !self.diaphragms.is_empty() || !self.equal_dofs.is_empty() || !self.rigid_links.is_empty()
     }
 
     /// 添加节点。重复 tag → `badArgs`；坐标非有限 → `nonFinite`；长度≠ndm → `badArgs`。
@@ -166,6 +236,8 @@ impl Domain {
                     )));
                 }
             }
+            // M7-09：隔板从节点被约束的 dof 不得已被 equalDOF / rigidLink 占用（同一从 dof 重复约束）
+            self.ensure_slave_dofs_free("rigidDiaphragm", s, diaphragm_slave_dofs(axis))?;
             let n = self.node(s)?;
             if n.coords.len() < 3 {
                 return Err(FeaError::bad_args(format!(
@@ -197,6 +269,153 @@ impl Domain {
             axis,
             master,
             slaves: slaves.to_vec(),
+        });
+        self.stamp += 1;
+        Ok(())
+    }
+
+    /// 节点 `tag` 作为从节点已被某条约束（刚性隔板 / equalDOF / rigidLink）占用的内部 dof
+    /// （0-based，升序去重）。创建新约束的「同一从 dof 不得重复约束」检测用。
+    pub fn constrained_slave_dofs(&self, tag: Tag) -> Vec<usize> {
+        let mut out: Vec<usize> = Vec::new();
+        for d in &self.diaphragms {
+            if d.slaves.contains(&tag) {
+                out.extend_from_slice(diaphragm_slave_dofs(d.axis));
+            }
+        }
+        for e in &self.equal_dofs {
+            if e.slave == tag {
+                out.extend_from_slice(&e.dofs);
+            }
+        }
+        for r in &self.rigid_links {
+            if r.slave == tag {
+                out.extend(rigid_link_slave_dofs(r.kind, self.ndm, self.ndf));
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// 创建校验：`slave` 的 `dofs` 中任一项已被既有约束占用 → `badArgs`（消息含原因）。
+    fn ensure_slave_dofs_free(
+        &self,
+        what: &str,
+        slave: Tag,
+        dofs: &[usize],
+    ) -> Result<(), FeaError> {
+        let used = self.constrained_slave_dofs(slave);
+        for &d in dofs {
+            if used.contains(&d) {
+                return Err(FeaError::bad_args(format!(
+                    "{what}: slave node {slave} dof {d} (0-based) is already constrained by another constraint (rigidDiaphragm/equalDOF/rigidLink): the same slave dof may be constrained only once"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// 创建校验：节点必须存在（M7-09 新约束：缺失 → `badArgs`，消息含 tag 与角色）。
+    fn require_constraint_node(&self, what: &str, role: &str, tag: Tag) -> Result<(), FeaError> {
+        if !self.nodes.contains_key(&tag) {
+            return Err(FeaError::bad_args(format!(
+                "{what}: {role} node {tag} does not exist"
+            )));
+        }
+        Ok(())
+    }
+
+    /// 添加等自由度约束（M7-09）：从节点 `slave` 的内部 dof `dofs`（0-based）与主节点 `master`
+    /// 的同号 dof 相等。创建校验（全部 `badArgs`，失败不改状态）：
+    /// - `master` / `slave` 节点存在且 `master != slave`（自约束拒绝）；
+    /// - `dofs` 非空、每项 `< ndf`、同一调用内不重复；
+    /// - `slave` 的这些 dof 未被既有约束（`rigidDiaphragm` / `equalDOF` / `rigidLink`）占用
+    ///   —— 同一从 dof 只允许被一条约束约束；
+    /// - 主从链（`A ← B ← C`）允许、环在求解期由主从变换检测 → `badArgs`；主 dof 被固定时
+    ///   从 dof 约束为 0（与隔板一致）；从 dof 已固定 → 求解期 `badArgs`（与隔板一致）。
+    ///
+    /// 成功写入并令 `stamp += 1`。
+    pub fn add_equal_dof(
+        &mut self,
+        master: Tag,
+        slave: Tag,
+        dofs: &[usize],
+    ) -> Result<(), FeaError> {
+        let what = "equalDOF";
+        self.require_constraint_node(what, "master", master)?;
+        self.require_constraint_node(what, "slave", slave)?;
+        if master == slave {
+            return Err(FeaError::bad_args(format!(
+                "{what}: master node {master} cannot be its own slave (self-constraint)"
+            )));
+        }
+        if dofs.is_empty() {
+            return Err(FeaError::bad_args(format!(
+                "{what}: requires at least one dof (0-based dof indices)"
+            )));
+        }
+        for (i, &d) in dofs.iter().enumerate() {
+            if d >= self.ndf {
+                return Err(FeaError::bad_args(format!(
+                    "{what}: dof index {d} (0-based) out of range for ndf={}",
+                    self.ndf
+                )));
+            }
+            if dofs[..i].contains(&d) {
+                return Err(FeaError::bad_args(format!(
+                    "{what}: duplicate dof index {d} (0-based) in the same call"
+                )));
+            }
+        }
+        self.ensure_slave_dofs_free(what, slave, dofs)?;
+        self.equal_dofs.push(EqualDof {
+            master,
+            slave,
+            dofs: dofs.to_vec(),
+        });
+        self.stamp += 1;
+        Ok(())
+    }
+
+    /// 添加刚性连接约束（M7-09）：见 [`RigidLinkKind`]。创建校验（全部 `badArgs`，失败不改状态）：
+    /// - `master` / `slave` 节点存在且 `master != slave`；
+    /// - `Beam` 需要转动 dof：2D `ndm=2, ndf=3`（`rz`）或 3D `ndm=3, ndf=6`（`rx,ry,rz`）；
+    ///   `ndf=2`（无转动）或其它组合 → `badArgs`；`Bar` 对任意 `ndm/ndf` 合法（只约束平动）；
+    /// - `slave` 被约束的 dof（`Bar`：平动；`Beam`：全部 dof）未被既有约束占用。
+    ///
+    /// 成功写入并令 `stamp += 1`。
+    pub fn add_rigid_link(
+        &mut self,
+        kind: RigidLinkKind,
+        master: Tag,
+        slave: Tag,
+    ) -> Result<(), FeaError> {
+        let what = match kind {
+            RigidLinkKind::Bar => "rigidLink(\"bar\")",
+            RigidLinkKind::Beam => "rigidLink(\"beam\")",
+        };
+        self.require_constraint_node(what, "master", master)?;
+        self.require_constraint_node(what, "slave", slave)?;
+        if master == slave {
+            return Err(FeaError::bad_args(format!(
+                "{what}: master node {master} cannot be its own slave (self-constraint)"
+            )));
+        }
+        if kind == RigidLinkKind::Beam
+            && !((self.ndm == 2 && self.ndf == 3) || (self.ndm == 3 && self.ndf == 6))
+        {
+            return Err(FeaError::bad_args(format!(
+                "{what} requires rotational dofs: ndm=2, ndf=3 (2D, rz) or ndm=3, ndf=6 (3D, rx/ry/rz); model has ndm={}, ndf={}",
+                self.ndm, self.ndf
+            )));
+        }
+        let dofs = rigid_link_slave_dofs(kind, self.ndm, self.ndf);
+        self.ensure_slave_dofs_free(what, slave, &dofs)?;
+        self.rigid_links.push(RigidLink {
+            kind,
+            master,
+            slave,
         });
         self.stamp += 1;
         Ok(())
@@ -296,5 +515,84 @@ mod tests {
                 tag: 99
             })
         ));
+    }
+
+    #[test]
+    fn constraint_storage_helpers_and_dof_sets() {
+        // 空域：无约束
+        let mut d = Domain::new(2, 3).unwrap();
+        assert!(!d.has_constraints());
+        d.add_node(1, vec![0.0, 0.0]).unwrap();
+        d.add_node(2, vec![0.0, 10.0]).unwrap();
+        d.add_node(3, vec![2.0, 10.0]).unwrap();
+
+        // rigidLink 从 dof 表：bar = 平动 0..min(ndm, ndf)；beam = 全部 dof
+        assert_eq!(
+            rigid_link_slave_dofs(RigidLinkKind::Bar, 2, 3),
+            vec![0usize, 1]
+        );
+        assert_eq!(rigid_link_slave_dofs(RigidLinkKind::Bar, 2, 2), vec![0, 1]);
+        assert_eq!(
+            rigid_link_slave_dofs(RigidLinkKind::Bar, 3, 6),
+            vec![0, 1, 2]
+        );
+        assert_eq!(
+            rigid_link_slave_dofs(RigidLinkKind::Beam, 2, 3),
+            vec![0, 1, 2]
+        );
+        assert_eq!(
+            rigid_link_slave_dofs(RigidLinkKind::Beam, 3, 6),
+            vec![0, 1, 2, 3, 4, 5]
+        );
+        // 隔板从 dof：axis 0 → {1,2,3}；1 → {0,2,4}；2 → {0,1,5}
+        assert_eq!(diaphragm_slave_dofs(0), &[1, 2, 3]);
+        assert_eq!(diaphragm_slave_dofs(1), &[0, 2, 4]);
+        assert_eq!(diaphragm_slave_dofs(2), &[0, 1, 5]);
+
+        let stamp0 = d.stamp;
+        d.add_equal_dof(1, 2, &[0]).unwrap();
+        assert!(d.has_constraints());
+        assert_eq!(d.stamp, stamp0 + 1);
+        assert_eq!(d.constrained_slave_dofs(2), vec![0]);
+        assert_eq!(d.constrained_slave_dofs(1), Vec::<usize>::new());
+
+        // 失败不改状态（计数 / stamp / 约束表）
+        let stamp1 = d.stamp;
+        for e in [
+            d.add_equal_dof(1, 2, &[0]),
+            d.add_equal_dof(1, 2, &[]),
+            d.add_equal_dof(1, 2, &[3]),
+            d.add_equal_dof(1, 1, &[1]),
+            d.add_equal_dof(99, 2, &[1]),
+            d.add_rigid_link(RigidLinkKind::Bar, 1, 2),
+            d.add_rigid_link(RigidLinkKind::Beam, 2, 2),
+        ] {
+            assert!(matches!(e, Err(FeaError::BadArgs(_))), "unexpected: {e:?}");
+        }
+        assert_eq!(d.stamp, stamp1);
+        assert_eq!(d.equal_dofs.len(), 1);
+        assert!(d.rigid_links.is_empty());
+
+        // rigidLink 写入与从 dof 占用（bar 只占平动 → rz 可再被 equalDOF）
+        d.add_rigid_link(RigidLinkKind::Bar, 1, 3).unwrap();
+        assert_eq!(d.constrained_slave_dofs(3), vec![0, 1]);
+        d.add_rigid_link(RigidLinkKind::Beam, 1, 2).unwrap_err(); // 2 的平动已被占
+        assert_eq!(d.rigid_links.len(), 1);
+        assert_eq!(d.rigid_links[0].kind, RigidLinkKind::Bar);
+        assert_eq!(d.rigid_links[0].master, 1);
+        assert_eq!(d.rigid_links[0].slave, 3);
+
+        // Domain::clone 同步复制约束表
+        let c = d.clone();
+        assert_eq!(c.equal_dofs, d.equal_dofs);
+        assert_eq!(c.rigid_links, d.rigid_links);
+        assert!(c.has_constraints());
+        // 只有 rigidLink 的域也 has_constraints
+        let mut r = Domain::new(2, 3).unwrap();
+        r.add_node(1, vec![0.0, 0.0]).unwrap();
+        r.add_node(2, vec![0.0, 1.0]).unwrap();
+        assert!(!r.has_constraints());
+        r.add_rigid_link(RigidLinkKind::Bar, 1, 2).unwrap();
+        assert!(r.has_constraints());
     }
 }

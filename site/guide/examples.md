@@ -36,6 +36,7 @@
 | `advanced_algorithms.js` | 收敛算法对照：Concrete01 软化下 `NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton` vs `NewtonRaphson`；BoucWen 大应变 `KrylovNewton` 9 次 < Newton 10 次（`maxIter=9` 回滚）；`ArcLength` 仅支持 `NewtonRaphson`/`ModifiedNewton`（2-DOF 约束误差 ≤`1e-12`） |
 | `modal_analysis.js` | 模态分析：`m.eigen(3)` 悬臂梁前 3 阶频率 / 振型（Euler–Bernoulli 对照、残差/正交性）+ 屈服前后切线频率变化 |
 | `modal_damping.js` | 模态阻尼 `m.modalDamping({ ratios })`：`C = M Φ diag(2 ζ_i ω_i) Φᵀ M`；2-DOF 解析隔离/衰减/O(dt²)、与 Rayleigh 等价（四积分器）、GA 首步 `a0` 与反力、互斥/快照拒绝/显式拒绝、悬臂梁一致质量、Steel01 屈服后重新定基 |
+| `constraints_equal_dof_rigid_link.js` | 主从约束 `m.equalDOF(master, slave, dofs)`（1-based dofs）与 `m.rigidLink("bar" \| "beam", master, slave)`：1D 串联/主固定/链、2D 全 dof vs 部分 dof、3D 双柱、bar 转动自由与从节点荷载传递、beam 2D 偏心杠杆项 / 3D 刚体运动学、P-Delta、校验错误与不支持路径（时程/特征值/位移控制 → `unimplemented`）、快照往返与续算 |
 
 ## 示例 A：`Steel01` 单杆拉伸 + Newton 迭代
 

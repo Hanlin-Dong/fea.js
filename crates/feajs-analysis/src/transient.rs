@@ -501,9 +501,9 @@ struct Scratch {
 impl TransientContext {
     /// 由当前 `domain` 建立分段上下文（装配一次质量矩阵 `M`、自由 dof 映射、单元 dof 映射）。
     pub fn new(domain: &mut Domain) -> Result<Self, FeaError> {
-        if !domain.diaphragms.is_empty() {
+        if domain.has_constraints() {
             return Err(FeaError::Unimplemented(
-                "transient analysis with rigidDiaphragm is not supported (static LoadControl only)"
+                "transient analysis with rigidDiaphragm/equalDOF/rigidLink constraints is not supported (static LoadControl only)"
                     .to_string(),
             ));
         }

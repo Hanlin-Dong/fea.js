@@ -39,6 +39,7 @@
 | [`transient_integrators.js`](transient_integrators.js) | **M7-05** · 时程积分器：SDOF 自由振动 `Newmark` / `GeneralizedAlpha(ρ∞=1, 0.8, 0)` / `ExplicitDifference` 解析误差、能量漂移与 `ρ∞=0` 高频耗散；阶跃受迫解析；2-DOF 链 + Rayleigh 4 项 `GA(ρ∞=1)` vs Newmark；显式稳定 `dt=0.05` / 超临界 `dt=0.3` 爆炸 / 一致质量、`betaK`、零质量 `badArgs` 拒绝（`16/16 checks`） | —（解析/交叉验证） | —（解析） |
 | [`recorders_snapshot.js`](recorders_snapshot.js) | **M7-07** · recorder 单元字段/分量与快照保留历史：2D 悬臂梁 `ElasticBeamColumn2D`（节点 disp/reaction、`axialForce`、`basicForce`/`basicDeformation` 分量 + Envelope）与 2D `FourNodeQuad`（`stress`/`strain` 分量 + Envelope）；连续 4 步 vs 第 2 步 `toJSON`/`saveBinary` 恢复续 2 步逐字节一致、记录与查询逐位一致、包络与历史一致（`35/35 checks`） | `tests/js/m7_recorders.test.ts` | —（与连续路径/查询对照） |
 | [`modal_damping.js`](modal_damping.js) | **M7-08** · `modalDamping({ ratios: [[mode, zeta], ...] })`（`C = M Φ diag(2 ζ_i ω_i) Φᵀ M`）：2-DOF 链解析（模态隔离 `max|q_其他|≈1e-14`、衰减包络、O(dt²) 误差比 4.000）+ 与 Rayleigh 2 参数等价（Newmark / HHT / TRBDF2 / GA(ρ∞=0.8/1)，max diff ≤2.2e-12）+ 四积分器衰减/iterations/norms + `run(1)` 循环 vs `run(n)`（差 0）+ GA 首步 `a0 = M⁻¹(P0 − C v0 − f_int(u0))` 与反力含 `C v` + 互斥/`clearModalDamping`/快照拒绝/Explicit 拒绝/错误码 + 悬臂梁一致质量 + Steel01 屈服后重新 `modalDamping`（新切线 `ω=√10`，与 `αM=2ζ√10` 等价）；`46/46 checks` | `tests/js/m7_modal_damping.test.ts` | —（解析 / Rayleigh 等价 / 独立参考） |
+| [`constraints_equal_dof_rigid_link.js`](constraints_equal_dof_rigid_link.js) | **M7-09** · `equalDOF` 与 `rigidLink("bar"` / `"beam")`：equalDOF 1D 串联/主固定/链 + 2D 全 dof（`4PH³/(39EI)=0.0061538`）vs 部分 dof（`7PH³/(48EI)=0.00875`）+ 3D 双柱轴向并联；rigidLink bar 平动相等 + 转动独立（`rz2=−0.00075` / `rz3=+0.0015`）+ 从节点加载传递 + 反力平衡；beam 2D 偏心杠杆项（`ux2=0.0191667`、`ux3=0.0221667`、`uy3=−0.006`）+ 3D 刚体运动学 `u_s = u_m + θ_m × Δx` + 静力等效荷载对照；P-Delta `ux = 3/8.2`；校验错误（1-based / `NaN` → nonFinite / 冲突 / `beam+ndf=2`）与不支持路径（transient / eigen / DC → `unimplemented`）；快照往返/续算逐字节 + 旧快照兼容 + 畸形 `badArgs`；`35/35 checks` | `tests/js/m7_constraints.test.ts` | —（解析 / 刚体运动学 / 静力等效） |
 
 ## 运行
 
@@ -81,6 +82,7 @@ node examples/advanced_algorithms.js
 node examples/transient_integrators.js
 node examples/recorders_snapshot.js
 node examples/modal_damping.js
+node examples/constraints_equal_dof_rigid_link.js
 ```
 
 ## 预期输出
@@ -610,4 +612,52 @@ $ node examples/modal_damping.js
 OK: M7-08 modal damping example complete (46/46 checks).
 ```
 
-共 **35** 个示例（全部 `node examples/*.js` 可跑；`save_restore_pushover.js` 退出码 0 且末行 `PASS`）。
+```text
+$ node examples/constraints_equal_dof_rigid_link.js
+1) equalDOF 1D：串联 / 主节点固定 / 链
+  [ok] equalDOF u2 = u3 = P/k = 0.06 — u2 = u3 = 0.06
+  [ok] 单元 2–3 零轴力、单元 1–2 = P
+  [ok] reactions()：R = [−30, +30(master), −30(slave)]
+  [ok] 主从约束力平衡：ΣR = −ΣP = −30
+  [ok] 主节点固定 → u2 = 0、u3 = PL/EA = 0.06
+  [ok] 链 2←3←4：u2 = u3 = u4 = 0.06
+2) equalDOF 2D 全 dof vs 部分 dof；3D 双柱
+  [ok] 2D 全 dof [1,2,3]：ux2 = ux3 = 4PH³/(39EI) = 0.0061538、rz2 = rz3 = −0.00023077
+  [ok] 2D 部分 dof [1]：ux = 7PH³/(48EI) = 0.00875、rz2 = −0.00075、rz3 = +0.000375
+  [ok] 全 dof 绑定更刚（0.00615 < 0.00875）
+  [ok] 3D 轴向并联：uz2 = uz4 = −VH/(2EA) = −0.01
+  [ok] 3D 反力：R1z = R3z = +5、R2z = −5、R4z = +5，ΣRz = +10 = −ΣPz
+3) rigidLink('bar')：平动相等、转动自由、荷载传递
+  [ok] bar：ux3 = ux2 = 27/5400 = 0.005、uy 相等
+  [ok] bar：转动不约束 → rz2 = −0.00075、rz3 = +0.0015（各自独立）
+  [ok] 从节点荷载传到主节点：ux = 0.025、uy = −0.0075、rz2 = −0.00375
+  [ok] 从节点约束力 R3 = (−15, +6)、主节点 R2 = (+15, −6)、支座 R1 = (−15, +6)
+  [ok] ΣFx = −15、ΣFy = +6（总支座反力平衡外载）
+4) rigidLink('beam')：2D 偏心杠杆项 / 3D 刚体运动学
+  [ok] beam 2D：主节点 ux2 = 0.0191667、rz2 = −0.003（含等效端弯矩 −e2·P）
+  [ok] beam 2D 杠杆项：ux3 = ux2 − Δy·rz2 = 0.0221667、uy3 = uy2 + Δx·rz2 = −0.006、rz3 = rz2
+  [ok] beam 2D 反力：R3x = −10、对原点 ΣMz = +110
+  [ok] beam 3D：u_s = u_m + θ_m × Δx（三分量非零杠杆项）
+  [ok] beam 3D：θ_s = θ_m
+  [ok] beam 3D：主节点位移 == 无约束模型施加静力等效荷载 (F, M + Δ×F)
+5) P-Delta 几何刚度 + equalDOF
+  [ok] P-Delta + equalDOF：ux = 3.0/(3EI/H³ + N/H) = 3/8.2 = 0.36585… — ux = 0.365853659
+  [ok] P-Delta + equalDOF 与无约束同模型逐分量一致
+6) 校验错误（1-based dofs / NaN / 冲突）与不支持路径
+  [ok] dofs 1-based：0 越界 → badArgs（消息含 1-based）
+  [ok] dofs NaN → nonFinite
+  [ok] 同一从 dof 重复约束（equalDOF 撞 bar）→ badArgs
+  [ok] rigidLink('beam') 在 ndf=2（无转动）→ badArgs
+  [ok] transient run(0) → unimplemented（消息含 rigidDiaphragm/equalDOF/rigidLink）
+7) 快照：往返 / 续算 / 旧快照兼容
+  [ok] toJSON 保留 equalDofs / rigidLinks
+  [ok] fromJSON(toJSON) 逐字节一致 + 反力一致
+  [ok] saveBinary/loadBinary 往返（字节与 JSON 均一致）
+  [ok] 多步静力中途快照 → JSON/二进制恢复续算 == 连续运行
+  [ok] 旧快照（无 equalDofs/rigidLinks 字段）兼容 → 空约束列表
+  [ok] 畸形快照（rigidLink 未知 type）→ badArgs
+
+OK: M7-09 equalDOF / rigidLink example complete (35/35 checks).
+```
+
+共 **36** 个示例（全部 `node examples/*.js` 可跑；`save_restore_pushover.js` 退出码 0 且末行 `PASS`）。

@@ -16,6 +16,7 @@ new Model({ ndm, ndf })
 - `Truss` 只用前 `ndm` 个平动 dof（所以要求 `ndf >= ndm`）。
 - **壳单元 `ShellMITC4`** 要求 `ndm = 3, ndf = 6`（每节点 `[ux, uy, uz, rx, ry, rz]`）；壳截面用 `ElasticMembranePlateSection({ E, nu, h })`。
 - **刚性隔板 `m.rigidDiaphragm({ direction, master, nodes })`** 同样要求 `ndm = 3, ndf = 6`；约束同平面主从节点的面内平动与绕法向转动（见 [api-analysis](api-analysis.md)）。
+- **等自由度 `m.equalDOF(master, slave, dofs)` 与刚性连接 `m.rigidLink("bar" | "beam", master, slave)`**（**M7-09**）对任意合法 `ndm/ndf` 生效（`"beam"` 仅 `ndm = 2, ndf = 3` 或 `ndm = 3, ndf = 6`）；与隔板共用同一主从变换 `u_full = T·u_retained`，支持范围同为静力 `LoadControl` 全算法与 `MinUnbalDispNorm`（见 [api-analysis](api-analysis.md) 与 [api-model](api-model.md)）。
 
 **dof 名字**：`"ux" "uy" "uz" "rx" "ry" "rz"`（哪些名字可用取决于模型的 `ndm`/`ndf`，例如 2D 框架 `ndf=3` 用 `"rz"`）；也接受 **1-based 数字**（`1 == "ux"`）；`"all"` = 全部 `ndf` 个 dof。`nodalLoad` 的 `fx/fy/fz/mx/my/mz` 同理（`mz` 在 `ndm=2, ndf=3` 里映射到 `rz`）。
 

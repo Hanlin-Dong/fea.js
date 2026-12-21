@@ -24,8 +24,8 @@ pub use feajs_analysis::{
     ResponseSpectrumResult, RunStats, SpectrumCombine, TransientIntegrator, Trbdf2, Trbdf2State,
 };
 
-// 时间序列（M1 静力用）
-pub use feajs_core::{Constant, Linear, Path, StateValue, TimeSeries, Trig};
+// 时间序列（M1 静力用）与约束类型（M7-09）
+pub use feajs_core::{Constant, Linear, Path, RigidLinkKind, StateValue, TimeSeries, Trig};
 
 // 梁积分规则（M2-04）与 2D/3D 连续体单元（M4）与壳（M4-03）
 pub use feajs_core::{NDMaterial, Params, Registry, StressForm};

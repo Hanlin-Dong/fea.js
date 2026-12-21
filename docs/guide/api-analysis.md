@@ -160,9 +160,9 @@ const r = a.run(1);   // r.time = 荷载因子（越过峰值后可下降）；r
   `new Linear()` → `badArgs`，在 `analysis(...)` 构造期即报错）。**M7-04 四种新算法（`NewtonLineSearch` /
   `Broyden` / `BFGS` / `KrylovNewton`）+ `ArcLength` → `badArgs`**（`analysis` 构造期 / Rust `run(0)` 均拒绝，
   消息 `ArcLength supports only NewtonRaphson/ModifiedNewton`）：既有预测-校正路径逐步解约束二次方程，
-  多 DOF 下严格保持 `‖Δu‖₂ = Δs`；**不支持** `rigidDiaphragm`（`unimplemented`）。
+  多 DOF 下严格保持 `‖Δu‖₂ = Δs`；**不支持** `rigidDiaphragm` / `equalDOF` / `rigidLink`（`unimplemented`）。
 - 极限点附近若切线恰为数值零，求解可能报 `singular`（用有限 `Δs` 采样通常可越过，如 1-DOF `Δs=0.003`）。
-- `run(0)` 仍校验 `step` / 算法 / `rigidDiaphragm`（错误码同 `run(1)`）；合法参数下为空操作。
+- `run(0)` 仍校验 `step` / 算法 / 主从约束（`rigidDiaphragm` / `equalDOF` / `rigidLink`）（错误码同 `run(1)`）；合法参数下为空操作。
 - 失败（无实根 / `maxIter` 不足 / 奇异）→ 回滚到上一收敛步（位移 / 材料 / `time` / 方向状态）→
   `convergence` / `singular`；可换 `maxIter` 或更小 `step` 继续（方向延续保留）。
 - 峰后 `toJSON()` / `saveBinary()` 快照会保存方向状态 `arcLengthPrevDu`；恢复后新建 `ArcLength` 继续沿原分支
@@ -199,7 +199,7 @@ a.run(15);   // 每步 t += Δλ；下一步 Δλ 按上一步迭代次数 k 自
 - **注意 `NormDispIncr` 判据**：判据是位移增量 `‖Δu‖₂ < tol` 而非残差；`tol` 过松或 `ModifiedNewton` 复用旧切线时
   可能出现「增量小但残差大」的假收敛，并让基于迭代次数的自适应步长放大下一步。建议收紧 `tol`（如 `1e-9` 或更小）；
   强非线性/自动化分析可改用有残差判据的 `ArcLength`。
-- 支持 `rigidDiaphragm`（复用既有隔板 Newton 路径）；快照不保存自适应 `Δλ` 状态（恢复后从 `dlambda1` 开始）。
+- 支持 `rigidDiaphragm` / `equalDOF` / `rigidLink`（复用既有隔板 Newton 路径）；快照不保存自适应 `Δλ` 状态（恢复后从 `dlambda1` 开始）。
 - 不收敛 / 奇异 → 回滚（位移 / 材料 / `time` 不变）→ `convergence` / `singular`；换更小 `dlambda1` 可继续。
 - 示例：`examples/arc_length_pushover.js` 第 3 节（上升段自适应步 + `Δλ` 打印）。
 
@@ -269,6 +269,21 @@ const res = a.run(1);                     // 主从变换 K_r = Tᵀ K T, P_r = 
 - **不支持**：`analysis("transient", …)` 遇隔板 → 运行返回 `unimplemented`（消息含 `rigidDiaphragm`）；
   `DisplacementControl` 遇隔板 → `unimplemented`（消息含 `DisplacementControl`）；不做 `Plain` 处理器忽略约束的兼容。
 
+### 等自由度与刚性连接 `m.equalDOF` / `m.rigidLink` — 静力约束（**M7-09**）
+
+```js
+m.equalDOF(n2, n3, [1, 2, 3]);         // 从节点 n3 的 dof 1,2,3（1-based）= 主节点 n2 的同号 dof
+m.rigidLink("bar", n2, n3);            // 刚杆：从节点平动 = 主节点，转动不约束
+m.rigidLink("beam", n2, n3);           // 刚梁：2D ux_s = ux_m − Δy·rz_m、uy_s = uy_m + Δx·rz_m、rz_s = rz_m；3D u_s = u_m + θ_m × Δx、θ_s = θ_m
+const res = m.analysis("static", {}).run(1);   // 与隔板同一主从变换 K_r = TᵀKT、P_r = TᵀP、u = T u_r
+```
+
+- **`m.equalDOF(master, slave, dofs)`**：`dofs` 为 **1-based** 整数数组（非空、每项 `1..=ndf`、同一调用内不重复）；`master` / `slave` 真实 `Node` 句柄、`master != slave`。错误：缺失 / 非句柄 / 非数组 / 空 / 非数 / 字符串 / 非整数 / 越界 → `badArgs`（消息含 `1-based`、`1..=ndf`）；`NaN`/`±Infinity` → `nonFinite`；节点不存在 / 自约束 / 重复 dof → `badArgs`。
+- **`m.rigidLink(type, master, slave)`**：`type` ∈ `"bar"` / `"beam"`（非字符串 / 未知 → `badArgs`）；`"beam"` 仅 `ndm=2, ndf=3`（2D）或 `ndm=3, ndf=6`（3D），其它（含 `ndf=2` 无转动、`(3,3)`）→ `badArgs`；`"bar"` 对任意合法 `(ndm, ndf)` 生效（平动 `ux,uy` / `ux,uy,uz` / `ux,uy`，转动不约束）。
+- **同一从 dof 只允许一条约束**：`equalDOF` 之间、`equalDOF` ↔ `rigidLink`、与 `rigidDiaphragm` 的从 dof **双向**冲突 → 创建期 `badArgs`（消息含 `already constrained`）；不同从 dof / 不同从节点可分别约束；主节点可同时是另一约束的从节点（链 `A←B←C`，由 `resolve` 递归展开）；环 → 求解期 `badArgs`（消息含 `cyclic`）；主 dof 固定 → 从 dof 约束为 0；从 dof 已固定 → 求解期 `badArgs`（消息含 `fixed (conflicting constraints)`）；失败调用不改状态。
+- **支持范围（与 `rigidDiaphragm` 同集合）**：静力 `LoadControl`（`Linear` / `NewtonRaphson` / `ModifiedNewton` / 四种新算法）与 `MinUnbalDispNorm`；`DisplacementControl` / `ArcLength` / 全部时程积分器（含 `run(0)`）/ `eigen` / `modalDamping` / `responseSpectrum` → `unimplemented`（消息含 `rigidDiaphragm/equalDOF/rigidLink`）。
+- `m.reactions()` 仍为全部 dof 的 `f_int − P`（从 dof 与主节点被约束方向为约束力，总反力平衡外载）；`m.systemMatrix()` 仍为未凝聚完整 `K`；副本 `toJSON()` 增 `equalDofs` / `rigidLinks`（旧快照缺字段按空列表兼容，畸形恢复 → `badArgs`）；示例 `examples/constraints_equal_dof_rigid_link.js`。
+
 ## 读结果（成功 `run` 之后）
 
 ```js
@@ -285,7 +300,7 @@ m.systemMatrix();       // { n, values, rowIndices, colIndices } 全局切线刚
 ```
 
 - `m.reactions()`：长度 = `节点数 × ndf`；顺序 = 节点 tag 升序 × `[ux, uy, (uz), rx, …]`。
-  固定 dof 上 = 支座反力；自由 dof 上 ≈ 0（数值误差 ~1e-14）。有 `rigidDiaphragm` 时全部 dof 仍为
+  固定 dof 上 = 支座反力；自由 dof 上 ≈ 0（数值误差 ~1e-14）。有主从约束（`rigidDiaphragm` / `equalDOF` / `rigidLink`）时全部 dof 仍为
   `f_int − P`：从节点受约束 dof 上为约束反力，主节点对应 dof 为从节点约束力之和（自平衡）；总反力仍满足平衡。
 - 平衡检查：`Σ reactions + Σ applied loads = 0`。
 
@@ -442,7 +457,10 @@ const kvals = new Float64Array(kbuf, 8, nnz);
 | `m.modalDamping({ ratios: [] })` / 重复 mode / `ζ<0` / `ζ≥1` / `mode` 越界 / 未知键 / `ratios` 缺失 | `badArgs` |
 | `m.modalDamping({ ratios: [[0, NaN]] })` / `[[Infinity, 0.05]]` | `nonFinite` |
 | `m.modalDamping({ ratios: [[0, 0.05]] })`（`K` 非正定/机构、`M` 全零、无自由 dof） | `badArgs`（消息含 `not positive definite` 等） |
-| `m.modalDamping(...)` 含 `rigidDiaphragm` | `unimplemented`（消息含 `rigidDiaphragm`） |
+| `m.modalDamping(...)` 含 `rigidDiaphragm` / `equalDOF` / `rigidLink` | `unimplemented`（消息含 `rigidDiaphragm`） |
+| `m.equalDOF` / `m.rigidLink` 校验（节点不存在 / 自约束 / `dofs` 空 / 越界 / 重复 / 同一从 dof 重复（含与隔板）/ `"beam"` 非 `(2,3)`/`(3,6)`） | `badArgs`（失败不改状态）；JS `dofs` 非数组/非整数/越界/字符串 → `badArgs`，`NaN`/±Inf → `nonFinite` |
+| 约束模型上 `DisplacementControl` / `ArcLength` / `transient`（含 `run(0)`）/ `eigen` / `modalDamping` / `responseSpectrum` | `unimplemented`（消息含 `rigidDiaphragm/equalDOF/rigidLink`） |
+| 约束环（`equalDOF` / `rigidLink` 互相主从成环）/ 从 dof 已固定 | `badArgs`（求解期；消息含 `cyclic` / `fixed (conflicting constraints)`） |
 | modal 生效时 `analysis("transient", { integrator: new ExplicitDifference() }).run(0)` / `run(1)` | `badArgs`（消息含 `ExplicitDifference does not support modal damping`；`m.rayleigh(...)` 后恢复） |
 | modal 生效时 `m.toJSON()` / `m.saveBinary()` | `unimplemented`（消息含 `modal damping`；`m.clearModalDamping()` 后恢复） |
 | `m.analysis("static", { dt: 0.1 })` | `badArgs`（`dt` 只用于 transient） |
@@ -459,7 +477,7 @@ const kvals = new Float64Array(kbuf, 8, nnz);
 | `new ArcLength({ step: 0 })` / `step: NaN` / 缺少 `step` / 未知键 | `badArgs` / `nonFinite` / `badArgs` / `badArgs` |
 | `ArcLength` + `Linear` 算法 / 仅 `ConstantSeries`（`dP/dt=0`）/ 无荷载 / `Path` 冻结段 | `badArgs` |
 | `ArcLength` + `NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton` | `badArgs`（`analysis` 构造期 / `run(0)` / `run(1)` 均拒绝：`ArcLength supports only NewtonRaphson/ModifiedNewton`） |
-| `ArcLength` + `rigidDiaphragm` | `unimplemented`（`run(0)` 也校验） |
+| `ArcLength` + `rigidDiaphragm` / `equalDOF` / `rigidLink` | `unimplemented`（`run(0)` 也校验） |
 | `ArcLength` 不收敛 / 无实根 / 奇异 | `convergence` / `singular`（回滚） |
 | `new MinUnbalDispNorm({})` / `dlambda1: 0` / `Jd: 0` 或小数 / `minLambda <= 0` / `minLambda > maxLambda` | `badArgs` |
 | `dlambda1` / `minLambda` / `maxLambda` / `Jd` 为 `NaN`/`Inf` | `nonFinite` |

@@ -12,6 +12,8 @@
 //!   "elements": [{ "type": "Truss", "tag": 1, "i": 1, "j": 2, "A": 1.0, "rho": 0.0,
 //!                  "consistent": false, "material": {...}, "state": {...} }],
 //!   "diaphragms": [{ "axis": 2, "master": 1, "slaves": [2, 3] }],
+//!   "equalDofs": [{ "master": 1, "slave": 2, "dofs": [0, 1] }],
+//!   "rigidLinks": [{ "type": "bar" | "beam", "master": 1, "slave": 2 }],
 //!   "patterns": [{ "loadFactor": 1.0, "series": { "type": "Linear", "factor": 1.0 },
 //!                  "loads": [{ "node": 2, "values": [1.0, 0.0, 0.0] }], "frozen": null }],
 //!   "rayleigh": { ... },
@@ -33,7 +35,8 @@
 //! 帧格式见 [`feajs_io::snapshot`]（魔数 `FEAJSNAP`、版本 1、头 48 B、
 //! 逐对象记录 `(type_name, tag, state_bytes)`、FNV-1a-32 校验和；全部 LE）。
 //! 记录顺序：`Node`（tag 升序）→ 各内置单元（类型名 = `Element::type_name()`，tag 升序）→
-//! `Diaphragm`（序号）→ `PlainPattern`（序号）→ `Session`（tag 0，含 rayleigh/k0/kc/trbdf2/arcLengthPrevDu）。
+//! `Diaphragm`（序号）→ `EqualDof`（序号）→ `RigidLink`（序号）→ `PlainPattern`（序号）→
+//! `Session`（tag 0，含 rayleigh/k0/kc/trbdf2/arcLengthPrevDu/recorders/envelopes）。
 //!
 //! ## 支持矩阵（version 1）
 //! - 节点全部字段（coords/mass/fixed/disp/dispCommit/reaction/vel/accel/velCommit/accelCommit）；
@@ -44,7 +47,10 @@
 //! - 单元 12 种：`Truss` `ElasticBeamColumn2D` `ElasticBeamColumn3D` `DispBeamColumn2D`
 //!   `ForceBeamColumn2D` `ZeroLengthSection` `FourNodeQuad` `Tri31` `SSPquad` `Brick` `SSPbrick` `ShellMITC4`；
 //! - 模式：`PlainPattern`（`Linear`/`Constant`/`Path`/`Trig` 时间序列、全部节点荷载条目、`frozen`）；
-//! - 隔板 `Domain.diaphragms`、`time`、`next_elem_tag`、`Domain.stamp`、Rayleigh 4 系数、
+//! - 隔板 `Domain.diaphragms`、`equalDOF`（`equalDofs`：`{master, slave, dofs}`，`dofs` 为 0-based 内部
+//!   dof 索引数组）与 `rigidLink`（`rigidLinks`：`{type: "bar"|"beam", master, slave}`）（M7-09；旧快照缺这
+//!   两个字段按空列表兼容；恢复时逐条走创建校验 → 畸形即 `badArgs`）；
+//!   `time`、`next_elem_tag`、`Domain.stamp`、Rayleigh 4 系数、
 //!   `rayleigh_k0/kc` 切线缓存、`Trbdf2State`（奇偶/`dt`/`prev_u`/`prev_v`）、
 //!   `arcLengthPrevDu`（`ArcLength` 跨步方向延续；自由 dof 缩减向量，恢复后峰后续算沿原分支）；
 //! - 记录器与包络记录器（M7-07）：`spec`（`node{node,dof,response}` / `element{element,field,component}`；
@@ -63,8 +69,8 @@ use std::collections::HashSet;
 use std::path::Path as FsPath;
 
 use feajs_core::{
-    Constant, Element, FeaError, Linear, NDMaterial, Node, Path as CorePath, Section2D, StateValue,
-    StressForm, Tag, TimeSeries, Trig, UniaxialMaterial,
+    Constant, Element, FeaError, Linear, NDMaterial, Node, Path as CorePath, RigidLinkKind,
+    Section2D, StateValue, StressForm, Tag, TimeSeries, Trig, UniaxialMaterial,
 };
 use feajs_elements::{
     Brick, DispBeamColumn2D, ElasticBeamColumn2D, ElasticBeamColumn3D, ElasticMembranePlateSection,
@@ -531,6 +537,70 @@ fn diaphragm_state(d: &feajs_core::Diaphragm) -> StateValue {
         ("master", StateValue::int(d.master as i64)),
         ("slaves", tags_state(&d.slaves)),
     ])
+}
+
+fn equal_dof_state(e: &feajs_core::EqualDof) -> StateValue {
+    StateValue::obj(vec![
+        ("master", StateValue::int(e.master as i64)),
+        ("slave", StateValue::int(e.slave as i64)),
+        (
+            "dofs",
+            StateValue::Arr(e.dofs.iter().map(|&d| StateValue::uint(d)).collect()),
+        ),
+    ])
+}
+
+fn rigid_link_state(r: &feajs_core::RigidLink) -> StateValue {
+    StateValue::obj(vec![
+        (
+            "type",
+            StateValue::str(match r.kind {
+                RigidLinkKind::Bar => "bar",
+                RigidLinkKind::Beam => "beam",
+            }),
+        ),
+        ("master", StateValue::int(r.master as i64)),
+        ("slave", StateValue::int(r.slave as i64)),
+    ])
+}
+
+/// 校验并读取一条 `equalDofs[i]`：`{master, slave, dofs}`（严格键白名单；`dofs` 每项为非负整数）；
+/// 结构与类型错误 → `badArgs`；语义校验（节点存在 / 自约束 / 范围 / 重复 / 冲突）由
+/// [`feajs_core::Domain::add_equal_dof`] 完成。
+fn equal_dof_from_state(sv: &StateValue, what: &str) -> Result<(Tag, Tag, Vec<usize>), FeaError> {
+    sv.as_obj(what)?;
+    sv.check_known_keys(what, &["master", "slave", "dofs"])?;
+    let master = sv.req_i32("master").map_err(|e| add_ctx(e, what))?;
+    let slave = sv.req_i32("slave").map_err(|e| add_ctx(e, what))?;
+    let arr = sv.req_arr("dofs").map_err(|e| add_ctx(e, what))?;
+    let mut dofs = Vec::with_capacity(arr.len());
+    for (k, dv) in arr.iter().enumerate() {
+        dofs.push(dv.to_usize(&format!("{what}.dofs[{k}]"))?);
+    }
+    Ok((master, slave, dofs))
+}
+
+/// 校验并读取一条 `rigidLinks[i]`：`{type: "bar"|"beam", master, slave}`（严格键白名单；未知
+/// `type` → `badArgs`）；语义校验由 [`feajs_core::Domain::add_rigid_link`] 完成（含 beam 的 ndf 要求）。
+fn rigid_link_from_state(
+    sv: &StateValue,
+    what: &str,
+) -> Result<(RigidLinkKind, Tag, Tag), FeaError> {
+    sv.as_obj(what)?;
+    sv.check_known_keys(what, &["type", "master", "slave"])?;
+    let ty = sv.req_str("type").map_err(|e| add_ctx(e, what))?;
+    let kind = match ty {
+        "bar" => RigidLinkKind::Bar,
+        "beam" => RigidLinkKind::Beam,
+        other => {
+            return Err(FeaError::bad_args(format!(
+                "{what}: unknown rigidLink type {other:?} (supported: bar, beam)"
+            )))
+        }
+    };
+    let master = sv.req_i32("master").map_err(|e| add_ctx(e, what))?;
+    let slave = sv.req_i32("slave").map_err(|e| add_ctx(e, what))?;
+    Ok((kind, master, slave))
 }
 
 // ---------------------------------------------------------------------------
@@ -1480,6 +1550,8 @@ fn session_to_state(s: &Session) -> Result<StateValue, FeaError> {
         elements.push(el.snapshot()?);
     }
     let diaphragms: Vec<StateValue> = s.domain.diaphragms.iter().map(diaphragm_state).collect();
+    let equal_dofs: Vec<StateValue> = s.domain.equal_dofs.iter().map(equal_dof_state).collect();
+    let rigid_links: Vec<StateValue> = s.domain.rigid_links.iter().map(rigid_link_state).collect();
     let mut patterns = Vec::new();
     for p in &s.patterns {
         patterns.push(pattern_state(p)?);
@@ -1508,6 +1580,8 @@ fn session_to_state(s: &Session) -> Result<StateValue, FeaError> {
         ("nodes", StateValue::Arr(nodes)),
         ("elements", StateValue::Arr(elements)),
         ("diaphragms", StateValue::Arr(diaphragms)),
+        ("equalDofs", StateValue::Arr(equal_dofs)),
+        ("rigidLinks", StateValue::Arr(rigid_links)),
         ("patterns", StateValue::Arr(patterns)),
         ("rayleigh", rayleigh_state(&s.rayleigh)),
         ("rayleighK0", trip_option_state(s.rayleigh_k0.as_ref())),
@@ -1547,6 +1621,20 @@ fn session_to_records(s: &Session) -> Result<(SnapshotHeader, Vec<SnapshotRecord
             state: diaphragm_state(d),
         });
     }
+    for (i, e) in s.domain.equal_dofs.iter().enumerate() {
+        records.push(SnapshotRecord {
+            type_name: "EqualDof".to_string(),
+            tag: i as Tag,
+            state: equal_dof_state(e),
+        });
+    }
+    for (i, r) in s.domain.rigid_links.iter().enumerate() {
+        records.push(SnapshotRecord {
+            type_name: "RigidLink".to_string(),
+            tag: i as Tag,
+            state: rigid_link_state(r),
+        });
+    }
     for (i, p) in s.patterns.iter().enumerate() {
         records.push(SnapshotRecord {
             type_name: "PlainPattern".to_string(),
@@ -1578,6 +1666,10 @@ struct SessionParts<'a> {
     node_states: Vec<(Tag, &'a StateValue)>,
     element_states: Vec<(&'a str, Tag, &'a StateValue)>,
     diaphragm_states: Vec<(Tag, &'a StateValue)>,
+    /// `equalDofs`（M7-09）：旧快照缺失按空列表兼容。
+    equal_dof_states: Vec<(Tag, &'a StateValue)>,
+    /// `rigidLinks`（M7-09）：旧快照缺失按空列表兼容。
+    rigid_link_states: Vec<(Tag, &'a StateValue)>,
     pattern_states: Vec<(Tag, &'a StateValue)>,
 }
 
@@ -1706,6 +1798,38 @@ fn assemble_session(
             .map_err(|e| add_ctx(e, &format!("diaphragms[{i}]")))?;
     }
 
+    // equalDOF（M7-09）：逐条走创建校验（节点存在 / 自约束 / dof 范围与重复 / 冲突 → badArgs）
+    parts.equal_dof_states.sort_by_key(|(tag, _)| *tag);
+    for (i, (tag, sv)) in parts.equal_dof_states.iter().enumerate() {
+        if *tag != i as Tag {
+            return Err(FeaError::bad_args(format!(
+                "snapshot: equalDof record tag {tag} must equal its index {i}"
+            )));
+        }
+        let what = format!("equalDofs[{i}]");
+        let (master, slave, dofs) = equal_dof_from_state(sv, &what)?;
+        session
+            .domain
+            .add_equal_dof(master, slave, &dofs)
+            .map_err(|e| add_ctx(e, &what))?;
+    }
+
+    // rigidLink（M7-09）：逐条走创建校验（未知 type / beam 的 ndf 要求 / 冲突 → badArgs）
+    parts.rigid_link_states.sort_by_key(|(tag, _)| *tag);
+    for (i, (tag, sv)) in parts.rigid_link_states.iter().enumerate() {
+        if *tag != i as Tag {
+            return Err(FeaError::bad_args(format!(
+                "snapshot: rigidLink record tag {tag} must equal its index {i}"
+            )));
+        }
+        let what = format!("rigidLinks[{i}]");
+        let (kind, master, slave) = rigid_link_from_state(sv, &what)?;
+        session
+            .domain
+            .add_rigid_link(kind, master, slave)
+            .map_err(|e| add_ctx(e, &what))?;
+    }
+
     parts.pattern_states.sort_by_key(|(tag, _)| *tag);
     for (i, (tag, sv)) in parts.pattern_states.iter().enumerate() {
         if *tag != i as Tag {
@@ -1779,6 +1903,8 @@ fn session_from_state(v: &StateValue) -> Result<Session, FeaError> {
             "nodes",
             "elements",
             "diaphragms",
+            "equalDofs",
+            "rigidLinks",
             "patterns",
             "rayleigh",
             "rayleighK0",
@@ -1828,6 +1954,29 @@ fn session_from_state(v: &StateValue) -> Result<Session, FeaError> {
     for (i, dv) in v.req_arr("diaphragms")?.iter().enumerate() {
         diaphragm_states.push((i as Tag, dv));
     }
+    // M7-09：旧快照（无 equalDofs / rigidLinks 字段）按空列表兼容；字段存在时须为数组
+    let mut equal_dof_states = Vec::new();
+    if let Some(ev) = v.get("equalDofs") {
+        for (i, dv) in ev
+            .as_arr("equalDofs")
+            .map_err(|e| add_ctx(e, "model snapshot"))?
+            .iter()
+            .enumerate()
+        {
+            equal_dof_states.push((i as Tag, dv));
+        }
+    }
+    let mut rigid_link_states = Vec::new();
+    if let Some(rv) = v.get("rigidLinks") {
+        for (i, dv) in rv
+            .as_arr("rigidLinks")
+            .map_err(|e| add_ctx(e, "model snapshot"))?
+            .iter()
+            .enumerate()
+        {
+            rigid_link_states.push((i as Tag, dv));
+        }
+    }
     let mut pattern_states = Vec::new();
     for (i, pv) in v.req_arr("patterns")?.iter().enumerate() {
         pattern_states.push((i as Tag, pv));
@@ -1851,6 +2000,8 @@ fn session_from_state(v: &StateValue) -> Result<Session, FeaError> {
             node_states,
             element_states,
             diaphragm_states,
+            equal_dof_states,
+            rigid_link_states,
             pattern_states,
         },
         extras,
@@ -1866,12 +2017,16 @@ fn session_from_records(
     let mut node_states = Vec::new();
     let mut element_states = Vec::new();
     let mut diaphragm_states = Vec::new();
+    let mut equal_dof_states = Vec::new();
+    let mut rigid_link_states = Vec::new();
     let mut pattern_states = Vec::new();
     let mut extras: Option<&StateValue> = None;
     for rec in records {
         match rec.type_name.as_str() {
             "Node" => node_states.push((rec.tag, &rec.state)),
             "Diaphragm" => diaphragm_states.push((rec.tag, &rec.state)),
+            "EqualDof" => equal_dof_states.push((rec.tag, &rec.state)),
+            "RigidLink" => rigid_link_states.push((rec.tag, &rec.state)),
             "PlainPattern" => pattern_states.push((rec.tag, &rec.state)),
             "Session" => {
                 if extras.is_some() {
@@ -1893,7 +2048,7 @@ fn session_from_records(
             other => {
                 return Err(FeaError::bad_args(format!(
                     "unknown type_name {other:?} in binary snapshot record (tag {}) \
-                     (supported: Node, {}, Diaphragm, PlainPattern, Session)",
+                     (supported: Node, {}, Diaphragm, EqualDof, RigidLink, PlainPattern, Session)",
                     rec.tag,
                     ELEMENT_TYPE_NAMES.join(", ")
                 )))
@@ -1914,6 +2069,8 @@ fn session_from_records(
             node_states,
             element_states,
             diaphragm_states,
+            equal_dof_states,
+            rigid_link_states,
             pattern_states,
         },
         extras,

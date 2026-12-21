@@ -13,6 +13,7 @@
 // M6-03: WASM 插件运行时 `loadWasmPlugin(source, opts)`（uniaxial + element）、`addElement` 插件分派、
 //        d.ts `PluginElement` / `WasmPluginInfo`。
 // M7: `ArcLength` / `MinUnbalDispNorm` 静力积分器 + `Model.eigen()` 特征值/模态；M7-03: `BoucWen` / `Concrete04`；M7-06: `Model.responseSpectrum()` 反应谱分析。
+// M7-09: `Model.equalDOF(master, slave, dofs)`（1-based dofs）与 `Model.rigidLink("bar"|"beam", master, slave)` 约束。
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -937,6 +938,10 @@ export declare class Model {
   addElement(el: Truss | ElasticBeamColumn2D | ElasticBeamColumn3D | ZeroLengthSection | DispBeamColumn2D | ForceBeamColumn2D | FourNodeQuad | Tri31 | SSPquad | Brick | SSPbrick | ShellMITC4 | PluginElement): ElementRef;
   addShellMITC4(el: ShellMITC4): ElementRef;
   rigidDiaphragm(opts: { direction: 1 | 2 | 3 | "x" | "y" | "z"; master: Node; nodes: Node[] }): void;
+  /** 等自由度约束（M7-09）：从节点 slave 的 dofs（1-based 整数数组，非空、每项 1..=ndf）与主节点 master 的同号 dof 相等。静力（LoadControl 全算法 / MinUnbalDispNorm）可用；DisplacementControl / ArcLength / 时程 / eigen / modalDamping / responseSpectrum 遇约束 → FeaError("unimplemented")。错误：缺失/非 Node 句柄/非数组/空/非整数/越界 → FeaError("badArgs")；NaN/±Infinity → FeaError("nonFinite")；节点不存在/自约束/重复 dof/同一从 dof 重复约束 → FeaError("badArgs")。 */
+  equalDOF(master: Node, slave: Node, dofs: number[]): void;
+  /** 刚性连接约束（M7-09）："bar" = 从节点全部平动 dof 等于主节点（转动不约束）；"beam" = 从节点全部 dof 按主节点刚体运动学（2D ndm=2/ndf=3：ux_s = ux_m − Δy·rz_m、uy_s = uy_m + Δx·rz_m、rz_s = rz_m；3D ndm=3/ndf=6：u_s = u_m + θ_m × Δx、θ_s = θ_m；ndf=2 等无转动组合 → FeaError("badArgs")）。支持范围与 equalDOF 相同；未知 type/缺失参数/非 Node 句柄 → FeaError("badArgs")。 */
+  rigidLink(type: "bar" | "beam", master: Node, slave: Node): void;
   plainPattern(series?: LinearSeries | ConstantSeries | Path | Trig): PlainPattern;
   analysis(kind: "static", opts?: { solver?: SolverName; integrator?: LoadControl | DisplacementControl | ArcLength | MinUnbalDispNorm; algorithm?: Linear | NewtonRaphson | ModifiedNewton | NewtonLineSearch | Broyden | BFGS | KrylovNewton }): Analysis;
   analysis(kind: "transient", opts: { dt: number; solver?: SolverName; integrator?: Newmark | HHT | TRBDF2 | GeneralizedAlpha | ExplicitDifference; algorithm?: Linear | NewtonRaphson | ModifiedNewton }): Analysis;

@@ -327,6 +327,17 @@ a.run(1);
 - **悬臂梁**（一致质量 12 自由 dof，`ω1 = 1.111898e-1`、`ω2 = 6.976037e-1`）：四积分器 modal vs Rayleigh ≤ `4.05e-14`；**Steel01** 屈服后重新 `modalDamping`（`ω = √10`）vs `αM = 2ζ√10` 差 `0.000e0`。
 - 验证：`tests/js/m7_modal_damping.test.ts` 10 tests + Rust `m7_modal_damping.rs` 13；完整公式/限制见 [`../specs/M7-08-modal-damping.md`](../specs/M7-08-modal-damping.md)。
 
+## 16c. `constraints_equal_dof_rigid_link.js` · `equalDOF` 与 `rigidLink` 约束（M7-09）
+
+- **equalDOF 1D**（三节点串联 `A=2, E=1000, k=500`，`P=30`）：`m.equalDOF(n2, n3, [1])`（1-based dof 1 = `ux`）→ `u2 = u3 = 0.06`（无约束 `u3 = 0.12`）；单元 1–2 轴力 `30`、单元 2–3 `0`；`reactions()` = `[−30, +30（主节点约束力）, −30（从节点约束力）]`、`ΣR = −30 = −ΣP`；**主节点固定**（`equalDOF(n1, n2, [1])`）→ `u2 = 0`（逐位 0）、`u3 = 0.06`；**链** `2←3←4` → `u2 = u3 = u4 = 0.06`。
+- **equalDOF 2D / 3D**：两层竖柱（`H = 10, EA = 8000, EI = 200000`，`P = 12`）全 dof `[1,2,3]` → `ux2 = ux3 = 4PH³/(39EI) = 0.0061538`、`rz2 = rz3 = −0.00023077`（顶端单元等转角剪切型变形）；部分 dof `[1]` → `ux = 7PH³/(48EI) = 0.00875`、`rz2 = −0.00075`、`rz3 = +0.000375`（全 dof 更刚）；3D 双柱 `equalDOF(n2, n4, [3])` + `Fz = −10` → `uz2 = uz4 = −0.01`、`R1z = R3z = +5`、`R2z = −5`、`R4z = +5`、`ΣRz = +10`。
+- **rigidLink("bar")**：上下两柱（`H1=10, H2=5`，`P=27`）`rigidLink("bar", n2, n3)` → `ux3 = ux2 = 0.005`、`rz2 = −0.00075`、`rz3 = +0.0015`（**转动不约束**、各自独立）；从节点施加 `(15, −6)` → 经约束传到主节点 `ux = 0.025`、`uy = −0.0075`、`rz2 = −0.00375`，`R3 = (−15, +6)`、`R2 = (+15, −6)`、`R1 = (−15, +6)`、`ΣFx = −15`、`ΣFy = +6`。
+- **rigidLink("beam")**：2D 偏心刚臂（主节点 2 `(0,10)`，从节点 3 `(2,11)`，`F = (10, 0)`）→ `ux2 = 0.0191667`、`rz2 = −0.003`、`ux3 = ux2 − Δy·rz2 = 0.0221667`、`uy3 = uy2 + Δx·rz2 = −0.006`（杠杆项）、`rz3 = rz2`；3D（`Δ = (1.2, −0.8, 0.6)`，6 分量荷载）→ `u3 = u2 + θ2 × Δ`、`θ3 = θ2`，且主节点位移 == 无约束模型施加静力等效荷载 `(F, M + Δ×F)`。
+- **P-Delta**：`PDelta2D` 竖柱 + `equalDOF(n2, n3, [1,2,3])`（从节点加载）：轴向 −80 后侧向 1.0 × 8 步 → `ux = 3.0/(3EI/H³ + N/H) = 3/8.2 = 0.365854`，与无约束同模型逐分量一致。
+- **错误 / 不支持**：`dofs` 0 越界 → `badArgs`（消息含 `1-based`、`1..=3`）；`NaN` → `nonFinite`；同一从 dof 重复约束（`equalDOF` 撞 `bar`）→ `badArgs`（`already constrained`）；`rigidLink("beam")` 在 `ndf=2` → `badArgs`（`rotational`）；`transient` `run(0)` → `unimplemented`（消息含 `rigidDiaphragm`/`equalDOF`/`rigidLink`）；`eigen` / `DisplacementControl` → `unimplemented`。
+- **快照**：`toJSON()` 含 `equalDofs: [{master, slave, dofs}]`（0-based）/ `rigidLinks: [{type, master, slave}]`；`fromJSON(toJSON())` 逐字节一致；`saveBinary`/`loadBinary` 往返一致；2 步中途快照 → 恢复续 3 步 == 连续 5 步；旧快照（删去两字段）→ 空约束列表；畸形（未知 `type`）→ `badArgs`。
+- 验证：`tests/js/m7_constraints.test.ts` 14 tests + Rust `m7_constraints.rs` 24；完整公式/校验/支持矩阵/限制见 [`../specs/M7-09-constraints-equal-dof-rigid-link.md`](../specs/M7-09-constraints-equal-dof-rigid-link.md)。
+
 ## 17. 这些数字怎么来的
 
 - `oracle/cases/L1_*.py`、`oracle/cases/M7_materials_*.py` 用 OpenSeesPy 3.8.0 建同一个模型 → `oracle/gen.py` 写出 `tests/golden/*.json`（仅开发机，不入发布物）。

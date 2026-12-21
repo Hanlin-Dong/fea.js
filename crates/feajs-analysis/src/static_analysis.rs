@@ -436,8 +436,8 @@ fn run_static_step_inner(
     if load_vector.iter().any(|v| !v.is_finite()) {
         return Err(FeaError::NonFinite("load vector".to_string()));
     }
-    if !domain.diaphragms.is_empty() {
-        return run_static_step_with_diaphragm(domain, load_vector, solver);
+    if domain.has_constraints() {
+        return run_static_step_with_constraints(domain, load_vector, solver);
     }
 
     // tag → 节点在 order 里的位置
@@ -492,8 +492,9 @@ fn run_static_step_inner(
     })
 }
 
-/// 带刚性隔板约束的一步线性静力（`K_r = Tᵀ K T`、`P_r = Tᵀ P`；`u = T u_r`）。
-fn run_static_step_with_diaphragm(
+/// 带主从约束的一步线性静力（`K_r = Tᵀ K T`、`P_r = Tᵀ P`；`u = T u_r`）。
+/// 约束集合 = 刚性隔板 / `equalDOF` / `rigidLink`（M7-09：共用同一变换）。
+fn run_static_step_with_constraints(
     domain: &mut Domain,
     load_vector: &[f64],
     solver: SolverKind,
@@ -600,8 +601,8 @@ fn run_newton_step_inner(
         algorithm,
         Algorithm::NewtonRaphson { .. } | Algorithm::ModifiedNewton { .. }
     ) {
-        // M7-04：四种新收敛算法（含刚性隔板投影路径）
-        if !domain.diaphragms.is_empty() {
+        // M7-04：四种新收敛算法（含主从约束投影路径；M7-09 起约束集合 = 隔板 / equalDOF / rigidLink）
+        if domain.has_constraints() {
             let tr = build_transform(domain, &order, &pos)?;
             return run_load_algorithm(
                 domain,
@@ -610,7 +611,7 @@ fn run_newton_step_inner(
                 algorithm,
                 &order,
                 &pos,
-                AlgoSpace::Diaphragm(&tr),
+                AlgoSpace::Retained(&tr),
             );
         }
         let (free_of, nfree) = free_dof_map(domain, &order)?;
@@ -627,8 +628,8 @@ fn run_newton_step_inner(
             },
         );
     }
-    if !domain.diaphragms.is_empty() {
-        return run_newton_step_with_diaphragm(
+    if domain.has_constraints() {
+        return run_newton_step_with_constraints(
             domain,
             load_vector,
             solver,
@@ -720,22 +721,22 @@ fn run_newton_step_inner(
     })
 }
 
-/// 一步新算法（M7-04）的变量空间映射：自由 dof 或刚性隔板保留坐标。
+/// 一步新算法（M7-04）的变量空间映射：自由 dof 或主从约束保留坐标（M7-09 起含 equalDOF / rigidLink）。
 enum AlgoSpace<'a> {
-    /// 无隔板：变量 = 自由 dof 位移（固定 dof 不参与）。
+    /// 无约束：变量 = 自由 dof 位移（固定 dof 不参与）。
     Free {
         free_of: &'a [Option<usize>],
         nfree: usize,
     },
-    /// 刚性隔板：变量 = 保留坐标 `u_r`，`u_full = T u_r`。
-    Diaphragm(&'a ConstraintTransform),
+    /// 主从约束（隔板 / equalDOF / rigidLink）：变量 = 保留坐标 `u_r`，`u_full = T u_r`。
+    Retained(&'a ConstraintTransform),
 }
 
 impl AlgoSpace<'_> {
     fn dim(&self) -> usize {
         match self {
             AlgoSpace::Free { nfree, .. } => *nfree,
-            AlgoSpace::Diaphragm(tr) => tr.nretained,
+            AlgoSpace::Retained(tr) => tr.nretained,
         }
     }
 
@@ -753,7 +754,7 @@ impl AlgoSpace<'_> {
                 }
                 debug_assert_eq!(x.len(), *nfree);
             }
-            AlgoSpace::Diaphragm(tr) => {
+            AlgoSpace::Retained(tr) => {
                 // 保留坐标 r 对应唯一（未固定、非从属）dof 行 [(r, 1.0)]；
                 // 退化为主从同坐标且约束合并为 [(r, 1.0)] 时写入同一保留值（相容）。
                 for (i, tag) in order.iter().enumerate() {
@@ -789,7 +790,7 @@ impl AlgoSpace<'_> {
                     }
                 }
             }
-            AlgoSpace::Diaphragm(tr) => {
+            AlgoSpace::Retained(tr) => {
                 let full = expand_vector(x, tr);
                 for (i, tag) in order.iter().enumerate() {
                     let n = domain.node_mut(*tag)?;
@@ -805,7 +806,7 @@ impl AlgoSpace<'_> {
     fn step_norm(&self, dx: &[f64]) -> f64 {
         match self {
             AlgoSpace::Free { .. } => l2_norm(dx),
-            AlgoSpace::Diaphragm(tr) => l2_norm(&expand_vector(dx, tr)),
+            AlgoSpace::Retained(tr) => l2_norm(&expand_vector(dx, tr)),
         }
     }
 }
@@ -840,7 +841,7 @@ fn algorithm_exec(algorithm: Algorithm) -> (f64, usize, AlgoSpec, &'static str) 
     }
 }
 
-/// 一步 `LoadControl` / `MinUnbalDispNorm` + M7-04 新算法（含刚性隔板投影）。
+/// 一步 `LoadControl` / `MinUnbalDispNorm` + M7-04 新算法（含主从约束投影）。
 ///
 /// 收敛判据 `‖αΔu‖₂ < tol`（隔板路径为完整 `‖T αΔu_r‖₂`）；`norms = [最终 ‖αΔu‖₂]`；
 /// 超过 `max_iter` / 奇异 → 错误（由外层 `run_newton_step` 回滚）。
@@ -893,7 +894,7 @@ fn run_load_algorithm(
                 };
                 (r, jac)
             }
-            AlgoSpace::Diaphragm(tr) => {
+            AlgoSpace::Retained(tr) => {
                 let r_full: Vec<f64> = load_vector
                     .iter()
                     .zip(f_int.iter())
@@ -934,11 +935,11 @@ fn run_load_algorithm(
     })
 }
 
-/// 带刚性隔板约束的一步 Newton（收敛判据与无隔板 Newton 一致：每轮先解
+/// 带主从约束（隔板 / equalDOF / rigidLink）的一步 Newton（收敛判据与无隔板 Newton 一致：每轮先解
 /// `K_r Δu_r = Tᵀ(P − f_int)`（`K_r = Tᵀ K T`）、更新 `u ← u + T Δu_r`，再以
 /// `‖Δu‖₂ < tol` 判收敛（`NormDispIncr`）；线性弹性步与无隔板一致为 2 次迭代）。
 /// `iterations` / `norms` 语义同无隔板路径（`RunStats.norms` 记最终 `‖Δu‖₂`）。
-fn run_newton_step_with_diaphragm(
+fn run_newton_step_with_constraints(
     domain: &mut Domain,
     load_vector: &[f64],
     solver: SolverKind,
@@ -1157,9 +1158,9 @@ fn run_disp_ctrl_step_inner<F>(
 where
     F: Fn(f64) -> Result<(Vec<f64>, Vec<f64>), FeaError>,
 {
-    if !domain.diaphragms.is_empty() {
+    if domain.has_constraints() {
         return Err(FeaError::Unimplemented(
-            "DisplacementControl with rigidDiaphragm is not supported (use LoadControl)"
+            "DisplacementControl with rigidDiaphragm/equalDOF/rigidLink constraints is not supported (use LoadControl)"
                 .to_string(),
         ));
     }
@@ -1570,9 +1571,9 @@ where
     if !t0.is_finite() {
         return Err(FeaError::NonFinite(format!("ArcLength: t0 = {t0}")));
     }
-    if !domain.diaphragms.is_empty() {
+    if domain.has_constraints() {
         return Err(FeaError::Unimplemented(
-            "ArcLength with rigidDiaphragm is not supported (use LoadControl or DisplacementControl)"
+            "ArcLength with rigidDiaphragm/equalDOF/rigidLink constraints is not supported (use LoadControl or DisplacementControl)"
                 .to_string(),
         ));
     }

@@ -104,9 +104,9 @@ pub fn solve_modal_damping(
         seen.push(mode);
         max_mode = max_mode.max(mode);
     }
-    if !domain.diaphragms.is_empty() {
+    if domain.has_constraints() {
         return Err(FeaError::Unimplemented(
-            "modalDamping with rigidDiaphragm is not supported (eigen/modal basis needs K and M on the free dof subspace)"
+            "modalDamping with rigidDiaphragm/equalDOF/rigidLink constraints is not supported (eigen/modal basis needs K and M on the free dof subspace)"
                 .to_string(),
         ));
     }
