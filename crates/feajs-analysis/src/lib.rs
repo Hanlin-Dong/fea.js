@@ -11,7 +11,8 @@ pub mod transient;
 pub use eigen::{solve_eigen, EigenResult};
 pub use static_analysis::{
     assemble_mass_matrix, assemble_tangent, run_arc_length_step, run_disp_ctrl_step,
-    run_min_unbal_step, run_newton_step, run_static_step, Algorithm, Integrator, RunStats,
+    run_min_unbal_step, run_newton_step, run_static_step, validate_nonlinear_algorithm, Algorithm,
+    Integrator, RunStats,
 };
 pub use transient::{
     run_transient_step, DampingK, Hht, Newmark, Rayleigh, TransientContext, TransientIntegrator,

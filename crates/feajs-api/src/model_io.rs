@@ -16,16 +16,19 @@
 //!                  "loads": [{ "node": 2, "values": [1.0, 0.0, 0.0] }], "frozen": null }],
 //!   "rayleigh": { "alphaM": 0.0, "betaK": 0.0, "betaKinit": 0.0, "betaKcomm": 0.0 },
 //!   "rayleighK0": null, "rayleighKc": null,
-//!   "trbdf2": { "valid": false, "parity": 0, "dt": 0.0, "prevU": [], "prevV": [] }
+//!   "trbdf2": { "valid": false, "parity": 0, "dt": 0.0, "prevU": [], "prevV": [] },
+//!   "arcLengthPrevDu": null
 //! }
 //! ```
 //! 节点按 tag 升序、单元按 tag 升序；对象字段顺序由本模块固定（输出稳定、可 diff）。
+//! `arcLengthPrevDu` 为 `ArcLength` 方向延续状态（自由 dof 缩减向量或 `null`；旧快照缺失该字段按
+//! `null` 兼容；长度须等于自由 dof 数且元素有限）。`MinUnbalDispNorm` 的自适应步长状态仍不序列化。
 //!
 //! ## 二进制快照
 //! 帧格式见 [`feajs_io::snapshot`]（魔数 `FEAJSNAP`、版本 1、头 48 B、
 //! 逐对象记录 `(type_name, tag, state_bytes)`、FNV-1a-32 校验和；全部 LE）。
 //! 记录顺序：`Node`（tag 升序）→ 各内置单元（类型名 = `Element::type_name()`，tag 升序）→
-//! `Diaphragm`（序号）→ `PlainPattern`（序号）→ `Session`（tag 0，含 rayleigh/k0/kc/trbdf2）。
+//! `Diaphragm`（序号）→ `PlainPattern`（序号）→ `Session`（tag 0，含 rayleigh/k0/kc/trbdf2/arcLengthPrevDu）。
 //!
 //! ## 支持矩阵（version 1）
 //! - 节点全部字段（coords/mass/fixed/disp/dispCommit/reaction/vel/accel/velCommit/accelCommit）；
@@ -37,7 +40,8 @@
 //!   `ForceBeamColumn2D` `ZeroLengthSection` `FourNodeQuad` `Tri31` `SSPquad` `Brick` `SSPbrick` `ShellMITC4`；
 //! - 模式：`PlainPattern`（`Linear`/`Constant`/`Path`/`Trig` 时间序列、全部节点荷载条目、`frozen`）；
 //! - 隔板 `Domain.diaphragms`、`time`、`next_elem_tag`、`Domain.stamp`、Rayleigh 4 系数、
-//!   `rayleigh_k0/kc` 切线缓存、`Trbdf2State`（奇偶/`dt`/`prev_u`/`prev_v`）。
+//!   `rayleigh_k0/kc` 切线缓存、`Trbdf2State`（奇偶/`dt`/`prev_u`/`prev_v`）、
+//!   `arcLengthPrevDu`（`ArcLength` 跨步方向延续；自由 dof 缩减向量，恢复后峰后续算沿原分支）。
 //!
 //! ## 明确不支持（报错而非静默丢弃）
 //! - `recorders` / `envelopes` / `uniform_excitations` 非空 → `unimplemented`（"cannot serialize …"）；
@@ -349,6 +353,33 @@ fn trbdf2_state(t: &Trbdf2State) -> StateValue {
         ("prevU", StateValue::f64s(&t.prev_u)),
         ("prevV", StateValue::f64s(&t.prev_v)),
     ])
+}
+
+/// `ArcLength` 方向状态（M7-01）：`null` 或自由 dof 缩减向量 `[f64]`。
+fn arc_length_prev_du_state(v: &Option<Vec<f64>>) -> StateValue {
+    match v {
+        Some(d) => StateValue::f64s(d),
+        None => StateValue::Null,
+    }
+}
+
+fn arc_length_prev_du_from_state(
+    v: Option<&StateValue>,
+    nfree: usize,
+) -> Result<Option<Vec<f64>>, FeaError> {
+    match v {
+        None | Some(StateValue::Null) => Ok(None),
+        Some(other) => {
+            let d = other.to_f64_vec("arcLengthPrevDu")?;
+            if d.len() != nfree {
+                return Err(FeaError::bad_args(format!(
+                    "arcLengthPrevDu: must have {nfree} entries (number of free dofs), got {}",
+                    d.len()
+                )));
+            }
+            Ok(Some(d))
+        }
+    }
 }
 
 fn trbdf2_from_state(v: &StateValue, ndof: usize) -> Result<Trbdf2State, FeaError> {
@@ -1027,6 +1058,10 @@ fn session_extras_state(s: &Session) -> StateValue {
         ("rayleighK0", trip_option_state(s.rayleigh_k0.as_ref())),
         ("rayleighKc", trip_option_state(s.rayleigh_kc.as_ref())),
         ("trbdf2", trbdf2_state(&s.trbdf2)),
+        (
+            "arcLengthPrevDu",
+            arc_length_prev_du_state(&s.arc_length_prev_du),
+        ),
     ])
 }
 
@@ -1066,6 +1101,10 @@ fn session_to_state(s: &Session) -> Result<StateValue, FeaError> {
         ("rayleighK0", trip_option_state(s.rayleigh_k0.as_ref())),
         ("rayleighKc", trip_option_state(s.rayleigh_kc.as_ref())),
         ("trbdf2", trbdf2_state(&s.trbdf2)),
+        (
+            "arcLengthPrevDu",
+            arc_length_prev_du_state(&s.arc_length_prev_du),
+        ),
     ]))
 }
 
@@ -1128,12 +1167,13 @@ struct SessionParts<'a> {
     pattern_states: Vec<(Tag, &'a StateValue)>,
 }
 
-/// `Session` 附加状态（JSON 顶层与二进制 `Session` 记录的 4 个字段）。
+/// `Session` 附加状态（JSON 顶层与二进制 `Session` 记录；`arcLengthPrevDu` 可缺省）。
 struct SessionExtras<'a> {
     rayleigh: &'a StateValue,
     rayleigh_k0: &'a StateValue,
     rayleigh_kc: &'a StateValue,
     trbdf2: &'a StateValue,
+    arc_length_prev_du: Option<&'a StateValue>,
 }
 
 fn session_extras_from_object<'a>(
@@ -1141,12 +1181,22 @@ fn session_extras_from_object<'a>(
     what: &str,
 ) -> Result<SessionExtras<'a>, FeaError> {
     v.as_obj(what)?;
-    v.check_known_keys(what, &["rayleigh", "rayleighK0", "rayleighKc", "trbdf2"])?;
+    v.check_known_keys(
+        what,
+        &[
+            "rayleigh",
+            "rayleighK0",
+            "rayleighKc",
+            "trbdf2",
+            "arcLengthPrevDu",
+        ],
+    )?;
     Ok(SessionExtras {
         rayleigh: v.req("rayleigh")?,
         rayleigh_k0: v.req("rayleighK0")?,
         rayleigh_kc: v.req("rayleighKc")?,
         trbdf2: v.req("trbdf2")?,
+        arc_length_prev_du: v.get("arcLengthPrevDu"),
     })
 }
 
@@ -1254,10 +1304,17 @@ fn assemble_session(
     }
 
     let ndof = session.domain.num_dof();
+    let nfree: usize = session
+        .domain
+        .nodes
+        .values()
+        .map(|n| n.fixed.iter().filter(|&&f| !f).count())
+        .sum();
     session.rayleigh = rayleigh_from_state(extras.rayleigh).map_err(|e| add_ctx(e, "rayleigh"))?;
     session.rayleigh_k0 = trip_option_from_state(extras.rayleigh_k0, "rayleighK0", ndof)?;
     session.rayleigh_kc = trip_option_from_state(extras.rayleigh_kc, "rayleighKc", ndof)?;
     session.trbdf2 = trbdf2_from_state(extras.trbdf2, ndof)?;
+    session.arc_length_prev_du = arc_length_prev_du_from_state(extras.arc_length_prev_du, nfree)?;
 
     session.time = time;
     session.next_elem_tag = next_elem_tag;
@@ -1284,6 +1341,7 @@ fn session_from_state(v: &StateValue) -> Result<Session, FeaError> {
             "rayleighK0",
             "rayleighKc",
             "trbdf2",
+            "arcLengthPrevDu",
         ],
     )?;
     let version = v.req_i64("version")?;
@@ -1334,6 +1392,7 @@ fn session_from_state(v: &StateValue) -> Result<Session, FeaError> {
         rayleigh_k0: v.req("rayleighK0")?,
         rayleigh_kc: v.req("rayleighKc")?,
         trbdf2: v.req("trbdf2")?,
+        arc_length_prev_du: v.get("arcLengthPrevDu"),
     };
     assemble_session(
         ndm,

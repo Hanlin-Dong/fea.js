@@ -7,7 +7,7 @@
 
 #![allow(clippy::needless_range_loop)]
 
-use feajs_api::{Algorithm, Constant, Integrator, RunStats, Session, TimeSeries};
+use feajs_api::{Algorithm, Constant, Integrator, Path, RunStats, Session, TimeSeries, Trig};
 use feajs_core::FeaError;
 use feajs_materials::{Concrete01, Elastic};
 use feajs_numerics::SolverKind;
@@ -103,6 +103,40 @@ fn newton() -> Algorithm {
         tol: 1e-10,
         max_iter: 30,
     }
+}
+
+fn modified_newton() -> Algorithm {
+    Algorithm::ModifiedNewton {
+        tol: 1e-10,
+        max_iter: 30,
+    }
+}
+
+/// 1-DOF 弹性桁架（L=10, A=2, E=1000 → K = EA/L = 200；参考荷载 fx = −1 → P = −factor(t)）。
+fn build_elastic_with_series(series: Box<dyn TimeSeries>) -> Session {
+    let mut m = Session::new(2, 2).unwrap();
+    m.add_node(1, &[0.0, 0.0]).unwrap();
+    m.add_node(2, &[10.0, 0.0]).unwrap();
+    m.fix_node(1, &[0, 1]).unwrap();
+    m.fix_node(2, &[1]).unwrap();
+    m.add_truss(1, 2, 2.0, Box::new(Elastic::new(1000.0).unwrap()))
+        .unwrap();
+    let p = m.plain_pattern_with(series);
+    m.nodal_load(p, 2, vec![-1.0, 0.0]).unwrap();
+    m
+}
+
+fn build_elastic_1dof_simple() -> Session {
+    let mut m = Session::new(2, 2).unwrap();
+    m.add_node(1, &[0.0, 0.0]).unwrap();
+    m.add_node(2, &[1.0, 0.0]).unwrap();
+    m.fix_node(1, &[0, 1]).unwrap();
+    m.fix_node(2, &[1]).unwrap();
+    m.add_truss(1, 2, 1.0, Box::new(Elastic::new(100.0).unwrap()))
+        .unwrap();
+    let p = m.plain_pattern();
+    m.nodal_load(p, 2, vec![1.0, 0.0]).unwrap();
+    m
 }
 
 fn expect_err(r: Result<RunStats, FeaError>, code: &str) -> String {
@@ -318,6 +352,7 @@ fn arc_length_failure_rolls_back_and_resumes_to_same_path() {
     let u3_before = m.node_disp(3).unwrap()[0];
     let n1_before = m.axial_force(1).unwrap();
     let n2_before = m.axial_force(2).unwrap();
+    let json_before = m.to_json_string().unwrap();
     let bad_alg = Algorithm::NewtonRaphson {
         tol: 1e-9,
         max_iter: 1,
@@ -326,12 +361,13 @@ fn arc_length_failure_rolls_back_and_resumes_to_same_path() {
         .run_with(SolverKind::BandGeneral, 1, integ, bad_alg)
         .expect_err("maxIter=1 must fail on a nonlinear arc-length step");
     assert_eq!(e.code(), "convergence", "unexpected error: {e}");
-    // 回滚：time / 位移 / 材料状态（轴力）/ 方向状态不变
+    // 回滚：time / 位移 / 材料状态（轴力）/ 方向状态 / toJSON 逐位不变
     assert_eq!(m.time, t_before);
     assert_eq!(m.node_disp(2).unwrap()[0], u2_before);
     assert_eq!(m.node_disp(3).unwrap()[0], u3_before);
     assert!((m.axial_force(1).unwrap() - n1_before).abs() < 1e-15);
     assert!((m.axial_force(2).unwrap() - n2_before).abs() < 1e-15);
+    assert_eq!(m.to_json_string().unwrap(), json_before);
     // 换 maxIter 续跑剩余 6 步：与连续路径一致
     for k in 6..12 {
         let st = m
@@ -396,6 +432,332 @@ fn arc_length_run_zero_is_noop() {
     assert_eq!(st.steps, 0);
     assert_eq!(m.time, 0.0);
     assert_eq!(m.node_disp(2).unwrap()[0], 0.0);
+}
+
+#[test]
+fn arc_length_nonzero_initial_load_path_and_trig() {
+    let integ = Integrator::ArcLength { step: 0.01 };
+    // Path([1,2]) dt=1 useLast=true：P(0) = −1 → R0 = −1、r = q = K⁻¹dP/dt = −1/200 = −0.005；
+    // step=0.01 的预测二次方程给出 Δt=1 → t=1、Δu=−0.01；末端 factor=2 → P=−2 = f_int（残差 0）。
+    let path = Path::new(1.0, vec![1.0, 2.0], 1.0, 0.0, true).unwrap();
+    let mut m = build_elastic_with_series(Box::new(path));
+    let st = m
+        .run_with(SolverKind::BandGeneral, 1, integ, newton())
+        .unwrap();
+    assert!((st.time - 1.0).abs() < 1e-12, "Path([1,2]) t = {}", st.time);
+    let u = m.node_disp(2).unwrap()[0];
+    assert!((u + 0.01).abs() < 1e-12, "Path([1,2]) u = {u}");
+    assert!((u.abs() - 0.01).abs() < 1e-12);
+    let n = m.axial_force(1).unwrap();
+    assert!(
+        (-2.0 - n).abs() < 1e-12,
+        "Path([1,2]) residual = {}",
+        (-2.0 - n).abs()
+    );
+    assert!(st.norms[0] < 1e-12, "norms = {:?}", st.norms);
+
+    // Path([0.001, 0.002]) step=1e-5：P(0)=−0.001、r=q=−5e-6、Δs=1e-5 → Δt=1、u=−1e-5
+    let path2 = Path::new(1.0, vec![0.001, 0.002], 1.0, 0.0, true).unwrap();
+    let mut m2 = build_elastic_with_series(Box::new(path2));
+    let integ2 = Integrator::ArcLength { step: 1e-5 };
+    let st2 = m2
+        .run_with(SolverKind::BandGeneral, 1, integ2, newton())
+        .unwrap();
+    assert!((st2.time - 1.0).abs() < 1e-9, "small Path t = {}", st2.time);
+    let u2 = m2.node_disp(2).unwrap()[0];
+    assert!((u2 + 1e-5).abs() < 1e-14, "small Path u = {u2}");
+    assert!((u2.abs() - 1e-5).abs() < 1e-14);
+    let n2 = m2.axial_force(1).unwrap();
+    assert!(
+        (-0.002 - n2).abs() < 1e-12,
+        "small Path residual = {}",
+        (-0.002 - n2).abs()
+    );
+    assert!(st2.norms[0] < 1e-12, "norms = {:?}", st2.norms);
+
+    // 非零偏移 Trig：zeroShift=1、factor=4、shift=0.25 → factor(0) = 1 + 4·sin(0.25 − asin(0.25)/(2π))
+    // ≈ 1.833 ≠ 0；平衡要求 factor=2（u=−0.01）与 4（u=−0.02），均在 [0, 5] 内。
+    let tr = Trig::new(0.0, 10.0, 1.0, 4.0, 0.25, 1.0).unwrap();
+    let tr_ref = tr.clone();
+    let mut m3 = build_elastic_with_series(Box::new(tr));
+    let mut prev_u = 0.0;
+    let mut max_res = 0.0f64;
+    let mut max_con = 0.0f64;
+    let mut ts = Vec::new();
+    for k in 1..=2 {
+        let st3 = m3
+            .run_with(SolverKind::BandGeneral, 1, integ, newton())
+            .unwrap_or_else(|e| panic!("Trig step {k}: {e}"));
+        let u3 = m3.node_disp(2).unwrap()[0];
+        let con = ((u3 - prev_u).abs() - 0.01).abs();
+        max_con = max_con.max(con);
+        assert!(con < 1e-12, "Trig step {k}: constraint err {con}");
+        let p = -tr_ref.factor_at(st3.time);
+        let n3 = m3.axial_force(1).unwrap();
+        let res = (p - n3).abs();
+        max_res = max_res.max(res);
+        assert!(res < 1e-9, "Trig step {k}: residual {res} (t={})", st3.time);
+        assert!(st3.norms[0] < 1e-9);
+        ts.push(st3.time);
+        prev_u = u3;
+    }
+    println!(
+        "ArcLength Trig nonzero offset: ts={ts:?} max_res={max_res:.3e} max_con={max_con:.3e}"
+    );
+    assert!(ts[0] != 0.0, "Trig initial load must move t");
+    assert!((ts[0] - 0.006827).abs() < 1e-2, "Trig step1 t = {}", ts[0]);
+}
+
+#[test]
+fn arc_length_path_segments_then_frozen_rejected() {
+    // Path([0,1,2,1]) dt=1 useLast=false：前两段正常（t=1,2），冻结段 dP/dt=0 → badArgs
+    let path = Path::new(1.0, vec![0.0, 1.0, 2.0, 1.0], 1.0, 0.0, false).unwrap();
+    let mut m = build_elastic_with_series(Box::new(path));
+    let integ = Integrator::ArcLength { step: 0.005 };
+    let mut prev_u = 0.0;
+    for k in 1..=2usize {
+        let st = m
+            .run_with(SolverKind::BandGeneral, 1, integ, newton())
+            .unwrap_or_else(|e| panic!("step {k}: {e}"));
+        let u = m.node_disp(2).unwrap()[0];
+        assert!((st.time - k as f64).abs() < 1e-12, "step {k} t={}", st.time);
+        assert!(
+            ((u - prev_u).abs() - 0.005).abs() < 1e-12,
+            "step {k} constraint"
+        );
+        let n = m.axial_force(1).unwrap();
+        assert!((-st.time - n).abs() < 1e-9, "step {k} residual");
+        prev_u = u;
+    }
+    // 冻结段：t = t_last = 3（useLast=false → factor=0、dP/dt=0）→ 明确 badArgs
+    m.set_time(3.0).unwrap();
+    let e = m
+        .run_with(SolverKind::BandGeneral, 1, integ, newton())
+        .expect_err("frozen Path segment must be rejected");
+    assert_eq!(e.code(), "badArgs", "unexpected: {e}");
+    assert!(e.to_string().contains("dP/dt"), "{e}");
+}
+
+#[test]
+fn arc_length_snapshot_restores_post_peak_direction() {
+    let step = 0.003;
+    let integ = Integrator::ArcLength { step };
+    let alg = newton();
+    // 连续 12 步参考
+    let mut mc = build_softening_1dof();
+    let mut refs = Vec::new();
+    for _ in 0..12 {
+        let st = mc.run_with(SolverKind::BandGeneral, 1, integ, alg).unwrap();
+        refs.push((st.time, mc.node_disp(2).unwrap()[0]));
+    }
+    let mut max_dt = 0.0f64;
+    let mut max_du = 0.0f64;
+    for cut in [6usize, 8, 10] {
+        // ---- JSON 快照 ----
+        let mut m = build_softening_1dof();
+        for k in 0..cut {
+            let st = m.run_with(SolverKind::BandGeneral, 1, integ, alg).unwrap();
+            assert!((st.time - refs[k].0).abs() < 1e-12);
+        }
+        let json = m.to_json_string().unwrap();
+        let mut r = Session::from_json_str(&json).unwrap();
+        assert_eq!(r.to_json_string().unwrap(), json, "cut={cut}: JSON 往返");
+        assert_eq!(
+            r.arc_length_prev_du.as_ref().map(|v| v.len()),
+            Some(1),
+            "cut={cut}: prev_du serialized"
+        );
+        for k in cut..12 {
+            let st = r.run_with(SolverKind::BandGeneral, 1, integ, alg).unwrap();
+            let u = r.node_disp(2).unwrap()[0];
+            max_dt = max_dt.max((st.time - refs[k].0).abs());
+            max_du = max_du.max((u - refs[k].1).abs());
+            assert!(
+                (st.time - refs[k].0).abs() <= 1e-12,
+                "cut={cut} step {}: t {} vs {}",
+                k + 1,
+                st.time,
+                refs[k].0
+            );
+            assert!(
+                (u - refs[k].1).abs() <= 1e-12,
+                "cut={cut} step {}: u {u} vs {}",
+                k + 1,
+                refs[k].1
+            );
+        }
+        // ---- 二进制快照 ----
+        let mut mb = build_softening_1dof();
+        for k in 0..cut {
+            mb.run_with(SolverKind::BandGeneral, 1, integ, alg).unwrap();
+            assert!((mb.time - refs[k].0).abs() < 1e-12);
+        }
+        let bin = mb.to_binary().unwrap();
+        let mut rb = Session::from_binary(&bin).unwrap();
+        assert_eq!(rb.to_json_string().unwrap(), json, "cut={cut}: binary/JSON");
+        for k in cut..12 {
+            let st = rb.run_with(SolverKind::BandGeneral, 1, integ, alg).unwrap();
+            let u = rb.node_disp(2).unwrap()[0];
+            max_dt = max_dt.max((st.time - refs[k].0).abs());
+            max_du = max_du.max((u - refs[k].1).abs());
+            assert!(
+                (st.time - refs[k].0).abs() <= 1e-12,
+                "binary cut={cut} step {}: t {} vs {}",
+                k + 1,
+                st.time,
+                refs[k].0
+            );
+        }
+    }
+    println!(
+        "ArcLength snapshot resume (cut 6/8/10 JSON+binary): max |Δt|={max_dt:.3e} max |Δu|={max_du:.3e}"
+    );
+
+    // 旧快照缺 arcLengthPrevDu：按 None 兼容（不报错）；畸形长度 → badArgs
+    let mut m = build_softening_1dof();
+    for _ in 0..8 {
+        m.run_with(SolverKind::BandGeneral, 1, integ, alg).unwrap();
+    }
+    let mut v: serde_json::Value = serde_json::from_str(&m.to_json_string().unwrap()).unwrap();
+    v.as_object_mut().unwrap().remove("arcLengthPrevDu");
+    let old = Session::from_json_str(&v.to_string()).unwrap();
+    assert!(old.arc_length_prev_du.is_none());
+    assert!((old.time - m.time).abs() < 1e-15);
+    let mut bad = v.clone();
+    bad["arcLengthPrevDu"] = serde_json::json!([1.0, 2.0]);
+    let e = match Session::from_json_str(&bad.to_string()) {
+        Ok(_) => panic!("mismatched arcLengthPrevDu length must be rejected"),
+        Err(e) => e,
+    };
+    assert_eq!(e.code(), "badArgs", "unexpected: {e}");
+    assert!(e.to_string().contains("arcLengthPrevDu"), "{e}");
+}
+
+#[test]
+fn run_zero_validates_parameters_and_combinations() {
+    // ArcLength：step<=0 / NaN / Linear / rigidDiaphragm 在 steps=0 时也报错
+    let mut m = build_softening_1dof();
+    for (step, code) in [
+        (0.0, "badArgs"),
+        (-0.003, "badArgs"),
+        (f64::NAN, "nonFinite"),
+        (f64::INFINITY, "nonFinite"),
+    ] {
+        let r = m.run_with(
+            SolverKind::BandGeneral,
+            0,
+            Integrator::ArcLength { step },
+            newton(),
+        );
+        expect_err(r, code);
+    }
+    let r = m.run_with(
+        SolverKind::BandGeneral,
+        0,
+        Integrator::ArcLength { step: 0.003 },
+        Algorithm::Linear,
+    );
+    let msg = expect_err(r, "badArgs");
+    assert!(msg.contains("ArcLength"), "{msg}");
+    {
+        let mut md = Session::new(3, 6).unwrap();
+        md.add_node(1, &[0.0, 0.0, 0.0]).unwrap();
+        md.add_node(2, &[1.0, 0.0, 0.0]).unwrap();
+        md.add_node(3, &[0.0, 0.0, 1.0]).unwrap();
+        md.fix_node(1, &[0, 1, 2, 3, 4, 5]).unwrap();
+        md.rigid_diaphragm(2, 2, &[3]).unwrap();
+        let p = md.plain_pattern();
+        md.nodal_load(p, 3, vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+            .unwrap();
+        let r = md.run_with(
+            SolverKind::BandGeneral,
+            0,
+            Integrator::ArcLength { step: 0.01 },
+            newton(),
+        );
+        let msg = expect_err(r, "unimplemented");
+        assert!(msg.contains("rigidDiaphragm"), "{msg}");
+    }
+    // MinUnbalDispNorm：steps=0 仍校验参数与算法（Linear → badArgs）
+    let mut me = build_elastic_1dof_simple();
+    let integ = Integrator::MinUnbalDispNorm {
+        dlambda1: 0.1,
+        jd: 5,
+        min_lambda: 1e-8,
+        max_lambda: 1.0,
+    };
+    let r = me.run_with(SolverKind::BandGeneral, 0, integ, Algorithm::Linear);
+    let msg = expect_err(r, "badArgs");
+    assert!(msg.contains("MinUnbalDispNorm"), "{msg}");
+    let r = me.run_with(
+        SolverKind::BandGeneral,
+        0,
+        Integrator::MinUnbalDispNorm {
+            dlambda1: 0.1,
+            jd: 0,
+            min_lambda: 1e-8,
+            max_lambda: 1.0,
+        },
+        newton(),
+    );
+    expect_err(r, "badArgs");
+    // 合法参数 steps=0 仍为空操作
+    let st = me
+        .run_with(SolverKind::BandGeneral, 0, integ, newton())
+        .unwrap();
+    assert_eq!(st.steps, 0);
+    assert_eq!(me.time, 0.0);
+    assert_eq!(me.node_disp(2).unwrap()[0], 0.0);
+    let st = m
+        .run_with(
+            SolverKind::BandGeneral,
+            0,
+            Integrator::ArcLength { step: 0.003 },
+            newton(),
+        )
+        .unwrap();
+    assert_eq!(st.steps, 0);
+    assert_eq!(m.time, 0.0);
+}
+
+#[test]
+fn min_unbal_newton_on_nonlinear_model_rejects_linear() {
+    // 非线性 Concrete01 模型（wasm/JS 未显式给 algorithm 时的默认即 NewtonRaphson 1e-10/30）：
+    // 5 步自适应荷载步全部收敛且残差小。
+    let mut m = build_softening_1dof();
+    let integ = Integrator::MinUnbalDispNorm {
+        dlambda1: 0.5,
+        jd: 5,
+        min_lambda: 1e-8,
+        max_lambda: 1.0,
+    };
+    let default_newton = Algorithm::NewtonRaphson {
+        tol: 1e-10,
+        max_iter: 30,
+    };
+    let mut max_res = 0.0f64;
+    let mut ts = Vec::new();
+    for _ in 0..5 {
+        let st = m
+            .run_with(SolverKind::BandGeneral, 1, integ, default_newton)
+            .unwrap();
+        let n = m.axial_force(1).unwrap();
+        let res = (-st.time - n).abs();
+        max_res = max_res.max(res);
+        assert!(res < 1e-8, "residual = {res} at t={}", st.time);
+        assert!(st.iterations[0] >= 2, "iterations = {:?}", st.iterations);
+        ts.push(st.time);
+    }
+    println!("MinUnbal nonlinear default-Newton: ts={ts:?} max_res={max_res:.3e}");
+    assert!(max_res < 1e-8, "max residual {max_res}");
+    // 显式 Linear → badArgs（steps=1 与 steps=0 均拒绝）
+    let mut m2 = build_softening_1dof();
+    for steps in [1usize, 0] {
+        let r = m2.run_with(SolverKind::BandGeneral, steps, integ, Algorithm::Linear);
+        let msg = expect_err(r, "badArgs");
+        assert!(msg.contains("MinUnbalDispNorm"), "{msg}");
+        assert_eq!(m2.time, 0.0);
+    }
 }
 
 #[test]
@@ -600,16 +962,9 @@ fn min_unbal_disp_norm_linear_adaptation_clamps_and_sign() {
         prev = s.time;
     }
 
-    // 3) Linear 算法允许：k = 1 → Δλ_next = clamp(Δλ·Jd/1)
-    let mut m3 = Session::new(2, 2).unwrap();
-    m3.add_node(1, &[0.0, 0.0]).unwrap();
-    m3.add_node(2, &[1.0, 0.0]).unwrap();
-    m3.fix_node(1, &[0, 1]).unwrap();
-    m3.fix_node(2, &[1]).unwrap();
-    m3.add_truss(1, 2, 1.0, Box::new(Elastic::new(100.0).unwrap()))
-        .unwrap();
-    let p3 = m3.plain_pattern();
-    m3.nodal_load(p3, 2, vec![1.0, 0.0]).unwrap();
+    // 3) ModifiedNewton on linear elastic：k = 2 → Δλ_next = clamp(Δλ·Jd/2)
+    //    （原 Linear(k=1) 分支已移除：MinUnbalDispNorm + Linear 现报 badArgs，见下）
+    let mut m3 = build_elastic_1dof_simple();
     let integ3 = Integrator::MinUnbalDispNorm {
         dlambda1: 0.05,
         jd: 3,
@@ -617,20 +972,26 @@ fn min_unbal_disp_norm_linear_adaptation_clamps_and_sign() {
         max_lambda: 1.0,
     };
     let s1 = m3
-        .run_with(SolverKind::BandGeneral, 1, integ3, Algorithm::Linear)
+        .run_with(SolverKind::BandGeneral, 1, integ3, modified_newton())
         .unwrap();
-    assert_eq!(s1.iterations, vec![1]);
+    assert_eq!(s1.iterations, vec![2]);
     assert!((s1.time - 0.05).abs() < 1e-14);
     let s2 = m3
-        .run_with(SolverKind::BandGeneral, 1, integ3, Algorithm::Linear)
+        .run_with(SolverKind::BandGeneral, 1, integ3, modified_newton())
         .unwrap();
-    assert_eq!(s2.iterations, vec![1]);
+    assert_eq!(s2.iterations, vec![2]);
+    let dt2 = s2.time - s1.time;
     assert!(
-        (s2.time - 0.05 - 0.15).abs() < 1e-12,
-        "Linear k=1 → next Δλ = 0.05·3/1 = 0.15, t={}",
-        s2.time
+        (dt2 - 0.05 * 3.0 / 2.0).abs() < 1e-12,
+        "ModifiedNewton k=2 → next Δλ = 0.05·3/2 = 0.075, got {dt2}"
     );
     assert!((m3.node_disp(2).unwrap()[0] - 0.01 * s2.time).abs() < 1e-12);
+    // 显式 Linear 算法 → badArgs（即使 steps = 0）；错误消息含 MinUnbalDispNorm
+    for steps in [1usize, 0] {
+        let r = m3.run_with(SolverKind::BandGeneral, steps, integ3, Algorithm::Linear);
+        let msg = expect_err(r, "badArgs");
+        assert!(msg.contains("MinUnbalDispNorm"), "{msg}");
+    }
 
     // 4) 负 dlambda1：符号保持
     let mut m4 = Session::new(2, 2).unwrap();
@@ -658,12 +1019,56 @@ fn min_unbal_disp_norm_linear_adaptation_clamps_and_sign() {
         assert!((m4.node_disp(2).unwrap()[0] - 0.01 * s.time).abs() < 1e-12);
         prev = s.time;
     }
+
+    // 5) 首步固定为 dlambda1（不 clamp）；min/max 只约束后续步
+    //    dlambda1=0.5 > maxLambda=0.1 → 增量 [0.5, 0.1, 0.05, …]
+    let mut m5 = build_elastic_1dof_simple();
+    let integ5 = Integrator::MinUnbalDispNorm {
+        dlambda1: 0.5,
+        jd: 1,
+        min_lambda: 0.01,
+        max_lambda: 0.1,
+    };
+    let mut prev5 = 0.0;
+    for (k, &de) in [0.5, 0.1, 0.05].iter().enumerate() {
+        let s = m5
+            .run_with(SolverKind::BandGeneral, 1, integ5, newton())
+            .unwrap();
+        assert!(
+            ((s.time - prev5) - de).abs() < 1e-12,
+            "first-step-unclamped step {}: Δλ {} vs {de}",
+            k + 1,
+            s.time - prev5
+        );
+        prev5 = s.time;
+    }
+    //    dlambda1=0.001 < minLambda=0.02 → 增量 [0.001, 0.02, 0.02, …]
+    let mut m6 = build_elastic_1dof_simple();
+    let integ6 = Integrator::MinUnbalDispNorm {
+        dlambda1: 0.001,
+        jd: 1,
+        min_lambda: 0.02,
+        max_lambda: 1.0,
+    };
+    let mut prev6 = 0.0;
+    for &de in &[0.001, 0.02, 0.02] {
+        let s = m6
+            .run_with(SolverKind::BandGeneral, 1, integ6, newton())
+            .unwrap();
+        assert!(
+            ((s.time - prev6) - de).abs() < 1e-12,
+            "first-step-below-min: Δλ {} vs {de}",
+            s.time - prev6
+        );
+        prev6 = s.time;
+    }
 }
 
 #[test]
 fn min_unbal_disp_norm_failure_rollback_and_continue() {
-    // (a) maxIter=1 不足以收敛 → Convergence，状态回滚
+    // (a) maxIter=1 不足以收敛 → Convergence，状态回滚（含 toJSON 逐位一致：Truss length/dir 缓存）
     let mut m = build_softening_1dof();
+    let json_before = m.to_json_string().unwrap();
     let fail_alg = Algorithm::NewtonRaphson {
         tol: 1e-10,
         max_iter: 1,
@@ -681,6 +1086,7 @@ fn min_unbal_disp_norm_failure_rollback_and_continue() {
     assert_eq!(m.time, 0.0);
     assert_eq!(m.node_disp(2).unwrap()[0], 0.0);
     assert_eq!(m.axial_force(1).unwrap(), 0.0);
+    assert_eq!(m.to_json_string().unwrap(), json_before);
 
     // (b) 更大迭代上限 + dlambda1=5 成功（爬升段解析解）
     let st = m

@@ -64,7 +64,8 @@
   "rayleigh": { "alphaM": 0.0, "betaK": 0.0, "betaKinit": 0.0, "betaKcomm": 0.0 },
   "rayleighK0": null,
   "rayleighKc": null,
-  "trbdf2": { "valid": false, "parity": 0, "dt": 0.0, "prevU": [], "prevV": [] }
+  "trbdf2": { "valid": false, "parity": 0, "dt": 0.0, "prevU": [], "prevV": [] },
+  "arcLengthPrevDu": null
 }
 ```
 
@@ -74,11 +75,12 @@
 - **单位与含义**：`mass/fixed/disp/reaction/vel/accel` 长度 = `ndf`；`coords` 长度 = `ndm`。`disp`/`vel`/`accel` 与 `*Commit` 分别是 trial / committed 状态；`reaction` 保留最近一次求解写入值（继续求解会被重算覆盖）。
 - **`rayleighK0` / `rayleighKc`**：`null` 或稀疏三元组数组 `[[row, col, value], …]`（Rayleigh `betaKinit`/`betaKcomm` 的切线缓存，跨 `run(1)` 调用保持）。恢复后继续时程与连续路径一致。
 - **`trbdf2`**：`{valid, parity(0|1), dt, prevU, prevV}`（TRBDF2 的奇偶与上两步历史；`valid=false` 表示尚未开始/被非 TRBDF2 步打断）。
+- **`arcLengthPrevDu`**（M7-01 修订）：`null` 或 `ArcLength` 上一步收敛的自由 dof 位移增量（自由 dof 缩减向量，长度 = 自由 dof 数、元素有限）。恢复后新建 `ArcLength` 分析续算沿原加载/软化分支前进（峰后 cut=6/8/10 的 JSON 与二进制恢复续算与连续路径逐位一致，max diff 0）。**旧快照**缺失该字段按 `null` 兼容（不报错）；若在峰后恢复不含该字段的旧快照，首步方向未知（按 `+1` 处理）可能沿上升支回弹——建议在峰前恢复，或使用新快照。`MinUnbalDispNorm` 的自适应步长状态仍不序列化（恢复后首步从 `dlambda1` 重新开始）。
 - **`patterns[i]`**：`PlainPattern`；`eleLoad` 已在添加时折算成等价节点荷载并入 `loads`（因此 `loads` 含节点荷载与 `eleLoad` 的全部条目，顺序为添加顺序）；`frozen: null | number` 保存 `loadConst()` 冻结的荷载因子。`series` 支持 `Linear` `Constant` `Path`(dt/values/factor/startTime/useLast) `Trig`(tStart/tEnd/period/factor/shift/zeroShift)。
 - **`elements[i]`**：`type` = 内置单元 `type_name`（见 §4）；参数键 + 子对象（`material`/`materials`/`section`/`sections`）+ `state`（trial 与 `c*` committed 字段）。
 - **错误**：JSON 语法/截断/非有限数/尾随字符 → `io`；`version` 非 1、未知 `type`、缺必需字段/长度不符/类型不符/重复 tag/记录与负载 `type`/`tag` 不一致/节点引用缺失 → `badArgs`（节点缺失在元素/荷载引用处可为 `notFound`）；无法序列化对象 → `unimplemented`。
 - **未知字段（严格拒绝）**：顶层与所有已知对象层级（`node` / `element` / `material` / `section` / `fiber` / `series` / `pattern` / `load` / `state` / `commit` / `trial` / `rayleigh` / `trbdf2` 等）只接受 schema 已列字段；任何未知键 → `badArgs`，消息含对象路径（如 `nodes[0] (tag 1)`、`elements[0] (type ...)`、`patterns[0]`）与键名，不静默忽略/丢弃。合法旧快照（全部已知字段）不受影响。
-- **快照状态校验（恢复入口即失败）**：`Model.fromJSON` / `Model.loadBinary` / `Session::from_json_str` / `from_binary` 重建阶段即校验：单元 state 变长/定长数组精确长度（`strain/stress/resisting/c*` 按 GP 数与 `ndof = n_nodes·ndf`）；梁单元 `points.len() == weights.len() == sections.len()` 且与积分规则逐值一致，`sectionDeformations/sectionForces/cSectionDeformations/cSectionForces` 行数 = 积分点数、每行 2 分量；`rayleighK0/rayleighKc` 稀疏三元组 `(row, col)` 均 `< ndof`、无重复、值有限；`trbdf2` 的 `valid/parity/dt/prevU/prevV` 组合合法（`prevU/prevV` 非空时长度 = `ndof`；`valid=false` 仅允许默认空状态）；节点 `coords`/`mass`/`fixed`/`disp`/… 长度，`loads[].values` 长度 = `ndf`。失败统一 `FeaError::badArgs`（消息含字段名/期望长度/实际长度与单元 tag/type 上下文），不会把畸形状态带入续算。
+- **快照状态校验（恢复入口即失败）**：`Model.fromJSON` / `Model.loadBinary` / `Session::from_json_str` / `from_binary` 重建阶段即校验：单元 state 变长/定长数组精确长度（`strain/stress/resisting/c*` 按 GP 数与 `ndof = n_nodes·ndf`）；梁单元 `points.len() == weights.len() == sections.len()` 且与积分规则逐值一致，`sectionDeformations/sectionForces/cSectionDeformations/cSectionForces` 行数 = 积分点数、每行 2 分量；`rayleighK0/rayleighKc` 稀疏三元组 `(row, col)` 均 `< ndof`、无重复、值有限；`trbdf2` 的 `valid/parity/dt/prevU/prevV` 组合合法（`prevU/prevV` 非空时长度 = `ndof`；`valid=false` 仅允许默认空状态）；`arcLengthPrevDu` 为 `null` 或长度 = 自由 dof 数且值有限的数组（长度不符 → `badArgs`，非有限 → `nonFinite`）；节点 `coords`/`mass`/`fixed`/`disp`/… 长度，`loads[].values` 长度 = `ndf`。失败统一 `FeaError::badArgs`（消息含字段名/期望长度/实际长度与单元 tag/type 上下文），不会把畸形状态带入续算。
 - **多积分点截面/材料一致性**：`DispBeamColumn2D` / `ForceBeamColumn2D` 的 `sections[1..]` 纤维数量、每纤维 `yRel`/`area`、材料 `type` 与全部参数必须与 `sections[0]` 一致（不一致 → `badArgs`，消息含 `sections[i]` 与差异路径如 `fibers[0].material.E`）；各积分点 state 独立恢复（允许不同）。`FourNodeQuad`/`Brick` 的 `materials[1..]` GP 参数同理必须与 `materials[0]` 一致，状态独立恢复。
 
 ## 3. 二进制快照格式（`version = 1`）
@@ -108,7 +110,7 @@
 
 FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; h = h.wrapping_mul(prime)`（JS 侧用 `Math.imul`）。
 
-**记录顺序**：`Node`（tag 升序）→ 各内置单元（`type_name` = `Element::type_name()`，tag 升序）→ `Diaphragm`（tag = 序号）→ `PlainPattern`（tag = 序号）→ `Session`（tag = 0，负载含 `rayleigh`/`rayleighK0`/`rayleighKc`/`trbdf2`）。
+**记录顺序**：`Node`（tag 升序）→ 各内置单元（`type_name` = `Element::type_name()`，tag 升序）→ `Diaphragm`（tag = 序号）→ `PlainPattern`（tag = 序号）→ `Session`（tag = 0，负载含 `rayleigh`/`rayleighK0`/`rayleighKc`/`trbdf2`/`arcLengthPrevDu`）。
 
 **读取校验顺序**（任何失败都是 `FeaError`，不 panic）：
 
@@ -185,6 +187,7 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 - `time`、`nextElemTag`、`stamp`（`Domain.stamp` 单调计数，恢复后保持；避免拓扑缓存误判）。
 - `rayleigh`：`{alphaM, betaK, betaKinit, betaKcomm}`；`rayleighK0`/`rayleighKc` 稀疏三元组或 `null`。
 - `trbdf2`：`{valid, parity, dt, prevU, prevV}`。
+- `arcLengthPrevDu`：`null` 或自由 dof 缩减向量 `[f64]`（`ArcLength` 方向延续；旧快照缺省按 `null`）。
 
 ### 4.6 Registry 路由
 
@@ -255,7 +258,7 @@ interface Model {
 | 场景 | 错误码 | 说明 |
 |---|---|---|
 | 非法 JSON / 截断 / 非有限数 / 二进制截断 / 坏校验和 / 记录负载非法 | `io` | 不 panic；消息含偏移或记录位置 |
-| 坏魔数 / 坏版本 / 非 0 flags / 未知 `type_name` / 缺字段 / 长度不符 / 重复 tag / `type`/`tag` 不一致 / 非法 `parity` / 未知 JSON 字段 / 状态数组长度或索引越界（Rayleigh）/ `sections`·`materials` 后续参数与原型不一致 / `Steel02.dir` 非 `-1,0,1` 等 | `badArgs` | 消息含具体字段/路径/类型/支持名单；在 `fromJSON`/`loadBinary` 重建阶段抛出 |
+| 坏魔数 / 坏版本 / 非 0 flags / 未知 `type_name` / 缺字段 / 长度不符 / 重复 tag / `type`/`tag` 不一致 / 非法 `parity` / 未知 JSON 字段 / 状态数组长度或索引越界（Rayleigh）/ `sections`·`materials` 后续参数与原型不一致 / `Steel02.dir` 非 `-1,0,1` / `arcLengthPrevDu` 长度 ≠ 自由 dof 数等 | `badArgs` | 消息含具体字段/路径/类型/支持名单；在 `fromJSON`/`loadBinary` 重建阶段抛出 |
 | 引用不存在的节点（元素或荷载） | `notFound` | `{kind:"node", tag}`；`Model.node/element` 缺失 → `{kind:"node"|"element", tag}` |
 | `time` 非有限等非有限输入 | `nonFinite` | 编码/恢复数值守卫 |
 | recorder/envelope/uniformExcitation/自定义（插件/JS）对象 | `unimplemented` | 消息以 `cannot serialize` 开头并指出对象；不静默丢状态 |
@@ -269,7 +272,7 @@ interface Model {
 - **不支持**：`recorders` / `envelopes` / `uniformExcitation`；插件（原生 dylib / WASM）与 JS class 自定义材料/单元；自定义 `impl` 对象（未覆盖 `snapshot`）；跨版本迁移（仅 version 1）。
 - **`eleLoad`**：不保留原始 `bodyForce/surfaceLoad` 规格，只保留已折算的等价节点荷载条目（与 `PlainPattern.loads` 既有语义一致，继续求解与冻结行为完全一致）。
 - **`UniformExcitation`**：明确 `unimplemented`；需要地面运动时请重建模型或改用等效节点荷载。
-- **求解配置**：不保存；恢复后需重新调用 `analysis(...)`（`dt`、`integrator`、`algorithm`、`solver` 等）。
+- **求解配置**：不保存；恢复后需重新调用 `analysis(...)`（`dt`、`integrator`、`algorithm`、`solver` 等）。`ArcLength` 方向状态 `arcLengthPrevDu` 例外：作为模型级跨步状态随快照保存（M7-01 修订）；`MinUnbalDispNorm` 自适应步长状态不保存。旧快照缺 `arcLengthPrevDu` 字段按 `null` 恢复（峰后恢复首步方向未知，可能回弹，见 §2）。
 - **句柄**：恢复得到的是新 `Model`；对旧 `Model` 的 `Node/ElementRef/Recorder` 句柄仍指向旧对象，不迁移。
 - **`Rayleigh K0/Kc`**：缓存以稀疏三元组保存（含顺序），恢复后继续时程逐位一致；若模型含 `rigidDiaphragm`，`transient` 本身不支持（既有约束）。
 - **JSON 体积**：字段完整无压缩（可读/diff 优先）；大批量传输建议 `saveBinary()`（示例约 0.47× JSON）。

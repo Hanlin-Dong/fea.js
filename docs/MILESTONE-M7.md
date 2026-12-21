@@ -1,6 +1,7 @@
 # MILESTONE M7（首批）— 静力积分器 `ArcLength` / `MinUnbalDispNorm` + `eigen` 特征值 / 模态分析
 
-> 日期：2026-12-21 · 状态：**M7 首批（`docs/02` 优先级 1–2）完成**（工作树，未 `git add/commit`，待父代理验收提交）。
+> 日期：2026-12-21 · 状态：**M7 首批（`docs/02` 优先级 1–2）已提交 `6318257`**；独立审查结论 **0 Blocker / 3 Major / 6 Minor / 3 Nit** → **审查修订完成**（当前工作树，未 `git add/commit`，待父代理提交；`docs/reviews/` 未改动）：
+> Major 1 峰后方向随 M6.5 快照序列化（`arcLengthPrevDu`，JSON+二进制，旧快照缺省兼容）；Major 2 ArcLength 预测纳入非零初始不平衡 `R0 = P(t0) − f_int(u0)`（Path/Trig 支持）；Major 3 `MinUnbalDispNorm + Linear` 拒绝且未指定算法时默认 `NewtonRaphson`；Minor 4–9：`run(0)` 校验统一、NormDispIncr 假收敛警示、`eigen` 真正只读（`toJSON()` 逐位一致）+ Truss 回滚查询缓存、Jacobi 未收敛报 `convergence`、文档状态回填、`r.norms` 语义；Nit 10：极限点措辞、首步不 clamp 说明+测试、Cholesky 相对阈值已知限制+对比度测试。
 > 规格：[`docs/specs/M7-01-integrators.md`](specs/M7-01-integrators.md) · [`docs/specs/M7-02-eigen-modal.md`](specs/M7-02-eigen-modal.md) ·
 > 计划：[`docs/02-feajs-开发计划.md`](02-feajs-开发计划.md) §M7 · 进度：[`docs/00-开发路径.md`](00-开发路径.md) §3k / §3l ·
 > 用户文档：[`docs/guide/api-analysis.md`](guide/api-analysis.md) / [`docs/guide/api-model.md`](guide/api-model.md) / [`site/guide/analysis.md`](../site/guide/analysis.md) / [`site/guide/model.md`](../site/guide/model.md) ·
@@ -10,12 +11,12 @@
 
 | 层 | 交付 |
 |---|---|
-| `feajs-analysis` | `Integrator::{ArcLength { step }, MinUnbalDispNorm { dlambda1, jd, min_lambda, max_lambda }}`；`run_arc_length_step`（位移范数柱面弧长 `‖Δu‖₂ = Δs`：预测 `K⁻¹dP/dt` + 校正 `K⁻¹R`/`K⁻¹dP/dt` + 约束二次方程求根 + 方向一致根选择 + 收敛写反力 commit + 失败回滚）；`run_min_unbal_step`（自适应荷载步，复用既有 Newton / 线性路径）；`assemble_internal_force` / `write_disp` / `write_reactions` 辅助；新增 `eigen.rs`（自写 Cholesky `K=L Lᵀ` + 合同变换 `C=L⁻¹ML⁻ᵀ` + 循环 Jacobi + M-归一 + 全 dof 振型写回；`solve_eigen`）与 1 单测 |
-| `feajs-api` | `Session::{run_with, run_with_into}` 分派新积分器；`run_arc_length_into`、`run_min_unbal_into`、`reset_min_unbal`、`Session::eigen(num_modes)`；新增状态 `arc_length_prev_du` / `min_unbal_state`（切换积分器清除对侧状态）；重导出 `EigenResult` |
-| `feajs-wasm` | `ArcLength` / `MinUnbalDispNorm` 类（构造校验 + 只读字段 + `kind`）；`analysis("static", …)` 解析与静态积分器拒绝信息更新（含两新类）；`Model.eigen(numModes?)` → `{ numModes, eigenvalues, frequencies, periods, modeShapes: Float64Array[] }` |
+| `feajs-analysis` | `Integrator::{ArcLength { step }, MinUnbalDispNorm { dlambda1, jd, min_lambda, max_lambda }}`；`run_arc_length_step`（位移范数柱面弧长 `‖Δu‖₂ = Δs`：预测 `R0=P(t0)−f_int(u0)`、`q=K⁻¹dP/dt`、`r=K⁻¹R0` → 预测 `r+qΔt` 满足约束 + 校正 `K⁻¹R`/`K⁻¹dP/dt` + 约束二次方程求根 + 方向一致根选择 + 收敛写反力 commit + 失败回滚）；`run_min_unbal_step`（自适应荷载步，复用既有 Newton，拒绝 `Linear`）；`validate_nonlinear_algorithm` 共用校验；`assemble_internal_force` / `write_disp` / `write_reactions` 辅助；新增 `eigen.rs`（自写 Cholesky `K=L Lᵀ` + 合同变换 `C=L⁻¹ML⁻ᵀ` + 循环 Jacobi（未收敛报 `convergence`）+ M-归一 + 全 dof 振型写回；`solve_eigen` 在 `Domain::clone()` 上装配 → 真正只读）与 3 单测 + static_analysis 1 单测 |
+| `feajs-api` | `Session::{run_with, run_with_into}` 分派新积分器；`run_arc_length_into`、`run_min_unbal_into`、`reset_min_unbal`、`Session::eigen(num_modes)`；新增状态 `arc_length_prev_du` / `min_unbal_state`（切换积分器清除对侧状态；`arcLengthPrevDu` 随 M6.5 JSON/二进制快照序列化）；重导出 `EigenResult` / `validate_nonlinear_algorithm` |
+| `feajs-wasm` | `ArcLength` / `MinUnbalDispNorm` 类（构造校验 + 只读字段 + `kind`）；`analysis("static", …)` 解析：两新类**未显式给 algorithm 时默认 `NewtonRaphson(1e-10, 30)`**，显式 `Linear` 构造期 `badArgs`；`Model.eigen(numModes?)` → `{ numModes, eigenvalues, frequencies, periods, modeShapes: Float64Array[] }` |
 | `packages/fea.js` | facade 导出 `ArcLength` / `MinUnbalDispNorm`（node/web 双入口）；`index.d.ts` 增 `ArcLength`、`MinUnbalDispNorm`、`EigenResult`、`Model.eigen(numModes?: number \| { numModes?: number })`、`analysis("static")` 积分器联合类型；release 双目标 wasm |
-| 测试（Rust） | `crates/feajs-api/tests/m7_integrators.rs` **11 tests** · `crates/feajs-api/tests/m7_eigen.rs` **5 tests**（+ `feajs-analysis` eigen 单测 1） |
-| 测试（JS） | `tests/js/m7_integrators.test.ts` **11 tests** · `tests/js/m7_eigen.test.ts` **5 tests** |
+| 测试（Rust） | `crates/feajs-api/tests/m7_integrators.rs` **16 tests** · `crates/feajs-api/tests/m7_eigen.rs` **6 tests**（+ `feajs-analysis` eigen 单测 3 · static_analysis 单测 1） |
+| 测试（JS） | `tests/js/m7_integrators.test.ts` **14 tests** · `tests/js/m7_eigen.test.ts` **6 tests** |
 | 示例 | `examples/arc_length_pushover.js`（Concrete01 软化桁架 `ArcLength` 15 步越过峰值 + 与 `DisplacementControl` 同 u 对照 + `MinUnbalDispNorm` 上升段 8 步）· `examples/modal_analysis.js`（8 单元悬臂梁前 3 阶 + Euler–Bernoulli 对照 + 残差/正交性 + Steel01 屈服前后切线频率） |
 | 文档 | `docs/specs/M7-01-integrators.md` · `docs/specs/M7-02-eigen-modal.md` · 本报告 · `docs/00-开发路径.md` 头部/§3k/§3l/§4/§5 · `docs/02` §M7 状态脚注 · `README.md` · `docs/guide/{README,api-analysis,api-model,examples}.md` · `site/guide/{analysis,model,examples}.md` · `docs/04-feajs-JS-API设计.md` · `packages/fea.js/README.md` · `examples/README.md` |
 
@@ -39,9 +40,9 @@ const r = m.eigen(3); // 或 m.eigen() / m.eigen({ numModes: 3 })
 ```
 
 - Rust：`Session::run_with(..., Integrator::ArcLength { step }, ...)` / `Integrator::MinUnbalDispNorm { .. }`、`Session::eigen(num_modes) -> Result<EigenResult, FeaError>`；`feajs-analysis` 导出 `run_arc_length_step` / `run_min_unbal_step` / `solve_eigen` / `EigenResult`。
-- `ArcLength` 语义：预测 `K q = dP/dt`、`Δu_pred = q·sign·Δs/‖q‖`（首步 `+1`，之后 `sign(q·Δu_prev)`）；校正解 `K δu_r = R`、`K δu_q = dP/dt`，约束二次方程 `a δt² + b δt + c = 0`（`a=‖δu_q‖², b=2(Δu+δu_r)·δu_q, c=‖Δu+δu_r‖²−Δs²`），根选择取与当前 `Δu` 同向的根；收敛 `‖R_free‖₂ < tol`（每步至少 1 次校正）；收敛后写反力 + commit。
-- `MinUnbalDispNorm` 语义：每步 `t += Δλ` 按 LoadControl 式 Newton（或 `Linear` 一次求解）；成功步后 `Δλ_next = sign(Δλ)·clamp(|Δλ|·Jd/max(k,1), minLambda, maxLambda)`（`k` = 该步迭代次数）；状态跨 `run(1)` 持久、新 `analysis` 重置。
-- `eigen` 语义：自由 dof 上 `K φ = λ M φ`（`K` = 当前切线刚度、`M` = 节点质量 + 单元质量）；`K` Cholesky → `C = L⁻¹ M L⁻ᵀ` → 循环 Jacobi → 最大 `μ = 1/λ` → `φ = L⁻ᵀ y`；M-归一 `φᵀMφ = 1`、最大幅值分量取正；固定 dof 为 0；全 dof 振型长度 = 节点数 × ndf；**不修改模型状态**（不 commit、不改 `time`/位移/反力）。
+- `ArcLength` 语义：步首 `R0 = P(t0) − f_int(u0)`、`q = K⁻¹ dP/dt`、`r = K⁻¹ R0`；`r = 0` 时 `Δu_pred = q·sign·Δs/‖q‖`（首步 `+1`，之后 `sign(q·Δu_prev)`），`r ≠ 0`（Path/Trig 非零初始荷载）解 `‖r + q·Δt‖ = Δs` 取方向一致的根；校正解 `K δu_r = R`、`K δu_q = dP/dt`，约束二次方程 `a δt² + b δt + c = 0`（`a=‖δu_q‖², b=2(Δu+δu_r)·δu_q, c=‖Δu+δu_r‖²−Δs²`），根选择取与当前 `Δu` 同向的根；收敛 `‖R_free‖₂ < tol`（每步至少 1 次校正）；收敛后写反力 + commit；方向状态随快照保存。
+- `MinUnbalDispNorm` 语义：每步 `t += Δλ` 按 LoadControl 式 Newton（`Linear` 拒绝）；成功步后 `Δλ_next = sign(Δλ)·clamp(|Δλ|·Jd/max(k,1), minLambda, maxLambda)`（`k` = 该步迭代次数；首步固定 `dlambda1` 不裁剪，min/max 仅约束后续）；状态跨 `run(1)` 持久、新 `analysis` 重置；JS 未给 `algorithm` 时默认 `NewtonRaphson`。
+- `eigen` 语义：自由 dof 上 `K φ = λ M φ`（`K` = 当前切线刚度、`M` = 节点质量 + 单元质量）；`K` Cholesky → `C = L⁻¹ M L⁻ᵀ` → 循环 Jacobi（未收敛报 `convergence`, `test="Jacobi"`）→ 最大 `μ = 1/λ` → `φ = L⁻ᵀ y`；M-归一 `φᵀMφ = 1`、最大幅值分量取正；固定 dof 为 0；全 dof 振型长度 = 节点数 × ndf；**真正只读**（`Domain::clone()` 上装配 → `toJSON()` 逐位不变，不 commit、不改 `time`/位移/反力/查询缓存）。
 
 ## 3. 限制与明确不支持
 
@@ -50,46 +51,74 @@ const r = m.eigen(3); // 或 m.eigen() / m.eigen({ numModes: 3 })
 | `ArcLength` + `Linear` 算法 | `badArgs`（弧长需迭代/求根） |
 | `ArcLength` + `dP/dt = 0`（`ConstantSeries` / `loadConst` 冻结 / 无荷载） | `badArgs` |
 | `ArcLength` + `rigidDiaphragm` | `unimplemented`（`MinUnbalDispNorm` 支持） |
-| `ArcLength` 无实根 / `maxIter` 不足 / 奇异 | `convergence` / `convergence` / `singular`，回滚（位移/材料/`time`/方向保留） |
+| `ArcLength` 预测无实根（非零初始不平衡 + 过小 `step`） | `badArgs`（消息含 `‖r‖`/`Δs`；先平衡模型或增大 `step`） |
+| `ArcLength` 无实根 / `maxIter` 不足 / 奇异 | `convergence` / `convergence` / `singular`，回滚（位移/材料/`time`/方向保留，`toJSON()` 逐位恢复） |
 | `ArcLength` 是否有 `alpha` 荷载权重 / 自适应 `Δs` / 线搜索 | 未做（纯位移范数约束 + 固定 `Δs`） |
-| 精确极限点处 `K_t` 恰好奇异 | `singular`（用不恰好落在极值点的 `step` 采样即可越过） |
+| 极限点附近 `K_t` 恰为数值零（某些采样/多 DOF） | `singular`（有限 `Δs` 采样通常可越过，如 1-DOF `Δs=0.003`） |
 | `MinUnbalDispNorm` 参数非法（零/非有限/`Jd<1` 或小数/`minLambda<=0`/`minLambda>maxLambda`） | `badArgs` / `nonFinite` |
-| `MinUnbalDispNorm` 不收敛 / 奇异 | `convergence` / `singular`，回滚（`t` 不变） |
+| `MinUnbalDispNorm` + `Linear` 算法 | `badArgs`（wasm `analysis` 构造期 + Rust `run(0)`/`run(1)` 均拒绝；默认算法为 `NewtonRaphson`） |
+| `MinUnbalDispNorm` 不收敛 / 奇异 | `convergence` / `singular`，回滚（`t` 不变；`toJSON()` 逐位恢复） |
+| `run(0)` | 空操作，但仍校验参数/算法/隔板组合 |
 | `eigen` + `rigidDiaphragm` | `unimplemented`（无 `TᵀKT`/`TᵀMT` 投影） |
 | `eigen` 且 `K` 非正定 / 奇异（软化、机构、未约束刚体模态） | `badArgs`（消息含 `K not positive definite`）；不返回负/零特征值 |
 | `eigen` 且 `M` 全零 / 正特征值不足（集中质量梁超请求） | `badArgs` |
 | `eigen` 且无自由 dof / `numModes = 0` / `numModes > nfree` / 非整数 | `badArgs`；非有限 → `nonFinite` |
 | `eigen` 规模 / 算法 | 稠密 `O(n³)`（`n ≤ 300` 可接受）；无稀疏 Lanczos / 子空间迭代 / shift-invert |
+| `eigen` Jacobi 未收敛 / Cholesky 高对比度阈值 | 100 轮未收敛 → `convergence` (`test="Jacobi"`)；相对主元阈值 `1e-12·max_diag` 拒绝对比度 ≥1e12 的 SPD 模型（已知限制，单测对比度） |
 | `responseSpectrum` / `modalDamping` | 未做（M7 剩余 backlog） |
-| 自适应状态 / 方向状态的 save/restore | 不随快照保存（`analysis` 配置本就不序列化；恢复后重新 `analysis`） |
+| 自适应状态 / 方向状态的 save/restore | `ArcLength` 方向状态 `arcLengthPrevDu` **随快照保存**（JSON+二进制，旧快照缺省 `null`）；`MinUnbalDispNorm` 自适应状态不保存（恢复后从 `dlambda1`） |
 
-## 4. 实测数字（2026-12-21）
+## 4. 实测数字（2026-12-21，审查修订后全量复验）
 
 | 项 | 结果 |
 |---|---|
 | `cargo fmt --all -- --check` | ✓ |
 | `cargo clippy --workspace --all-targets -- -D warnings` | ✓ |
-| `cargo test --workspace` | **383 passed / 0 failed / 2 ignored**（366 + 17：`m7_integrators` 11 + `m7_eigen` 5 + `feajs-analysis` eigen 单测 1；2 ignored = 既有 doctest + CLI 冒烟） |
-| `cargo test -p feajs-api --test m7_integrators --test m7_eigen` | **16 passed / 0 failed**（11 + 5） |
-| `pnpm --filter fea.js build:release` | ✓（wasm raw **1,337,846 B**；Node zlib gzip-9 **465,181 B**；较 M6.5 基线 1,289,395 / 446,118 +48,451 / +19,063 B） |
-| `pnpm --filter feajs-web check:budget` | ✓（wasm-web / wasm-node raw 1,337,846 B ≤1,572,864 · gzip-9 465,181 B ≤512,000） |
-| `pnpm test`（vitest） | **31 files / 201 tests passed**（+2 files / +16 tests：`m7_integrators` 11 + `m7_eigen` 5；0 failed） |
-| `node examples/*.js` | **29/29**（+2：`arc_length_pushover.js` / `modal_analysis.js`） |
-| `pnpm --filter feajs-web build` | ✓（wasm 1,337.84 kB / gzip 470.16 kB；主 JS 3,393.27 kB / gzip 869.67 kB；worker 87.78 kB；CSS 106.55 kB） |
-| `pnpm --filter feajs-web test:e2e` | **11 passed / 0 failed**（3.3 min，默认 msedge + SwiftShader；未改 demo，无回归） |
-| `pnpm docs:build` | ✓（vitepress v1.6.4，18.10 s） |
+| `cargo test --workspace` | **392 passed / 0 failed / 2 ignored**（6318257 基线 383 + 修订回归 9：`m7_integrators` 11→16（+5）· `m7_eigen` 5→6（+1）· `feajs-analysis` eigen 单测 1→3（+2）· static_analysis 单测 +1；2 ignored = 既有 doctest + CLI 冒烟） |
+| `cargo test -p feajs-api --test m7_integrators --test m7_eigen` | **22 passed / 0 failed**（16 + 6） |
+| `pnpm --filter fea.js build:release` | ✓（wasm raw **1,355,139 B**；Node zlib gzip-9 **471,620 B**；较 6318257 1,337,846 / 465,181 +17,293 / +6,439 B；较 M6.5 基线 1,289,395 / 446,118 +65,744 / +25,502 B） |
+| `pnpm --filter feajs-web check:budget` | ✓（wasm-web / wasm-node raw 1,355,139 B ≤1,572,864 · gzip-9 471,620 B ≤512,000） |
+| `pnpm test`（vitest） | **31 files / 205 tests passed**（6318257 基线 201 + 4：`m7_integrators` 11→14、`m7_eigen` 5→6；0 failed） |
+| `node examples/*.js` | **29/29**（未改示例逻辑；`arc_length_pushover.js` 峰值步 7 `t=7.961111111`，末步 `t=7.027777778`） |
+| `pnpm --filter feajs-web build` | ✓（wasm 1,355.13 kB / gzip 476.72 kB；主 JS 3,393.27 kB / gzip 869.67 kB；worker 87.78 kB；CSS 106.55 kB） |
+| `pnpm --filter feajs-web test:e2e` | **11 passed / 0 failed**（2.9 min，默认 msedge + SwiftShader；未改 demo，无回归） |
+| `pnpm docs:build` | ✓（vitepress v1.6.4；首跑 18.45 s，文档回填后复跑 13.67 s） |
 | `site/` 内部词检查 | `grep -rn "codex\|审查\|M[0-9]-" site --include=*.md` 空（exit 1） |
 | goldens | 21（未改既有 golden） |
+
+**审查修订回归关键数字（Rust + JS 实测）**
+
+- **ArcLength 峰后快照方向**：1-DOF Concrete01 `ArcLength(0.003)` × 12 连续参考；在 cut=6/8/10 保存
+  `toJSON`/`saveBinary` 恢复续算：`max |Δt| = 0.000e+0`、`max |Δu| = 0.000e+0`（断言 ≤1e-12）；
+  JSON/二进制往返 `toJSON()` 逐位一致；旧快照删除 `arcLengthPrevDu` 按 `null` 兼容，畸形长度 → `badArgs`。
+- **ArcLength 非零初始荷载**：`Path([1,2]) dt=1 useLast=true`、`step=0.01` → `t=1`、`u=-0.01`、残差 `0`；
+  `Path([0.001,0.002])`、`step=1e-5` → `t=1`、`u=-1e-5`、残差 `0`；非零偏移 `Trig(zeroShift=1,factor=4,shift=0.25)`
+  2 步 `t=[0.00682704148812011, 0.10158500177658039]`、`max |P-f_int| = 4.403e-11`、约束误差 `0`；
+  `Path([0,1,2,1])` 前两段 `t=[1,2]` 正常、冻结段（`t=3, useLast=false`）→ `badArgs`（`dP/dt`）。
+- **MinUnbal 算法约束**：非线性 Concrete01 5 步默认 Newton（JS 未给 `algorithm`）：
+  `t=[0.5, 1.125, 1.90625, 2.8828125, 3.8828125]`、`max residual = 4.441e-16`；显式 `Linear` → `badArgs`
+  （JS `analysis` 构造期；Rust `run(1)` 与 `run(0)`、`run_min_unbal_step` 均拒绝）。
+- **run(0) 校验**：ArcLength `step=0/-/NaN/Inf`、`Linear`、`rigidDiaphragm` 与 MinUnbal `Linear`/非法参数在
+  `steps=0` 均报对应错误；合法参数仍为空操作。
+- **回滚 toJSON 逐位**：ArcLength 第 7 步 `maxIter=1` 与 MinUnbal 首步 `maxIter=1` 失败回滚后
+  `toJSON()` 与失败前逐位相同（Truss `length/dir` 查询缓存纳入 commit/revert；`Concrete01` `-0.0` 不泄漏）。
+- **eigen 真正只读**：Concrete01 桁架冷启动 `eigen(1)` 前后 `toJSON()` 逐位一致（Truss `length 0`、
+  `dir [0,0,0]`、Concrete01 `-0.0` 不变）；先 `systemMatrix()` 预热后 `eigen` 仍逐位一致。
+- **Jacobi 未收敛**：`jacobi(&3×3稠密对称, max_sweeps=1)` → `FeaError::Convergence`（`test="Jacobi"`）；
+  `max_sweeps=100/200` 结果一致（≤1e-12）。**Cholesky 阈值**：`diag(1,1e-11)` 通过，`1e-12/1e-13` → `badArgs`
+  （`not positive definite`）。
+- **MinUnbal 首步不裁剪**：`dlambda1=0.5, min=0.01, max=0.1` → `[0.5, 0.1, 0.05]`；
+  `dlambda1=0.001, min=0.02` → `[0.001, 0.02, 0.02]`。
 
 **关键数字**
 
 - **1-DOF Concrete01 软化桁架**（`L=10, A=2, fpc=-4, epsc0=-0.002, fpcu=-0.5, epsU=-0.02`；解析峰值 `t=8 @ u=-0.02`）：`ArcLength(step=0.003)` × 15 步，采样峰值步 7 `t=7.961111111 @ u=-0.021`（解析同值），随后单调下降至步 15 `t=7.027777778 @ u=-0.045`；每步 `iterations=[1]`、残差 `0`（≤1e-15）、约束 `|‖Δu‖−Δs| ≤ 1e-18`。
 - **ArcLength vs DisplacementControl**（同 15 个 `u` 点）：`max |Δt| = 8.882e-16`（断言 ≤1e-9）；`ModifiedNewton` 同路径 `|Δt| ≤ 1e-9`。
-- **2-DOF Concrete01 链**（`A1=2, A2=1`；理论极限 `t=16/3≈5.3333`）：`ArcLength(0.005)` × 12 步，峰值采样步 7 `t=5.3305518`，步 8 起下降至 4.8645657；残差 ≤ `2.168e-10`（tol 1e-9）、约束误差 ≤ `1.735e-18`。
-- **MinUnbalDispNorm**（2-DOF 链，`dlambda1=0.05, Jd=5, minLambda=1e-8, maxLambda=0.3` × 15）：`Δλ = [0.05, 0.0833333, 0.1388889, 0.2314815, 0.2893519, 0.3×10]`，`t_final = 3.7930556`，`max k = 4`，残差 ≤ `1.332e-15`，位移误差 ≤ `2.602e-18`；与固定步长 `LoadControl` 同 `t` 差 `3.469e-18 / 5.204e-18`；`Linear` 算法 `k=1` → 按 ×`Jd` 增长并裁剪；负 `dlambda1` 符号保持；刚性隔板壳墙 `MinUnbalDispNorm(0.2, Jd=2)` × 3 → `t=0.6`、`iterations=[2,2,2]`，与 `LoadControl(0.2)` 差 ≤1e-10。
+- **2-DOF Concrete01 链**（`A1=2, A2=1`；理论极限 `t=16/3≈5.3333`）：`ArcLength(0.005)` × 12 步，峰值采样步 7 `t=5.3305518`，步 8 起下降至 4.8645657；残差 ≤ `2.168e-10`（tol 1e-9）、约束误差 ≤ `3.469e-18`（修订后；残差预测项带来末位变化）。
+- **MinUnbalDispNorm**（2-DOF 链，`dlambda1=0.05, Jd=5, minLambda=1e-8, maxLambda=0.3` × 15）：`Δλ = [0.05, 0.0833333, 0.1388889, 0.2314815, 0.2893519, 0.3×10]`，`t_final = 3.7930556`，`max k = 4`，残差 ≤ `1.332e-15`，位移误差 ≤ `2.602e-18`；与固定步长 `LoadControl` 同 `t` 差 `3.469e-18 / 5.204e-18`；负 `dlambda1` 符号保持；`ModifiedNewton`（k=2）自适应公式与 min/max 裁剪；刚性隔板壳墙 `MinUnbalDispNorm(0.2, Jd=2)` × 3 → `t=0.6`、`iterations=[2,2,2]`，与 `LoadControl(0.2)` 差 ≤1e-10。
 - **eigen 1-DOF 弹簧-质量**（`k=100, m=2`）：`λ=50`、`ω=7.0710678118654755`、`T=0.8885765876316732`、`φ=[0, 0, 0.7071067811865475, 0]`。
 - **eigen 3-DOF 链**解析 `λ_j = 400 sin²((2j−1)π/14)`：`[19.80622641951616, 155.4958132087371, 324.69796037174666]` vs `[19.806226419516175, 155.49581320873708, 324.6979603717467]`，max 相对误差 `7.175e-16`。
-- **eigen 2D 悬臂梁**（8×`ElasticBeamColumn2D`，`L=10, E=1000, A=1, I=0.01, rho=1, consistent`）：`ω_FEM = [0.111186397, 0.696847519, 1.952223929]` vs Euler–Bernoulli `[0.111186165, 0.696791804, 1.951037228]`，相对误差 `2.08e-6 / 8.00e-5 / 6.08e-4`；4→8 单元单调收敛；**NumPy 独立对照**（27×27 `K`/`M`：`cholesky` + `eigvalsh(L⁻¹ML⁻ᵀ)`）max 相对差 `5.704e-13`；`max |ΦᵀMΦ − I| = 4.313e-15`（NumPy 侧 `4.25e-15`）；`max ‖Kφ−λMφ‖/‖Kφ‖ = 9.430e-13`（Rust 测试断言 ≤1e-9）。
+- **eigen 2D 悬臂梁**（8×`ElasticBeamColumn2D`，`L=10, E=1000, A=1, I=0.01, rho=1, consistent`）：`ω_FEM = [0.111186397, 0.696847519, 1.952223929]` vs Euler–Bernoulli `[0.111186165, 0.696791804, 1.951037228]`，相对误差 `2.08e-6 / 8.00e-5 / 6.08e-4`；4→8 单元单调收敛；**NumPy 独立对照**（27×27 `K`/`M`：`cholesky` + `eigvalsh(L⁻¹ML⁻ᵀ)`）max 相对差 `5.704e-13`（审查复算 `5.136e-13`，同量级、非逐位可复现）；`max |ΦᵀMΦ − I| = 4.313e-15`（NumPy 侧 `4.25e-15`）；`max ‖Kφ−λMφ‖/‖Kφ‖ = 9.430e-13`（Rust 测试断言 ≤1e-9）。
 - **非线性切线**：1-DOF `Steel01(E=100, Fy=1, b=0.1)` 弹性 `λ=100, ω=10`；`LoadControl(1.5)` 屈服后（`u=0.06`）切线 `bE=10` → `λ=10, ω=3.162278`；eigen 前后 `disp`/`axialForce()`/`time` 不变（≤1e-15），随后继续加载到 `t=2.0` 正常收敛。
 - **失败回滚**：`ArcLength` 第 7 步 `maxIter=1` → `convergence`，`time/u/N` 保持步 6 状态，续跑 6 步与连续 12 步路径差 ≤1e-9；`MinUnbalDispNorm` `maxIter=1` 或 `dlambda1=8.5`（越峰）→ 回滚 `t=0/u=0/N=0`，换小 `dlambda1` 续跑成功。
 
@@ -99,7 +128,7 @@ const r = m.eigen(3); // 或 m.eigen() / m.eigen({ numModes: 3 })
 |---|---|---|
 | 优先级 1：`ArcLength` / `MinUnbalDispNorm` 积分器 | Rust `Integrator` 变体 + 独立求解函数 + `Session` 分派 + wasm/facade 类 + d.ts | ✅ 软化路径越过极限点（t 先升后降）；自适应步长符合公式；失败回滚；参数错误明确 |
 | 优先级 2：`eigen` 特征值 + 模态（自写） | `feajs-analysis/src/eigen.rs`（Cholesky + 循环 Jacobi，无新依赖）+ `Session::eigen` + `Model.eigen` + d.ts | ✅ 1-DOF/3-DOF 解析 ≤`7.2e-16`；悬臂梁 vs Euler–Bernoulli / NumPy ≤`5.7e-13`；残差 ≤`9.4e-13`；正交性 `4.3e-15`；切线频率变化；错误路径 |
-| 测试（Rust `m7_integrators.rs` / `m7_eigen.rs`，JS `m7_integrators.test.ts` / `m7_eigen.test.ts`） | 11 + 5 Rust；11 + 5 JS | ✅ 全过 |
+| 测试（Rust `m7_integrators.rs` / `m7_eigen.rs`，JS `m7_integrators.test.ts` / `m7_eigen.test.ts`） | 16 + 6 Rust（+ 分析层单测 4）；14 + 6 JS | ✅ 全过（392 Rust / 31 files·205 vitest） |
 | 示例 `examples/arc_length_pushover.js` / `examples/modal_analysis.js` | 两示例可跑并打印对照数字 | ✅ |
 | 文档（specs / MILESTONE / 00 / README / guide / site / 04 / 包 README / 示例 README） | 本报告与链接文档 | ✅ |
 | 不回归既有行为 | `LoadControl` / `DisplacementControl` / goldens 21 / 既有测试 | ✅（见 §4 实测） |
@@ -127,7 +156,9 @@ const r = m.eigen(3); // 或 m.eigen() / m.eigen({ numModes: 3 })
 - **`ArcLength` 每步至少 1 次校正**：线性弹性预测已满足平衡与约束，仍做 1 次校正使 `iterations ≥ 1`（`[1]`），保证 `norms` 记录最终残差 `‖R‖₂`。
 - **`ArcLength` + `rigidDiaphragm` → `unimplemented`**：隔板投影 + 弧长约束二次方程需额外约束处理；`MinUnbalDispNorm` 复用既有隔板 Newton 路径故支持（有测试）。
 - **`MinUnbalDispNorm` 的 `Jd` 语义**：clean-room 简化 —— 「目标迭代次数」，`Δλ_next = sign·clamp(|Δλ|·Jd/max(k,1))`；与 OpenSees 同名积分器内部的最小非平衡位移范数归一化细节无关。
-- **`eigen` 用 `K` 当前切线**：非线性状态下取 `assemble_tangent` 的当前切线（屈服后切线 `bE` → 频率下降）；`assemble_tangent` 会按当前节点位移同步单元 trial（与 `m.systemMatrix()` 一致），在收敛状态等价幂等，不 commit、不改 `time`/位移。
-- **`eigen` 数值算法自写**：`K` Cholesky（相对主元阈值 `1e-12·μ_max`）+ `C=L⁻¹ML⁻ᵀ` + 循环 Jacobi（最多 100 轮扫描，`off ≤ 1e-15·‖diag‖` 停）；无新外部依赖；未复制/翻译 OpenSees 源码；NumPy 仅作独立数值对照（不进入运行时/测试依赖）。
+- **`eigen` 用 `K` 当前切线**：非线性状态下取 `assemble_tangent` 的当前切线（屈服后切线 `bE` → 频率下降）；装配在 `Domain::clone()` 上进行 → **真正只读**（原模型 trial/查询缓存与 `toJSON()` 逐位不变；冷启动与预热均测），不 commit、不改 `time`/位移。
+- **`eigen` 数值算法自写**：`K` Cholesky（相对主元阈值 `1e-12·μ_max`，高对比度 ≥1e12 的合法 SPD 模型会被拒为 `badArgs`，已作为已知限制与单测固化）+ `C=L⁻¹ML⁻ᵀ` + 循环 Jacobi（最多 100 轮扫描，`off ≤ 1e-15·‖diag‖` 停；未收敛返回 `FeaError::Convergence { iter: 100, norm: off, test: "Jacobi" }`，不静默）；无新外部依赖；未复制/翻译 OpenSees 源码；NumPy 仅作独立数值对照（不进入运行时/测试依赖）。
 - **`eigen` 振型符号**：最大幅值分量取正（确定性输出）。
-- **未 `git add/commit/push/reset`**：全部改动在工作树，待父代理提交；`docs/reviews/` 未改动。
+- **`MinUnbalDispNorm` 首步不裁剪**：`minLambda` / `maxLambda` 只约束后续步（首步固定 `dlambda1`）；`NormDispIncr` 假收敛风险已写入 spec/guide（建议收紧 `tol` 或用残差判据 `ArcLength`）。
+- **快照范围**：`ArcLength` 方向状态 `arcLengthPrevDu` 已随 M6.5 JSON/二进制快照保存（旧快照缺省 `null`，峰后恢复旧快照可能回弹已文档警示）；`MinUnbalDispNorm` 自适应状态仍不保存。
+- **未 `git add/commit/push/reset`**：审查修订（含文档回填与 release dist）在当前工作树，待父代理提交；`docs/reviews/` 未改动（审查报告由父代理归档）。

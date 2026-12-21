@@ -118,8 +118,8 @@ s.setTrialStrain(0.002); s.stress(); s.tangent();
 |---|---|
 | `LoadControl` | `{ stepSize }` |
 | `DisplacementControl` | `{ node, dof: "ux" \| 1, step }` |
-| `ArcLength` | `{ step }`（位移范数柱面弧长 `‖Δu‖₂ = Δs`；需 `NewtonRaphson`/`ModifiedNewton`） |
-| `MinUnbalDispNorm` | `{ dlambda1, Jd?, minLambda?, maxLambda? }`（自适应荷载步；`Δλ_next = sign·clamp(|Δλ|·Jd/max(k,1))`） |
+| `ArcLength` | `{ step }`（位移范数柱面弧长 `‖Δu‖₂ = Δs`；需 `NewtonRaphson`/`ModifiedNewton`，未指定 `algorithm` 时默认 `NewtonRaphson`；显式 `Linear` → `badArgs`） |
+| `MinUnbalDispNorm` | `{ dlambda1, Jd?, minLambda?, maxLambda? }`（自适应荷载步；`Δλ_next = sign·clamp(|Δλ|·Jd/max(k,1))`；需 `NewtonRaphson`/`ModifiedNewton`，未指定时默认 `NewtonRaphson`；显式 `Linear` → `badArgs`；首步不裁剪，min/max 仅约束后续步） |
 | `Newmark` | `{ gamma, beta }` |
 | `HHT` | `{ alpha }` |
 | `TRBDF2` | `{}`（M3 可后置） |

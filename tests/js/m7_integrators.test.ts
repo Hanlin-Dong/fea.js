@@ -15,6 +15,8 @@ import {
   ModifiedNewton,
   Linear,
   ConstantSeries,
+  Path,
+  Trig,
 } from "fea.js";
 
 const FPC = -4, EPSC0 = -0.002, FPCU = -0.5, EPSCU = -0.02;
@@ -100,6 +102,19 @@ function buildElastic1Dof() {
   const p = m.plainPattern();
   p.nodalLoad(n2, { fx: 1 });
   return { m, n2 };
+}
+
+/** 1-DOF 弹性桁架（L=10, A=2, E=1000 → K = EA/L = 200；参考荷载 fx=-1 → P = -factor(t)）。 */
+function buildElasticWithSeries(series: any) {
+  const m = new Model({ ndm: 2, ndf: 2 });
+  const n1 = m.addNode(1, 0, 0);
+  const n2 = m.addNode(2, 10, 0);
+  n1.fix("all");
+  n2.fix("uy");
+  const el = m.addElement(new Truss({ i: n1, j: n2, A: 2, material: new Elastic({ E: 1000 }) }));
+  const p = m.plainPattern(series);
+  p.nodalLoad(n2, { fx: -1 });
+  return { m, n2, el };
 }
 
 describe("M7-01 · ArcLength (cylindrical arc-length, displacement norm)", () => {
@@ -234,6 +249,7 @@ describe("M7-01 · ArcLength (cylindrical arc-length, displacement norm)", () =>
     const u3Before = cur.n3.disp()[0];
     const n1Before = cur.el1.axialForce();
     const n2Before = cur.el2.axialForce();
+    const jsonBefore = cur.m.toJSON();
     const aBad = cur.m.analysis("static", { integrator: integ, algorithm: newton(1e-9, 1) });
     expectFeaError(() => aBad.run(1), "convergence");
     expect(aBad.time).toBe(tBefore);
@@ -241,6 +257,7 @@ describe("M7-01 · ArcLength (cylindrical arc-length, displacement norm)", () =>
     expect(cur.n3.disp()[0]).toBe(u3Before);
     expect(Math.abs(cur.el1.axialForce() - n1Before)).toBeLessThan(1e-15);
     expect(Math.abs(cur.el2.axialForce() - n2Before)).toBeLessThan(1e-15);
+    expect(cur.m.toJSON(), "rollback toJSON bitwise").toBe(jsonBefore);
     // 换回 maxIter=50 续跑剩余 6 步
     const aResume = cur.m.analysis("static", { integrator: integ, algorithm: alg });
     for (let k = 6; k < 12; k++) {
@@ -280,20 +297,23 @@ describe("M7-01 · ArcLength (cylindrical arc-length, displacement norm)", () =>
     expectFeaError(() => new ArcLength({ step: 0.01, extra: 1 } as any), "badArgs");
     expectFeaError(() => new ArcLength({ step: "0.01" } as any), "badArgs");
 
-    // Linear 算法 → badArgs
+    // Linear 算法 → badArgs（analysis 构造期即拒绝；Rust run_* 亦拒绝）
     {
       const { m, n2 } = buildSoftening1Dof();
-      const a = m.analysis("static", { integrator: new ArcLength({ step: 0.003 }), algorithm: new Linear() });
-      let err: any = null;
-      try {
-        a.run(1);
-      } catch (e) {
-        err = e;
-      }
-      expect(err?.name).toBe("FeaError");
-      expect(err.code).toBe("badArgs");
+      const err = expectFeaError(
+        () => m.analysis("static", { integrator: new ArcLength({ step: 0.003 }), algorithm: new Linear() }),
+        "badArgs",
+      );
       expect(err.message).toContain("ArcLength");
       expect(n2.disp()[0]).toBe(0);
+    }
+    // 未显式给 algorithm → 默认 NewtonRaphson（不再默认 Linear）
+    {
+      const { m, n2 } = buildSoftening1Dof();
+      const a = m.analysis("static", { integrator: new ArcLength({ step: 0.003 }) });
+      const r = a.run(1);
+      expect(Math.abs(r.time - tAnalytic1Dof(-0.003))).toBeLessThan(1e-9);
+      expect(Math.abs(n2.disp()[0] + 0.003)).toBeLessThan(1e-11);
     }
     // Constant 系列（dP/dt = 0）→ badArgs
     {
@@ -326,6 +346,156 @@ describe("M7-01 · ArcLength (cylindrical arc-length, displacement norm)", () =>
       expect(a.time).toBe(0);
       expect(n2.disp()[0]).toBe(0);
     }
+    // run(0) 仍校验组合：rigidDiaphragm + ArcLength → unimplemented
+    {
+      const md = new Model({ ndm: 3, ndf: 6 });
+      const n1 = md.addNode(1, 0, 0, 0);
+      const n2 = md.addNode(2, 1, 0, 0);
+      const n3 = md.addNode(3, 0, 0, 1);
+      n1.fix("all");
+      md.rigidDiaphragm({ direction: 2, master: n2, nodes: [n3] });
+      md.plainPattern().nodalLoad(n3, { fx: 1 });
+      const a = md.analysis("static", { integrator: new ArcLength({ step: 0.01 }), algorithm: newton() });
+      const err = expectFeaError(() => a.run(0), "unimplemented");
+      expect(err.message).toContain("rigidDiaphragm");
+    }
+  });
+
+  it("nonzero initial load: Path([1,2]), Path([0.001,0.002]) and offset Trig converge with constraint", () => {
+    const integ = new ArcLength({ step: 0.01 });
+    // Path([1,2]) dt=1 useLast=true：P(0)=-1，K=200 → Δt=1、u=-0.01、P(1)=-2 = f_int
+    {
+      const { m, n2, el } = buildElasticWithSeries(new Path({ dt: 1, values: [1, 2], useLast: true }));
+      const a = m.analysis("static", { integrator: integ, algorithm: newton() });
+      const r = a.run(1);
+      expect(Math.abs(r.time - 1)).toBeLessThan(1e-12);
+      const u = n2.disp()[0];
+      expect(Math.abs(u + 0.01)).toBeLessThan(1e-12);
+      expect(Math.abs(Math.abs(u) - 0.01)).toBeLessThan(1e-12);
+      expect(Math.abs(-2 - el.axialForce())).toBeLessThan(1e-12);
+      expect(r.norms[0]).toBeLessThan(1e-12);
+    }
+    // Path([0.001,0.002]) step=1e-5
+    {
+      const { m, n2, el } = buildElasticWithSeries(new Path({ dt: 1, values: [0.001, 0.002], useLast: true }));
+      const a = m.analysis("static", { integrator: new ArcLength({ step: 1e-5 }), algorithm: newton() });
+      const r = a.run(1);
+      expect(Math.abs(r.time - 1)).toBeLessThan(1e-9);
+      const u = n2.disp()[0];
+      expect(Math.abs(u + 1e-5)).toBeLessThan(1e-14);
+      expect(Math.abs(Math.abs(u) - 1e-5)).toBeLessThan(1e-14);
+      expect(Math.abs(-0.002 - el.axialForce())).toBeLessThan(1e-12);
+      expect(r.norms[0]).toBeLessThan(1e-12);
+    }
+    // 非零偏移 Trig：zeroShift=1、factor=4、shift=0.25 → factor(0)≈1.833；步 1/2 平衡 factor=2/4
+    {
+      const phi = 0.25 - (1 / (2 * Math.PI)) * Math.asin(1 / 4);
+      const factorAt = (t: number) => 1 + 4 * Math.sin(2 * Math.PI * t + phi);
+      const { m, n2, el } = buildElasticWithSeries(
+        new Trig({ tStart: 0, tEnd: 10, period: 1, factor: 4, shift: 0.25, zeroShift: 1 }),
+      );
+      const a = m.analysis("static", { integrator: integ, algorithm: newton() });
+      let prevU = 0;
+      let maxRes = 0;
+      let maxCon = 0;
+      const ts: number[] = [];
+      for (let k = 1; k <= 2; k++) {
+        const r = a.run(1);
+        const u = n2.disp()[0];
+        const con = Math.abs(Math.abs(u - prevU) - 0.01);
+        maxCon = Math.max(maxCon, con);
+        expect(con, `Trig step ${k} constraint`).toBeLessThan(1e-12);
+        const res = Math.abs(-factorAt(r.time) - el.axialForce());
+        maxRes = Math.max(maxRes, res);
+        expect(res, `Trig step ${k} residual`).toBeLessThan(1e-9);
+        expect(r.norms[0]).toBeLessThan(1e-9);
+        ts.push(r.time);
+        prevU = u;
+      }
+      expect(Math.abs(ts[0] - 0.006827)).toBeLessThan(1e-2);
+      expect(maxRes).toBeLessThan(1e-9);
+      expect(maxCon).toBeLessThan(1e-12);
+    }
+  });
+
+  it("Path([0,1,2,1]) first two segments work; frozen segment reports badArgs", () => {
+    const { m, n2 } = buildElasticWithSeries(
+      new Path({ dt: 1, values: [0, 1, 2, 1], useLast: false }),
+    );
+    const a = m.analysis("static", { integrator: new ArcLength({ step: 0.005 }), algorithm: newton() });
+    let prevU = 0;
+    for (let k = 1; k <= 2; k++) {
+      const r = a.run(1);
+      const u = n2.disp()[0];
+      expect(Math.abs(r.time - k)).toBeLessThan(1e-12);
+      expect(Math.abs(Math.abs(u - prevU) - 0.005)).toBeLessThan(1e-12);
+      expect(Math.abs(-r.time - (u * 200))).toBeLessThan(1e-9); // P=-t, f_int = K·u
+      prevU = u;
+    }
+    m.setTime(3); // t >= t_last（useLast=false）→ factor=0、dP/dt=0 冻结段
+    const err = expectFeaError(() => a.run(1), "badArgs");
+    expect(err.message).toContain("dP/dt");
+  });
+
+  it("post-peak toJSON/saveBinary snapshot restores ArcLength direction (cut 6/8/10 bitwise ≤1e-12)", () => {
+    const step = 0.003;
+    const integ = new ArcLength({ step });
+    const alg = newton();
+    const ref = buildSoftening1Dof();
+    const aRef = ref.m.analysis("static", { integrator: integ, algorithm: alg });
+    const refs: Array<{ t: number; u: number }> = [];
+    for (let k = 0; k < 12; k++) {
+      const r = aRef.run(1);
+      refs.push({ t: r.time, u: ref.n2.disp()[0] });
+    }
+    let maxDt = 0;
+    let maxDu = 0;
+    for (const cut of [6, 8, 10]) {
+      // JSON
+      const cur = buildSoftening1Dof();
+      const a = cur.m.analysis("static", { integrator: integ, algorithm: alg });
+      for (let k = 0; k < cut; k++) a.run(1);
+      const json = cur.m.toJSON();
+      const rj = Model.fromJSON(json);
+      expect(rj.toJSON(), `cut=${cut} JSON roundtrip`).toBe(json);
+      expect(JSON.parse(json).arcLengthPrevDu.length).toBe(1);
+      const sj = rj.analysis("static", { integrator: integ, algorithm: alg });
+      for (let k = cut; k < 12; k++) {
+        const r = sj.run(1);
+        const u = rj.node(2).disp()[0];
+        maxDt = Math.max(maxDt, Math.abs(r.time - refs[k].t));
+        maxDu = Math.max(maxDu, Math.abs(u - refs[k].u));
+        expect(Math.abs(r.time - refs[k].t), `cut=${cut} JSON step ${k + 1}`).toBeLessThanOrEqual(1e-12);
+        expect(Math.abs(u - refs[k].u), `cut=${cut} JSON step ${k + 1}`).toBeLessThanOrEqual(1e-12);
+      }
+      // binary
+      const cb = buildSoftening1Dof();
+      const ab = cb.m.analysis("static", { integrator: integ, algorithm: alg });
+      for (let k = 0; k < cut; k++) ab.run(1);
+      const rb = Model.loadBinary(cb.m.saveBinary());
+      expect(rb.toJSON(), `cut=${cut} binary/JSON`).toBe(json);
+      const sb = rb.analysis("static", { integrator: integ, algorithm: alg });
+      for (let k = cut; k < 12; k++) {
+        const r = sb.run(1);
+        const u = rb.node(2).disp()[0];
+        maxDt = Math.max(maxDt, Math.abs(r.time - refs[k].t));
+        maxDu = Math.max(maxDu, Math.abs(u - refs[k].u));
+        expect(Math.abs(r.time - refs[k].t), `cut=${cut} binary step ${k + 1}`).toBeLessThanOrEqual(1e-12);
+        expect(Math.abs(u - refs[k].u), `cut=${cut} binary step ${k + 1}`).toBeLessThanOrEqual(1e-12);
+      }
+    }
+    expect(maxDt).toBeLessThanOrEqual(1e-12);
+    expect(maxDu).toBeLessThanOrEqual(1e-12);
+    // 旧快照缺 arcLengthPrevDu → 按 null 兼容；畸形长度 → badArgs
+    const old = buildSoftening1Dof();
+    const aOld = old.m.analysis("static", { integrator: integ, algorithm: alg });
+    for (let k = 0; k < 8; k++) aOld.run(1);
+    const parsed = JSON.parse(old.m.toJSON());
+    delete parsed.arcLengthPrevDu;
+    const ro = Model.fromJSON(parsed);
+    expect(JSON.parse(ro.toJSON()).arcLengthPrevDu).toBeNull();
+    parsed.arcLengthPrevDu = [1, 2];
+    expectFeaError(() => Model.fromJSON(parsed), "badArgs");
   });
 });
 
@@ -444,24 +614,64 @@ describe("M7-01 · MinUnbalDispNorm (adaptive load stepping)", () => {
     }
   });
 
-  it("Linear algorithm allowed: k = 1 → Δλ grows by Jd until clamped", () => {
-    const A = buildElastic1Dof();
-    const a = A.m.analysis("static", {
-      integrator: new MinUnbalDispNorm({ dlambda1: 0.05, Jd: 3, maxLambda: 1 }),
-      algorithm: new Linear(),
-    });
-    const r1 = a.run(1);
-    expect(r1.iterations).toEqual([1]);
-    expect(r1.time).toBeCloseTo(0.05, 14);
-    const r2 = a.run(1);
-    expect(r2.iterations).toEqual([1]);
-    expect(r2.time).toBeCloseTo(0.05 + 0.15, 12);
-    expect(Math.abs(A.n2.disp()[0] - 0.01 * r2.time)).toBeLessThan(1e-12);
+  it("rejects explicit Linear; omitted algorithm defaults to NewtonRaphson on nonlinear model", () => {
+    // 显式 Linear → analysis 构造期 badArgs（不再允许非线性静默不平衡）
+    {
+      const A = buildElastic1Dof();
+      const err = expectFeaError(
+        () =>
+          A.m.analysis("static", {
+            integrator: new MinUnbalDispNorm({ dlambda1: 0.05, Jd: 3, maxLambda: 1 }),
+            algorithm: new Linear(),
+          }),
+        "badArgs",
+      );
+      expect(err.message).toContain("MinUnbalDispNorm");
+      expect(A.n2.disp()[0]).toBe(0);
+    }
+    // 未显式给 algorithm：非线性 Concrete01 默认 NewtonRaphson，5 步残差小
+    {
+      const { m, n2, el } = buildSoftening1Dof();
+      const a = m.analysis("static", {
+        integrator: new MinUnbalDispNorm({ dlambda1: 0.5, Jd: 5, minLambda: 1e-8, maxLambda: 1 }),
+      });
+      const ts: number[] = [];
+      let maxRes = 0;
+      for (let k = 0; k < 5; k++) {
+        const r = a.run(1);
+        expect(r.iterations.length).toBe(1);
+        expect(r.iterations[0]).toBeGreaterThanOrEqual(2);
+        const res = Math.abs(-r.time - el.axialForce());
+        maxRes = Math.max(maxRes, res);
+        expect(res, `step ${k + 1} residual`).toBeLessThan(1e-8);
+        ts.push(r.time);
+        expect(Math.abs(n2.disp()[0])).toBeGreaterThan(0);
+      }
+      expect(ts[0]).toBeCloseTo(0.5, 12);
+      expect(a.iterations().length).toBe(5);
+      expect(maxRes).toBeLessThan(1e-8);
+    }
+    // 首步固定为 dlambda1（不 clamp）；min/max 只约束后续步
+    {
+      const A = buildElastic1Dof();
+      const a = A.m.analysis("static", {
+        integrator: new MinUnbalDispNorm({ dlambda1: 0.5, Jd: 1, minLambda: 0.01, maxLambda: 0.1 }),
+        algorithm: newton(),
+      });
+      const steps = [0.5, 0.1, 0.05];
+      let prev = 0;
+      for (const de of steps) {
+        const r = a.run(1);
+        expect(Math.abs(r.time - prev - de)).toBeLessThan(1e-12);
+        prev = r.time;
+      }
+    }
   });
 
   it("failure rollback (maxIter=1 / dlambda1 beyond peak) and continue with smaller step", () => {
-    // (a) maxIter=1 收敛不足 → Convergence，回滚
+    // (a) maxIter=1 收敛不足 → Convergence，回滚（含 toJSON 逐位一致）
     const A = buildSoftening1Dof();
+    const jsonBefore = A.m.toJSON();
     const aFail = A.m.analysis("static", {
       integrator: new MinUnbalDispNorm({ dlambda1: 5, Jd: 5, maxLambda: 100 }),
       algorithm: newton(1e-10, 1),
@@ -470,6 +680,7 @@ describe("M7-01 · MinUnbalDispNorm (adaptive load stepping)", () => {
     expect(aFail.time).toBe(0);
     expect(A.n2.disp()[0]).toBe(0);
     expect(A.el.axialForce()).toBe(0);
+    expect(A.m.toJSON(), "MinUnbal rollback toJSON bitwise").toBe(jsonBefore);
     // (b) 足够迭代 → 单步 t=5 解析解
     const aOk = A.m.analysis("static", {
       integrator: new MinUnbalDispNorm({ dlambda1: 5, Jd: 5, maxLambda: 100 }),

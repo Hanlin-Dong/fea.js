@@ -1,10 +1,10 @@
 # M7-02 · `eigen` 特征值 / 模态分析
 
-> 日期：2026-12-21 · 状态：**M7 首批（优先级 2）实现完成**（工作树，待父代理验收后提交）。
+> 日期：2026-12-21 · 状态：**M7 首批（优先级 2）已提交 `6318257`**；独立审查结论 **0 Blocker / 3 Major / 6 Minor / 3 Nit** → **审查修订完成**（当前工作树，未 `git add/commit`，待父代理提交）：本片相关修订为 `eigen` **真正只读**（在 `Domain` 克隆上装配切线/质量 → 冷启动/预热 `toJSON()` 逐位一致，含 Truss `length/dir` 与 Concrete01 `-0.0`）、Jacobi 100 轮后未收敛显式报 `convergence`（`test="Jacobi"`）、Cholesky 相对主元阈值 `1e-12·max_diag` 作为已知限制写明并加对比度回归、NumPy 对照数字说明。
 > 位置：`crates/feajs-analysis/src/eigen.rs`（自写 Cholesky + 循环 Jacobi）·
 > `crates/feajs-api/src/session.rs`（`Session::eigen`）· `crates/feajs-wasm/src/classes.rs`（`Model.eigen`）·
 > `packages/fea.js/scripts/build.mjs`（`index.d.ts` `EigenResult`）。
-> 测试：`crates/feajs-api/tests/m7_eigen.rs`（5 tests）· `tests/js/m7_eigen.test.ts`（5 tests）·
+> 测试：`crates/feajs-api/tests/m7_eigen.rs`（6 tests）· `tests/js/m7_eigen.test.ts`（6 tests）·
 > 示例：`examples/modal_analysis.js`。
 > 算法：clean-room 自写（标准 Cholesky 分解 + 对称矩阵循环 Jacobi 特征分解；无新外部依赖；未复制/翻译
 > OpenSees 源码）。
@@ -20,6 +20,9 @@
     `mass_matrix`；一致/集中由单元 `rho` / `consistent` 决定）。
 - 输出 `num_modes` 个最低阶特征对：特征值 `λ`（升序）、圆频率 `ω=√λ`、频率 `f=ω/(2π)`、周期 `T=1/f`、
   振型（全 dof 向量，节点 tag 升序 × ndf；固定 dof 处为 0；M-归一 `φᵀMφ = 1`）。
+- **真正只读**：`solve_eigen` 在 `Domain::clone()` 上装配 `K` / `M`（`update` 只改克隆中的单元查询缓存与
+  材料 trial 状态），原 `Domain` 完全不变 → `eigen` 前后 `toJSON()` 逐位相同（冷启动与先调用
+  `systemMatrix()` 预热两种情形均测）。
 - **不在本片**：`rigidDiaphragm` 投影（`TᵀKT`/`TᵀMT`，当前明确 `unimplemented`）、`responseSpectrum` /
   `modalDamping`（M7 剩余 backlog）、稀疏 / Lanczos / 移位反迭代（当前稠密 O(n³)，`n ≤ 300` 可接受）、
   复模态 / 非对称 `K`、`K` 非正定（软化 / 机构）情形的负/零特征值。
@@ -89,9 +92,10 @@ res.modeShapes[0]; // Float64Array(ndof)：节点 tag 升序 × [ux, uy, rz, …
 2. `free_of / nfree`（`free_dof_map`）：固定 dof 不进入自由 dof。
    - `nfree == 0` → `badArgs`（`eigen: no free dofs (all dofs are fixed)`）；
    - `num_modes > nfree` → `badArgs`（`numModes {n} exceeds number of free dofs {nfree}`）。
-3. 装配 `K`（`assemble_tangent`，全 dof 三元组）与 `M`（`assemble_mass_matrix`，全 dof 三元组）→ 取自由 dof
-   子矩阵（稠密 `n×n`，重复项相加，对称化 `A ← (A+Aᵀ)/2`）；非有限项 → `nonFinite`；`M` 全零 → `badArgs`
-   （`mass matrix is zero — assign node masses (node.mass) or element rho`）。
+3. 在 `Domain::clone()` 上装配 `K`（`assemble_tangent`，全 dof 三元组）与 `M`（`assemble_mass_matrix`，全 dof
+   三元组）→ 取自由 dof 子矩阵（稠密 `n×n`，重复项相加，对称化 `A ← (A+Aᵀ)/2`）；非有限项 → `nonFinite`；
+   `M` 全零 → `badArgs`（`mass matrix is zero — assign node masses (node.mass) or element rho`）。
+   **原 `Domain` 不被 `update` 触及**（克隆成本 = 复制节点/材料/单元状态，`n ≤ 300` 可忽略）。
 
 ### 3.2 Cholesky `K = L Lᵀ`（`K` 正定假定）
 
@@ -108,6 +112,9 @@ for i = 0..n-1:
 
 - 相对主元阈值 `1e-12·μ_max`：奇异（机构 / 未约束刚体模态 / 软化负切线）在分解阶段即报 `badArgs`
   （消息含 `not positive definite`），不 panic。
+- **已知限制（高对比度刚度）**：该相对阈值会拒绝虽然 SPD 但刚度对比度 ≥1e12 的合法模型（实测 2×2
+  `diag(1, ε)`：`ε=1e-11` 通过、`ε=1e-12` 与 `ε=1e-13` 被报 `K not positive definite`），可能被误判为
+  机构；如需更高对比度可在未来版本将阈值可配置/降低（当前保持 1e-12 以稳健排除数值机构）。
 
 ### 3.3 合同变换 `C = L⁻¹ M L⁻ᵀ`
 
@@ -123,17 +130,22 @@ C ← (C + Cᵀ)/2       （消除浮点不对称）
 
 ```
 A ← C ;  V ← I
-最多 100 轮扫描：
+最多 100 轮扫描（函数形参 max_sweeps，生产调用 100）：
   若 off = √(Σ_{p<q} A_pq²) == 0 或 off ≤ 1e-15·√(Σ A_ii²) → 停止
   for p < q:
     若 A_pq == 0 或 |A_pq| ≤ 1e-18·(|A_pp|+|A_qq|) → 跳过
     τ = (A_qq − A_pp)/(2 A_pq)
     t = sign(τ)/(|τ| + √(1+τ²)) ;  c = 1/√(1+t²) ;  s = t·c
     A ← Jᵀ A J,  V ← V J    （J = [[c, s],[−s, c]] 作用在 p,q 列）
+循环结束后复算 off / diag：
+  若非有限 → nonFinite；若 off != 0 且 off > 1e-15·max(diag, 1e-300)
+    → FeaError::Convergence { iter: max_sweeps, norm: off, test: "Jacobi" }（不静默返回）
 μ_i = A_ii ;  y_i = V 的第 i 列
 ```
 
 - 每对旋转使 `A_pq = 0`；二次收敛；`n = 24`（8 单元悬臂梁）几轮扫描即达 `off ≤ 1e-15·‖diag‖`。
+- **未收敛显式报错**：100 轮后仍未达阈值 → `FeaError::Convergence`（`test="Jacobi"`，`norm` = 复算的
+  off-diag Frobenius 范数），不返回未完全对角化结果；内部单测以 `max_sweeps=1` 在 3×3 稠密对称矩阵上触发。
 - 复杂度：每轮扫描 `O(n³)`，最多 100 轮——`n ≤ 300` 可接受（稠密；大模型 / 稀疏需求列入未来 backlog）。
 
 ### 3.5 特征值 / 振型 / 归一化
@@ -163,10 +175,13 @@ A ← C ;  V ← I
 
 ### 3.6 状态语义
 
-- `solve_eigen` 只调用 `assemble_tangent`（与 `m.systemMatrix()` 相同的 `update` 同步）与 `assemble_mass_matrix`；
-  **不 commit、不改 `time` / 节点 disp / 反力**；测试验证 eigen 前后 `disp`、`axialForce()`、`time` 逐位一致且
-  之后可继续 `analysis(...).run()` 正常求解。
-- 失败（如 Cholesky 失败）不改变模型状态。
+- `solve_eigen` 在 `Domain::clone()` 上调用 `assemble_tangent`（`update` 只作用于克隆）与 `assemble_mass_matrix`；
+  原模型 **不 commit、不改 `time` / 节点 disp / 反力、不改单元查询缓存（Truss `length/dir`）与材料 trial
+  状态**；测试验证 eigen 前后 `disp`、`axialForce()`、`time` 一致，且 **冷启动与预热（先 `systemMatrix()`）
+  两种情形 `toJSON()` 逐位相同**，之后可继续 `analysis(...).run()` 正常求解。
+- 失败（如 Cholesky / Jacobi 失败）不改变模型状态（同样在克隆上装配）。
+- 相关回滚修复：`Truss::commit_state/revert_to_last_commit` 现同时保存/恢复 `length/dir` 查询缓存 →
+  MinUnbal / ArcLength 失败步回滚后 `toJSON()` 逐位一致（原冷启动失败回滚会残留 `length=10/dir=[1,0,0]`）。
 
 ---
 
@@ -179,6 +194,7 @@ A ← C ;  V ← I
 | `numModes > nfree` | `badArgs` | `exceeds number of free dofs` |
 | 无自由 dof（全固定） | `badArgs` | `no free dofs` |
 | `K` 非正定 / 奇异（机构 / 未约束刚体模态 / 软化负切线） | `badArgs` | `K not positive definite`（含主元与行号；提示 mechanism / rigid-body） |
+| Jacobi 100 轮扫描后仍未收敛（`off > 1e-15·‖diag‖`） | `convergence` | `iter: 100, norm: off, test: "Jacobi"`（内部单测 `max_sweeps=1` 触发；不静默） |
 | `M` 全零（无节点质量且无 `rho`） | `badArgs` | `mass matrix is zero` |
 | `M` 奇异导致正特征值不足（集中质量梁请求模式数 > 有效模态数） | `badArgs` | `only N positive generalized eigenvalues available` |
 | `rigidDiaphragm` 非空 | `unimplemented` | `eigen with rigidDiaphragm is not supported` |
@@ -220,9 +236,11 @@ Euler–Bernoulli 理论 `ω_n = (β_nL)²/L²·√(EI/(ρA))`（`β1L=1.8751040
 - 网格加密（4→8 单元）前三阶误差单调下降（测试断言）。
 - 8 单元 3 阶振型：`max |ΦᵀMΦ − I| = 4.313e-15`；示例内自由 dof 相对残差 `‖Kφ−λMφ‖ ≤ 9.43e-13`
   （Rust 测试断言 ≤1e-9）。
-- **NumPy 独立对照**（scratch：导出 27×27 `K`/`M`，`numpy.linalg.cholesky` + `eigvalsh( L⁻¹ML⁻ᵀ )`）：
-  λ = `[0.012362414870247, 0.485596464716785, 3.81117827003635]`；与 `m.eigen(3)` 最大相对差 **5.70e-13**；
-  NumPy 侧残差 3.80e-14、`|ΦᵀMΦ−I|` 4.25e-15。
+- **NumPy 独立对照**（scratch 脚本，未入库：导出 `K`/`M`，`numpy.linalg.cholesky` + `eigvalsh( L⁻¹ML⁻ᵀ )`）：
+  λ = `[0.012362414870247, 0.485596464716785, 3.81117827003635]`；与 `m.eigen(3)` 最大相对差 **5.70e-13**
+  （文档记录）；独立审查复算为 **5.136e-13**（同量级；不同 NumPy/LAPACK 版本非逐位复现）；NumPy 侧残差
+  3.80e-14、`|ΦᵀMΦ−I|` 4.25e-15（审查侧 `max_rel_lam=5.136e-13`、`max_mode_diff=4.552e-15`、残差 6.697e-13、
+  正交性 1.568e-15）。
 - 集中质量 2 单元梁（转动 dof 无质量，`rank(M)=4 < nfree=6`）：`eigen(2)` 成功（正 λ 升序、残差/正交性
   ≤1e-9）；`eigen(5)` → `badArgs`（消息含 `positive generalized eigenvalues`）。
 
@@ -241,12 +259,13 @@ JS 类型与对象选项非法 → 各自 `badArgs` / `nonFinite` / `unimplement
 
 ### 5.6 测试清单
 
-- Rust `crates/feajs-api/tests/m7_eigen.rs` **5 tests**：`sdof_spring_mass_eigen_matches_analytic` ·
+- Rust `crates/feajs-api/tests/m7_eigen.rs` **6 tests**：`sdof_spring_mass_eigen_matches_analytic` ·
   `three_dof_chain_eigen_matches_analytic` · `cantilever_beam_frequencies_approach_euler_bernoulli` ·
-  `nonlinear_tangent_eigen_frequency_drops_without_state_change` · `eigen_error_paths`；
-  `feajs-analysis/src/eigen.rs` 单测 1（Cholesky + Jacobi 小矩阵）。
-- JS `tests/js/m7_eigen.test.ts` **5 tests**：解析 1-DOF / 3-DOF 链、悬臂梁（理论 + 残差/正交性 + 集中质量）、
-  非线性切线 + 状态不变、错误与选项校验。
+  `nonlinear_tangent_eigen_frequency_drops_without_state_change` · `eigen_is_read_only_to_json_bitwise_cold_and_warm` ·
+  `eigen_error_paths`；`feajs-analysis/src/eigen.rs` 单测 **3**（Cholesky + Jacobi 小矩阵、Jacobi 未收敛
+  `max_sweeps=1` 触发 `convergence`、Cholesky 相对主元阈值对比度）。
+- JS `tests/js/m7_eigen.test.ts` **6 tests**：解析 1-DOF / 3-DOF 链、悬臂梁（理论 + 残差/正交性 + 集中质量）、
+  非线性切线 + 状态不变、eigen 只读 `toJSON()` 冷启动/预热逐位一致、错误与选项校验。
 - 示例 `examples/modal_analysis.js`（8 单元悬臂梁前 3 阶 λ/ω/f/T/振型摘要/理论对照/残差/正交性 + Steel01
   屈服前后 λ 变化）。
 
@@ -264,9 +283,15 @@ JS 类型与对象选项非法 → 各自 `badArgs` / `nonFinite` / `unimplement
 5. **振型符号**：最大幅值分量取正（确定性约定）；与其它软件对比时注意符号可能相反。
 6. **质量模型**：`M` = `assemble_mass_matrix`（节点对角质量 + 单元质量；一致/集中由单元 `rho`/`consistent`
    决定）；无附加模态质量 / 静力凝聚 / Guyan 缩减。
-7. **不改状态但会同步 trial**：`assemble_tangent` 按当前节点位移对单元调用 `update`（与 `m.systemMatrix()`
-   一致）；在收敛状态（trial = committed）下等价幂等，不 commit、不改位移/时间。
-8. **无 `responseSpectrum` / `modalDamping`**：M7 剩余 backlog（优先级 9），本片未做。
+7. **真正只读（克隆装配）**：`solve_eigen` 在 `Domain::clone()` 上调用 `assemble_tangent` / `assemble_mass_matrix`
+   → 原模型 trial 状态、查询缓存与 `toJSON()` 逐位不变（冷启动与预热均验证）；成本为每次调用克隆一次 Domain
+   （节点 + 材料/单元状态；`n ≤ 300` 可忽略）。
+8. **Cholesky 相对主元阈值 `1e-12·max_diag`**：高刚度对比度（≥1e12）的合法 SPD 模型会被拒绝为
+   `badArgs (K not positive definite)`（2×2 `diag(1,1e-11)` 通过、`1e-12/1e-13` 拒绝；单测固化）；
+   当前不可配置，未来可评估按模型尺度或可配置阈值。
+9. **Jacobi 固定上限 100 轮**：未收敛不再静默——返回 `FeaError::Convergence { iter: 100, norm: off, test: "Jacobi" }`；
+   常规 `n ≤ 300` 对称矩阵远少于 100 轮。
+10. **无 `responseSpectrum` / `modalDamping`**：M7 剩余 backlog（优先级 9），本片未做。
 
 ---
 

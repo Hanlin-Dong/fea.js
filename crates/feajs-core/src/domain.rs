@@ -35,6 +35,23 @@ pub struct Domain {
     pub stamp: u64,
 }
 
+impl Clone for Domain {
+    fn clone(&self) -> Self {
+        Self {
+            ndm: self.ndm,
+            ndf: self.ndf,
+            nodes: self.nodes.clone(),
+            elements: self
+                .elements
+                .iter()
+                .map(|(&tag, el)| (tag, el.clone_box()))
+                .collect(),
+            diaphragms: self.diaphragms.clone(),
+            stamp: self.stamp,
+        }
+    }
+}
+
 impl Domain {
     pub fn new(ndm: usize, ndf: usize) -> Result<Self, FeaError> {
         if !(1..=3).contains(&ndm) {

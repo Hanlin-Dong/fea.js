@@ -515,8 +515,10 @@ impl Model {
 
     /// `m.analysis("static" | "transient", opts?) → Analysis`
     ///
-    /// - `"static"`：`opts = { solver?, integrator?: LoadControl | DisplacementControl, algorithm? }`（默认 `LoadControl(1)`）
+    /// - `"static"`：`opts = { solver?, integrator?: LoadControl | DisplacementControl | ArcLength | MinUnbalDispNorm, algorithm? }`（默认 `LoadControl(1)`）
     /// - `"transient"`：`opts = { dt, solver?, integrator?: Newmark | HHT | TRBDF2, algorithm? }`（`dt` 必填、`> 0`；默认 `new Newmark()`）
+    /// - `opts.algorithm` 默认：普通静力/时程路径为 `Linear`；`ArcLength` / `MinUnbalDispNorm` **未显式给出**
+    ///   时默认 `NewtonRaphson { tol: 1e-10, maxIter: 30 }`（显式 `Linear` → `badArgs`，M7-01 修订）
     /// - 未知选项键 → `badArgs`；`numberer` / `constraints` 识别但未实现 → `unimplemented`（不静默忽略）
     #[wasm_bindgen(js_name = analysis)]
     pub fn analysis(&self, kind: &str, opts: Option<JsValue>) -> Result<Analysis, JsValue> {
@@ -533,6 +535,7 @@ impl Model {
         let mut transient_integrator = TransientIntegrator::default();
         let mut dt: Option<f64> = None;
         let mut algorithm = Algorithm::Linear;
+        let mut algorithm_explicit = false;
         let (ndm, ndf) = {
             let b = self.inner.borrow();
             (b.domain.ndm, b.domain.ndf)
@@ -641,6 +644,7 @@ impl Model {
                     }
                 }
                 if let Some(alg) = get_prop(&o, "algorithm") {
+                    algorithm_explicit = true;
                     let k = get_prop(&alg, "kind")
                         .and_then(|v| v.as_string())
                         .ok_or_else(|| {
@@ -726,6 +730,40 @@ impl Model {
                 integrator: static_integrator.unwrap_or(Integrator::LoadControl { step: 1.0 }),
             }
         };
+        if !is_transient {
+            // M7-01 修订：ArcLength / MinUnbalDispNorm 需要迭代算法 —— 未显式给 algorithm 时默认
+            // NewtonRaphson（tol=1e-10, maxIter=30，与 new NewtonRaphson() 默认一致）；显式 Linear
+            // 在 analysis 构造期即拒绝（Rust run_* 亦拒绝，双重防护）。
+            match static_integrator {
+                Some(Integrator::ArcLength { .. }) => {
+                    if algorithm_explicit && matches!(algorithm, Algorithm::Linear) {
+                        return Err(to_js_err(FeaError::bad_args(
+                            "ArcLength requires algorithm NewtonRaphson or ModifiedNewton (explicit Linear is not supported)",
+                        )));
+                    }
+                    if !algorithm_explicit {
+                        algorithm = Algorithm::NewtonRaphson {
+                            tol: 1e-10,
+                            max_iter: 30,
+                        };
+                    }
+                }
+                Some(Integrator::MinUnbalDispNorm { .. }) => {
+                    if algorithm_explicit && matches!(algorithm, Algorithm::Linear) {
+                        return Err(to_js_err(FeaError::bad_args(
+                            "MinUnbalDispNorm requires algorithm NewtonRaphson or ModifiedNewton (explicit Linear is not supported)",
+                        )));
+                    }
+                    if !algorithm_explicit {
+                        algorithm = Algorithm::NewtonRaphson {
+                            tol: 1e-10,
+                            max_iter: 30,
+                        };
+                    }
+                }
+                _ => {}
+            }
+        }
         if reset_min_unbal {
             // 新 analysis 的 MinUnbalDispNorm 首步从 dlambda1 重新开始（M7-01）
             self.inner.borrow_mut().reset_min_unbal();
@@ -3961,8 +3999,11 @@ impl ArcLength {
 /// `new MinUnbalDispNorm({ dlambda1, Jd?, minLambda?, maxLambda? })` — 自适应荷载步积分器（M7-01）。
 ///
 /// `dlambda1` 首步荷载增量（非 0 有限；负值允许，方向保持）；`Jd` 目标迭代次数（整数 `>= 1`，默认 5）；
-/// `minLambda`（默认 `1e-8`）/ `maxLambda`（默认 `1e6`）步长绝对值上下限（`0 < minLambda <= maxLambda`）。
+/// `minLambda`（默认 `1e-8`）/ `maxLambda`（默认 `1e6`）步长绝对值上下限（`0 < minLambda <= maxLambda`）；
+/// 两者只约束后续步（首步固定为 `dlambda1`）。
 /// 收敛后下一步 `Δλ_next = sign(Δλ)·clamp(|Δλ|·Jd/max(k,1), minLambda, maxLambda)`。
+/// 算法须 `NewtonRaphson` / `ModifiedNewton`（`analysis("static", {...})` 未给 `algorithm` 时默认
+/// `NewtonRaphson`；显式 `Linear` → `badArgs`，避免非线性模型静默不平衡）。
 #[wasm_bindgen]
 pub struct MinUnbalDispNorm {
     dlambda1: f64,

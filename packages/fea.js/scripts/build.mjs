@@ -1170,11 +1170,13 @@ export declare class DisplacementControl {
   readonly step: number;
   readonly kind: "DisplacementControl";
 }
+/** 柱面弧长积分器（位移范数 ‖Δu‖₂ = Δs）；static analysis 未给 algorithm 时默认 NewtonRaphson；显式 Linear → badArgs。 */
 export declare class ArcLength {
   constructor(opts: { step: number });
   readonly step: number;
   readonly kind: "ArcLength";
 }
+/** 自适应荷载步积分器；Δλ_next = sign·clamp(|Δλ|·Jd/max(k,1), minLambda, maxLambda)（首步固定 dlambda1，不裁剪）；未给 algorithm 时默认 NewtonRaphson；显式 Linear → badArgs。 */
 export declare class MinUnbalDispNorm {
   constructor(opts: { dlambda1: number; Jd?: number; minLambda?: number; maxLambda?: number });
   readonly dlambda1: number;

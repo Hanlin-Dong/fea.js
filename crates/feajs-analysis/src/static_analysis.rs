@@ -14,8 +14,11 @@ use crate::diaphragm::{build_transform, expand_vector, project_triplets, project
 pub struct RunStats {
     pub steps: usize,
     pub iterations: Vec<usize>,
-    /// 每步收敛测试的最终范数（M3-04）：静力 `Linear` = `‖Δu‖₂`；`NewtonRaphson`/`ModifiedNewton` =
-    /// 最终 `‖Δu‖₂`（`NormDispIncr`）；位移控制 = 最终残差 `‖R‖₂`（`NormUnbalance`）；时程 = 最终 `‖Δu‖₂`。
+    /// 每步收敛测试的最终范数（M3-04；M7-01 修订明确语义）：
+    /// - 静力 `LoadControl` + `Linear` = 自由 dof 总位移范数 `‖u_free‖₂`；
+    /// - `LoadControl` / `MinUnbalDispNorm` + `NewtonRaphson` / `ModifiedNewton` = 最终 `‖Δu‖₂`（`NormDispIncr`）；
+    /// - `DisplacementControl` / `ArcLength` = 最终残差 `‖R_free‖₂`（`NormUnbalance`）；
+    /// - 时程 = 最终 `‖Δu‖₂`（`NormDispIncr`）。
     pub norms: Vec<f64>,
     pub time: f64,
 }
@@ -775,6 +778,37 @@ pub enum Integrator {
     },
 }
 
+/// 校验「需要迭代」的静力算法（`ArcLength` / `DisplacementControl` / `MinUnbalDispNorm`）：
+/// `Linear` → `badArgs`；`tol` 有限且 `> 0`；`max_iter >= 1`。返回 `(tol, max_iter, modified)`。
+///
+/// 供各步函数与 `Session` 的循环前校验共用（因此 `run(0)` 也执行同样的校验）。
+pub fn validate_nonlinear_algorithm(
+    algorithm: Algorithm,
+    what: &str,
+) -> Result<(f64, usize, bool), FeaError> {
+    let (tol, max_iter, modified) = match algorithm {
+        Algorithm::NewtonRaphson { tol, max_iter } => (tol, max_iter, false),
+        Algorithm::ModifiedNewton { tol, max_iter } => (tol, max_iter, true),
+        Algorithm::Linear => {
+            return Err(FeaError::bad_args(format!(
+                "{what} requires algorithm NewtonRaphson or ModifiedNewton"
+            )))
+        }
+    };
+    if !tol.is_finite() {
+        return Err(FeaError::NonFinite(format!("convergence tol = {tol}")));
+    }
+    if tol <= 0.0 {
+        return Err(FeaError::bad_args(format!(
+            "convergence tol must be > 0, got {tol}"
+        )));
+    }
+    if max_iter == 0 {
+        return Err(FeaError::bad_args("max_iter must be >= 1"));
+    }
+    Ok((tol, max_iter, modified))
+}
+
 /// 一步位移控制（DisplacementControl，2D 截面 / 1D 试验常用）。
 ///
 /// 流程（每迭代）：`K = assemble_tangent(u)`（ModifiedNewton 复用第 1 次）→ `f_int = Σ f_e(u)` →
@@ -827,26 +861,7 @@ where
                 .to_string(),
         ));
     }
-    let (tol, max_iter, modified) = match algorithm {
-        Algorithm::NewtonRaphson { tol, max_iter } => (tol, max_iter, false),
-        Algorithm::ModifiedNewton { tol, max_iter } => (tol, max_iter, true),
-        Algorithm::Linear => {
-            return Err(FeaError::bad_args(
-                "DisplacementControl requires algorithm NewtonRaphson or ModifiedNewton",
-            ))
-        }
-    };
-    if !tol.is_finite() {
-        return Err(FeaError::NonFinite(format!("convergence tol = {tol}")));
-    }
-    if tol <= 0.0 {
-        return Err(FeaError::bad_args(format!(
-            "convergence tol must be > 0, got {tol}"
-        )));
-    }
-    if max_iter == 0 {
-        return Err(FeaError::bad_args("max_iter must be >= 1"));
-    }
+    let (tol, max_iter, modified) = validate_nonlinear_algorithm(algorithm, "DisplacementControl")?;
     if !incr.is_finite() {
         return Err(FeaError::NonFinite(format!(
             "DisplacementControl: step = {incr}"
@@ -1035,9 +1050,13 @@ fn arc_select_root(v: &[f64], du_q: &[f64], du: &[f64], dt1: f64, dt2: f64) -> f
 /// 算法（Crisfield 1981 柱面弧长标准形式，自写）：
 /// 1. 从 committed `(u0, t0)` 出发：`K_t = K(u0)`（ModifiedNewton 整步复用该切线）；
 ///    `R0 = P(t0) − f_int(u0)`、`q = K⁻¹ dP/dt`、`r = K⁻¹ R0`（自由 dof）。
-/// 2. 预测：`‖q‖ > 0`（`dP/dt` 在自由 dof 上全零 → `badArgs`）；符号 `sign = +1`（首步）或
-///    `sign(q·Δu_prev)`（延续上一步收敛的位移增量方向）；`Δt_pred = sign·Δs/‖q‖`、
-///    `Δu_pred = q·Δt_pred`（满足 `‖Δu_pred‖ = Δs`）。
+/// 2. 预测：`‖q‖ > 0`（`dP/dt` 在自由 dof 上全零 → `badArgs`）。
+///    - `r = 0`（`P(t0) = f_int(u0)`，含 `P(0)=0` 的常规路径）：`sign = +1`（首步）或
+///      `sign(q·Δu_prev)`；`Δt_pred = sign·Δs/‖q‖`、`Δu_pred = q·Δt_pred`。
+///    - `r ≠ 0`（`Path`/`Trig` 等非零初始荷载）：解 `a Δt² + b Δt + c = 0`
+///      （`a = ‖q‖²`、`b = 2 r·q`、`c = ‖r‖² − Δs²`），两实根中取使 `Δu_pred = r + q·Δt`
+///      与方向参考（上一步 `Δu_prev`，无则 `q`）内积更大的根；无实根 → `badArgs`。
+///      两种情形均满足 `‖Δu_pred‖ = Δs`。
 /// 3. 校正（每迭代）：在当前 trial 装配 `K`、`f_int`；`R = P(t) − f_int`；解 `K δu_r = R`、
 ///    `K δu_q = dP/dt`；令 `v = Δu + δu_r`，解约束二次方程
 ///    `a δt² + b δt + c = 0`（`a = ‖δu_q‖²`、`b = 2 v·δu_q`、`c = ‖v‖² − Δs²`），按
@@ -1085,26 +1104,7 @@ fn run_arc_length_step_inner<F>(
 where
     F: Fn(f64) -> Result<(Vec<f64>, Vec<f64>), FeaError>,
 {
-    let (tol, max_iter, modified) = match algorithm {
-        Algorithm::NewtonRaphson { tol, max_iter } => (tol, max_iter, false),
-        Algorithm::ModifiedNewton { tol, max_iter } => (tol, max_iter, true),
-        Algorithm::Linear => {
-            return Err(FeaError::bad_args(
-                "ArcLength requires algorithm NewtonRaphson or ModifiedNewton",
-            ))
-        }
-    };
-    if !tol.is_finite() {
-        return Err(FeaError::NonFinite(format!("convergence tol = {tol}")));
-    }
-    if tol <= 0.0 {
-        return Err(FeaError::bad_args(format!(
-            "convergence tol must be > 0, got {tol}"
-        )));
-    }
-    if max_iter == 0 {
-        return Err(FeaError::bad_args("max_iter must be >= 1"));
-    }
+    let (tol, max_iter, modified) = validate_nonlinear_algorithm(algorithm, "ArcLength")?;
     if !step.is_finite() {
         return Err(FeaError::NonFinite(format!("ArcLength: step = {step}")));
     }
@@ -1172,7 +1172,7 @@ where
     };
 
     // ---- 步首装配（u0 处切线 + 内力）与预测 ----
-    let (k_full0, _) = assemble_tangent_and_resisting(domain, &pos)?;
+    let (k_full0, f_int0) = assemble_tangent_and_resisting(domain, &pos)?;
     let (p0, dp0) = load_fn(t0)?;
     if p0.len() != ndof || dp0.len() != ndof {
         return Err(FeaError::bad_args("ArcLength: load vector length mismatch"));
@@ -1191,12 +1191,75 @@ where
             "ArcLength: dP/dt is zero on all free dofs — use a non-frozen LinearSeries pattern",
         ));
     }
-    let sign = match prev_du {
-        Some(d) if d.len() == nfree && vec_dot(&q_vec, d) < 0.0 => -1.0,
-        _ => 1.0,
+    // 步首不平衡 R0 = P(t0) − f_int(u0)（自由 dof）：支持 Path/Trig 等 P(t0) ≠ 0 的荷载
+    let mut r0_f = vec![0.0f64; nfree];
+    let mut r0_norm2 = 0.0f64;
+    for g in 0..ndof {
+        if let Some(r) = free_of[g] {
+            let v = p0[g] - f_int0[g];
+            if !v.is_finite() {
+                return Err(FeaError::NonFinite(format!(
+                    "ArcLength: non-finite initial residual at dof {g}"
+                )));
+            }
+            r0_f[r] = v;
+            r0_norm2 += v * v;
+        }
+    }
+    let r0_norm = r0_norm2.sqrt();
+    let (dt, mut du) = if r0_norm == 0.0 {
+        // 纯平衡起点（P(t0) = f_int(u0)，含 P(0)=0 且 u0=0 的常规 LinearSeries 路径）：
+        // 保持既有公式逐位不变。
+        let sign = match prev_du {
+            Some(d) if d.len() == nfree && vec_dot(&q_vec, d) < 0.0 => -1.0,
+            _ => 1.0,
+        };
+        let dt = sign * step / q_norm;
+        let du = q_vec.iter().map(|v| v * dt).collect();
+        (dt, du)
+    } else {
+        // 非零初始不平衡：r = K⁻¹R0；预测 Δu = r + q·Δt 满足 ‖Δu‖ = Δs
+        // → a Δt² + b Δt + c = 0（a=‖q‖², b=2 r·q, c=‖r‖²−Δs²）。
+        let r_vec = feajs_numerics::solve(solver, nfree, &k_trip0, &r0_f)?;
+        if r_vec.iter().any(|v| !v.is_finite()) {
+            return Err(FeaError::NonFinite(
+                "ArcLength: non-finite K⁻¹R0 predictor".to_string(),
+            ));
+        }
+        let a = vec_dot(&q_vec, &q_vec);
+        let b = 2.0 * vec_dot(&r_vec, &q_vec);
+        let c = vec_dot(&r_vec, &r_vec) - step * step;
+        let mut disc = b * b - 4.0 * a * c;
+        let scale = b * b + (4.0 * a * c).abs();
+        if disc < 0.0 {
+            if disc >= -1e-13 * scale.max(1e-300) {
+                disc = 0.0;
+            } else {
+                return Err(FeaError::bad_args(format!(
+                    "ArcLength: predictor constraint ‖r + q·Δt‖ = Δs has no real root (‖r‖ = {:.3e}, Δs = {step:.3e}); increase step or balance the model at t0",
+                    vec_norm(&r_vec)
+                )));
+            }
+        }
+        let sqrt_d = disc.sqrt();
+        let qv = -0.5 * (b + if b >= 0.0 { sqrt_d } else { -sqrt_d });
+        let dt1 = qv / a;
+        let dt2 = if qv != 0.0 { c / qv } else { dt1 };
+        // 方向参考：上一成功步 Δu（有效时）；否则 q（推进加载方向，r=0 时等价首步 sign=+1）。
+        let dir_ref: Vec<f64> = match prev_du {
+            Some(d) if d.len() == nfree => d.to_vec(),
+            _ => q_vec.clone(),
+        };
+        let dt = arc_select_root(&r_vec, &q_vec, &dir_ref, dt1, dt2);
+        let du: Vec<f64> = (0..nfree).map(|k| r_vec[k] + q_vec[k] * dt).collect();
+        let du_norm = vec_norm(&du);
+        if !du_norm.is_finite() || (du_norm - step).abs() > 1e-8 * step.max(1e-300) {
+            return Err(FeaError::bad_args(format!(
+                "ArcLength: predictor failed to satisfy ‖Δu‖ = Δs (‖Δu‖ = {du_norm:.6e}, Δs = {step:.6e})"
+            )));
+        }
+        (dt, du)
     };
-    let dt = sign * step / q_norm;
-    let mut du: Vec<f64> = q_vec.iter().map(|v| v * dt).collect();
     let mut t = t0 + dt;
     write_disp(domain, &du)?;
 
@@ -1310,10 +1373,12 @@ where
 }
 
 /// 一步自适应荷载控制（`MinUnbalDispNorm`；M7-01）：以给定荷载增量求解
-/// `P(t0 + Δλ)` 下的平衡（复用现有 LoadControl 式 Newton / 线性路径，含刚性隔板支持）。
+/// `P(t0 + Δλ)` 下的平衡（复用现有 LoadControl 式 Newton，含刚性隔板支持）。
 ///
+/// `Algorithm::Linear` 明确拒绝（`badArgs`）：线性路径不做平衡迭代，在非线性模型上会静默输出
+/// 不平衡状态；`MinUnbalDispNorm` 的收敛判据依赖迭代次数，必须用 `NewtonRaphson` / `ModifiedNewton`。
 /// 收敛后返回该步 `RunStats`（`iterations = [k]` 为该步迭代次数）；不收敛 / 奇异 → 由
-/// `run_newton_step` / `run_static_step` 回滚到步前 committed 状态并返回错误。
+/// `run_newton_step` 回滚到步前 committed 状态并返回错误。
 /// 自适应步长公式由调用方（`Session`）按上一成功步 `k` 更新下一步 `Δλ`：
 /// `Δλ_next = sign(Δλ) · clamp(|Δλ| · jd / max(k, 1), min_lambda, max_lambda)`。
 pub fn run_min_unbal_step(
@@ -1323,7 +1388,9 @@ pub fn run_min_unbal_step(
     algorithm: Algorithm,
 ) -> Result<RunStats, FeaError> {
     match algorithm {
-        Algorithm::Linear => run_static_step(domain, load_vector, solver),
+        Algorithm::Linear => Err(FeaError::bad_args(
+            "MinUnbalDispNorm requires algorithm NewtonRaphson or ModifiedNewton (Linear does not check equilibrium)",
+        )),
         alg => run_newton_step(domain, load_vector, solver, alg),
     }
 }
@@ -1368,5 +1435,34 @@ mod tests {
         // axial force = P (tension)
         let el = d.elements.values().next().unwrap();
         assert!((el.axial_force().unwrap() - p).abs() < 1e-10);
+    }
+
+    #[test]
+    fn min_unbal_step_rejects_linear_algorithm() {
+        let mut d = Domain::new(1, 1).unwrap();
+        d.add_node(1, vec![0.0]).unwrap();
+        d.add_node(2, vec![1.0]).unwrap();
+        d.node_mut(1).unwrap().fix_dof(0);
+        let mat = Elastic::new(100.0).unwrap();
+        let t = Truss::new(1, 1, 2, 1.0, 1, 1, Box::new(mat)).unwrap();
+        d.add_element(Box::new(t)).unwrap();
+        let p = vec![0.0, 1.0];
+        let e = run_min_unbal_step(&mut d, &p, SolverKind::BandGeneral, Algorithm::Linear)
+            .expect_err("Linear must be rejected by run_min_unbal_step");
+        assert_eq!(e.code(), "badArgs", "unexpected: {e}");
+        assert!(e.to_string().contains("MinUnbalDispNorm"), "{e}");
+        // 弹性模型下 Newton 正常：k=2、u=0.01
+        let st = run_min_unbal_step(
+            &mut d,
+            &p,
+            SolverKind::BandGeneral,
+            crate::Algorithm::NewtonRaphson {
+                tol: 1e-10,
+                max_iter: 30,
+            },
+        )
+        .unwrap();
+        assert_eq!(st.iterations, vec![2]);
+        assert!((d.node(2).unwrap().disp[0] - 0.01).abs() < 1e-12);
     }
 }

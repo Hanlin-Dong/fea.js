@@ -11,7 +11,7 @@ const a = m.analysis("static", { solver: "bandSPD" });
 | `kind` | `"static"` | — | M1 仅此一种；其他值 → `unimplemented` |
 | `opts.solver` | string | `"bandGeneral"` | 线性解法器，可选值见下表 |
 | `opts.integrator` | `LoadControl` \| `DisplacementControl` \| `ArcLength` \| `MinUnbalDispNorm` | `new LoadControl({ stepSize: 1 })` | 荷载控制：每步 `t += stepSize`；位移控制：每步受控 dof `+= step`、`t` 由平衡解出（**M2-03**）；弧长法：`‖Δu‖₂ = Δs` 越过软化/极限点（**M7-01**）；自适应荷载步：`Δλ` 按上一步迭代次数调整（**M7-01**） |
-| `opts.algorithm` | `Linear` \| `NewtonRaphson` \| `ModifiedNewton` | `new Linear()` | 线性一次求解，或 Newton 迭代（见下） |
+| `opts.algorithm` | `Linear` \| `NewtonRaphson` \| `ModifiedNewton` | 普通静力 `new Linear()`；`ArcLength` / `MinUnbalDispNorm` 未指定时默认 `NewtonRaphson({ tol: 1e-10, maxIter: 30 })` | 线性一次求解，或 Newton 迭代（见下）；`ArcLength` / `MinUnbalDispNorm` 显式 `Linear` → `badArgs` |
 
 > `opts.numberer` / `opts.constraints`：未实现 → `unimplemented`（不会静默忽略）。
 > **未知选项键**（不在 `solver` / `integrator` / `algorithm` / `numberer` / `constraints`，以及仅 transient 的 `dt` 之内）→ `FeaError("badArgs")`（不看值是否为 `undefined`，一律拒绝）。
@@ -75,7 +75,7 @@ const res = a.run(1);
 | `ok` | `true` | 失败会直接抛 `FeaError`（不会返回 `ok:false`） |
 | `steps` | `number` | 本次实际完成的步数 |
 | `iterations` | `number[]` | 本次 `run` 每步的迭代次数（Linear 算法 = 每步 1） |
-| `norms` | `number[]` | 本次 `run` 每步收敛测试的最终范数（定义见下方「诊断」；M3-04） |
+| `norms` | `number[]` | 本次 `run` 每步收敛测试的最终范数（定义见下方「诊断」；M3-04）：`ArcLength` / `DisplacementControl` 为残差 `‖R‖₂`；`LoadControl` / `MinUnbalDispNorm` + Newton 为 `‖Δu‖₂`；`Linear` 为 `‖u_free‖₂` |
 | `time` | `number` | 当前伪时间 t（每步 `+= stepSize`） |
 
 `a.run(n)` = 连续 `n` 步（t 每步 `+stepSize`，默认 1）。默认 `LinearSeries` 下线性体系里 `run(1)` 两次 ⇒ 位移/反力翻倍；
@@ -95,7 +95,7 @@ a.time;           // 0.15 = 当前模型时间（与最近一步的 res.time 相
 | 方法 / 属性 | 返回 | 说明 |
 |---|---|---|
 | `a.iterations()` | `number[]` | 每个成功步的迭代次数（`Linear` 恒 1；`NewtonRaphson` 线性弹性步 = 2；失败步不计入） |
-| `a.testNorms()` | `number[]` | 每步收敛测试的最终范数：时程 / Newton 静力 = 最终 `‖Δu‖₂`（`NormDispIncr`）；静力 `Linear` = 该步解出的 `‖u‖₂`；`DisplacementControl` = 最终残差 `‖R‖₂`（`NormUnbalance`） |
+| `a.testNorms()` | `number[]` | 每步收敛测试的最终范数：时程 / `LoadControl` 或 `MinUnbalDispNorm` + Newton = 最终 `‖Δu‖₂`（`NormDispIncr`）；静力 `Linear` = 该步解出的 `‖u_free‖₂`；`DisplacementControl` 与 `ArcLength` = 最终残差 `‖R_free‖₂`（`NormUnbalance`） |
 | `a.time` | `number` | 当前模型时间（`m.setTime()` / `loadConst({ time })` 也会反映） |
 
 > `res.iterations` / `res.norms` 是**本次 `run`** 的切片；`a.iterations()` / `a.testNorms()` 是**自 Analysis 创建以来**的累积历史。
@@ -147,16 +147,23 @@ const r = a.run(1);   // r.time = 荷载因子（越过峰值后可下降）；r
 |---|---|---|
 | `step` | `number` | 弧长半径 `Δs > 0`（有限）；每步自由 dof 位移增量 2-范数 `‖Δu‖₂ = Δs` |
 
-- 纯位移范数约束（无额外 `alpha` 参数）：预测 `q = K⁻¹ dP/dt`、`Δu_pred = q·sign·Δs/‖q‖`（首步 `+1`，之后
-  延续上一步位移方向）；校正解 `K δu_r = R`、`K δu_q = dP/dt`，由约束二次方程确定 `δt`（两实根中取与当前
-  `Δu` 方向一致者）。
-- 收敛判据 `‖R_free‖₂ < tol`（与 `DisplacementControl` 相同的 `NormUnbalance`）；每步至少 1 次校正
-  （线性弹性步预测即精确 → `iterations = [1]`）；收敛后写反力 + commit。
-- 要求参考荷载有非零 `dP/dt`（默认 `LinearSeries`；`ConstantSeries` / `loadConst` 冻结 / 无荷载 → `badArgs`）。
-- 只支持 `NewtonRaphson` / `ModifiedNewton`（`new Linear()` + `ArcLength` → `badArgs`）；**不支持**
-  `rigidDiaphragm`（`unimplemented`）。
+- 每步从当前收敛状态出发，自由 dof 位移增量满足 `‖Δu‖₂ = Δs`（**位移范数**柱面弧长，无额外荷载权重参数）。
+- 预测：步首 `R0 = P(t0) − f_int(u0)`、`q = K⁻¹ dP/dt`、`r = K⁻¹ R0`；`r = 0`（如 `P(0)=0` 的 Linear 荷载）
+  用 `Δu_pred = q·sign·Δs/‖q‖`（首步 `+1`，之后延续上一步位移方向）；`r ≠ 0`（`Path` / 非零偏移 `Trig` 等
+  非零初始荷载）解约束二次方程 `‖r + q·Δt‖ = Δs` 取与上一步方向一致的根。校正解 `K δu_r = R`、
+  `K δu_q = dP/dt`，由约束二次方程确定 `δt`（两实根中取与当前 `Δu` 方向一致者）。
+- 收敛判据 `‖R_free‖₂ < tol`（与 `DisplacementControl` 相同的 `NormUnbalance`）；`r.norms` 记录最终残差
+  `‖R_free‖₂`。每步至少 1 次校正（线性弹性步 `iterations = [1]`）；收敛后写反力并提交。
+- 需要非零 `dP/dt`（默认 `LinearSeries` 参考荷载；`ConstantSeries` / `loadConst` 冻结 / 无荷载 / `Path` 端点后
+  冻结段 / `Trig` 窗口外 → `badArgs`）。
+- 只支持 `NewtonRaphson` / `ModifiedNewton`（**未显式给 `algorithm` 时默认 `NewtonRaphson`**；显式
+  `new Linear()` → `badArgs`，在 `analysis(...)` 构造期即报错）；**不支持** `rigidDiaphragm`（`unimplemented`）。
+- 极限点附近若切线恰为数值零，求解可能报 `singular`（用有限 `Δs` 采样通常可越过，如 1-DOF `Δs=0.003`）。
+- `run(0)` 仍校验 `step` / 算法 / `rigidDiaphragm`（错误码同 `run(1)`）；合法参数下为空操作。
 - 失败（无实根 / `maxIter` 不足 / 奇异）→ 回滚到上一收敛步（位移 / 材料 / `time` / 方向状态）→
   `convergence` / `singular`；可换 `maxIter` 或更小 `step` 继续（方向延续保留）。
+- 峰后 `toJSON()` / `saveBinary()` 快照会保存方向状态 `arcLengthPrevDu`；恢复后新建 `ArcLength` 继续沿原分支
+  （峰后恢复不再回弹）。旧快照缺该字段时按空方向恢复（首步方向未知，可能回弹）。
 - 示例：`examples/arc_length_pushover.js`（Concrete01 受压软化桁架 15 步越过峰值，与位移控制对照）。
 
 ## 自适应荷载步（`MinUnbalDispNorm`，M7-01）
@@ -178,12 +185,17 @@ a.run(15);   // 每步 t += Δλ；下一步 Δλ 按上一步迭代次数 k 自
 | `minLambda` | `number` | `1e-8` | 增量绝对值下限（`> 0`） |
 | `maxLambda` | `number` | `1e6` | 增量绝对值上限（`>= minLambda`） |
 
-- 每步以 `t_new = t + Δλ` 施加 `P(t_new)`，按 LoadControl 式 Newton（或 `Linear` 一次求解）求平衡；
-  收敛判据 `‖Δu‖₂ < tol`（`NormDispIncr`）。
+- 每步以 `t_new = t + Δλ` 施加 `P(t_new)`，按 LoadControl 式 Newton 求平衡；收敛判据 `‖Δu‖₂ < tol`
+  （`NormDispIncr`），`r.norms` 记录最终 `‖Δu‖₂`。
+- 算法须 `NewtonRaphson` / `ModifiedNewton`；**未显式给 `algorithm` 时默认 `NewtonRaphson({ tol: 1e-10, maxIter: 30 })`**；
+  显式 `new Linear()` → `badArgs`（构造期即拒绝：线性一次求解不检查平衡，非线性模型会静默输出不平衡状态）。
 - 成功步后：`Δλ_next = sign(Δλ) · clamp(|Δλ| · Jd / max(k, 1), minLambda, maxLambda)`，`k` = 该步迭代次数
-  （`k > Jd` 缩步、`k < Jd` 增步）。自适应状态跨 `run(1)` 调用持久；新建 `analysis(...)` 重置为 `dlambda1`。
-- `Linear` 算法允许（每步 `k = 1`，增量按 ×`Jd` 增长到 `maxLambda`）；支持 `rigidDiaphragm`（复用既有隔板
-  Newton 路径）。
+  （`k > Jd` 缩步、`k < Jd` 增步）。**首步固定为 `dlambda1`（不裁剪）；`minLambda` / `maxLambda` 仅约束后续步**。
+  自适应状态跨 `run(1)` 调用持久；新建 `analysis(...)` 重置为 `dlambda1`。
+- **注意 `NormDispIncr` 判据**：判据是位移增量 `‖Δu‖₂ < tol` 而非残差；`tol` 过松或 `ModifiedNewton` 复用旧切线时
+  可能出现「增量小但残差大」的假收敛，并让基于迭代次数的自适应步长放大下一步。建议收紧 `tol`（如 `1e-9` 或更小）；
+  强非线性/自动化分析可改用有残差判据的 `ArcLength`。
+- 支持 `rigidDiaphragm`（复用既有隔板 Newton 路径）；快照不保存自适应 `Δλ` 状态（恢复后从 `dlambda1` 开始）。
 - 不收敛 / 奇异 → 回滚（位移 / 材料 / `time` 不变）→ `convergence` / `singular`；换更小 `dlambda1` 可继续。
 - 示例：`examples/arc_length_pushover.js` 第 3 节（上升段自适应步 + `Δλ` 打印）。
 
@@ -410,11 +422,12 @@ const kvals = new Float64Array(kbuf, 8, nnz);
 | DC 的受控 dof 是固定 dof | `badArgs`（`run` 时） |
 | `algorithm: new Linear()` + DC | `badArgs` |
 | `new ArcLength({ step: 0 })` / `step: NaN` / 缺少 `step` / 未知键 | `badArgs` / `nonFinite` / `badArgs` / `badArgs` |
-| `ArcLength` + `Linear` 算法 / 仅 `ConstantSeries`（`dP/dt=0`）/ 无荷载 | `badArgs` |
-| `ArcLength` + `rigidDiaphragm` | `unimplemented` |
+| `ArcLength` + `Linear` 算法 / 仅 `ConstantSeries`（`dP/dt=0`）/ 无荷载 / `Path` 冻结段 | `badArgs` |
+| `ArcLength` + `rigidDiaphragm` | `unimplemented`（`run(0)` 也校验） |
 | `ArcLength` 不收敛 / 无实根 / 奇异 | `convergence` / `singular`（回滚） |
 | `new MinUnbalDispNorm({})` / `dlambda1: 0` / `Jd: 0` 或小数 / `minLambda <= 0` / `minLambda > maxLambda` | `badArgs` |
 | `dlambda1` / `minLambda` / `maxLambda` / `Jd` 为 `NaN`/`Inf` | `nonFinite` |
+| `MinUnbalDispNorm` + `Linear` 算法 | `badArgs`（`analysis` 构造期 / `run(0)` / `run(1)` 均拒绝） |
 | `MinUnbalDispNorm` 不收敛 / 奇异 | `convergence` / `singular`（回滚，`t` 不变） |
 | `a.run(1)`（荷载含 NaN） | `nonFinite` |
 | `a.run(NaN)` / `a.run(-1)` | `nonFinite` / `badArgs` |
@@ -441,7 +454,10 @@ res.iterations;   // 本步实际迭代次数（数组，长度 = steps）
 | `NewtonRaphson` | `new NewtonRaphson({ tol?, maxIter? })` | 全 Newton：每迭代重算切线；默认 `tol = 1e-10`、`maxIter = 30` |
 | `ModifiedNewton` | `new ModifiedNewton({ tol?, maxIter? })` | 修正 Newton：每步复用该步第 1 次迭代的切线（收敛慢，弹性步/连续塑性步仍为 2 次） |
 
-- **收敛判据 `NormDispIncr`**：自由 dof 位移增量 2-范数 `‖Δu‖₂ < tol`（绝对值）。
+- **收敛判据 `NormDispIncr`**：自由 dof 位移增量 2-范数 `‖Δu‖₂ < tol`（绝对值）；`r.norms` 记录该最终 `‖Δu‖₂`。
+  注意这是增量判据而非残差判据：`tol` 过松或 `ModifiedNewton` 复用旧切线时可能残差仍大却判收敛——建议收紧
+  `tol`（≤1e-9），或对非线性强/自动化问题改用残差判据（`‖R‖₂ < tol`）的 `ArcLength`。`Linear` 一次求解的
+  `r.norms` 为自由 dof 总位移范数 `‖u‖₂`；`DisplacementControl` 与 `ArcLength` 的 `r.norms` 为最终残差 `‖R‖₂`。
 - 一步内的迭代：`K_t = K(u)` → `R = P − f_int(u)` → 解 `K_ff Δu = R` → `u += Δu` → 判 `‖Δu‖₂ < tol`。
 - **不收敛**（迭代 `maxIter` 次仍未满足）→ 回滚到上一收敛步（位移 / 材料状态 / `time`）→ 抛 `FeaError("convergence")`。
   之后可以改算法或参数重试：`m.analysis("static", { algorithm: new NewtonRaphson({ maxIter: 50 }) }).run(1)`。

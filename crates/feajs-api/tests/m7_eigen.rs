@@ -395,6 +395,60 @@ fn nonlinear_tangent_eigen_frequency_drops_without_state_change() {
 }
 
 #[test]
+fn eigen_is_read_only_to_json_bitwise_cold_and_warm() {
+    // 冷启动：Truss 查询缓存 length=0/dir=[0,0,0]、Concrete01 trial 状态尚未被 update 触及；
+    // eigen 在 Domain 克隆上装配切线 → 原模型 toJSON() 逐位不变（含 -0.0 与几何缓存）。
+    let build = || {
+        let mut m = Session::new(2, 2).unwrap();
+        m.add_node(1, &[0.0, 0.0]).unwrap();
+        m.add_node(2, &[10.0, 0.0]).unwrap();
+        m.fix_node(1, &[0, 1]).unwrap();
+        m.fix_node(2, &[1]).unwrap();
+        m.set_node_mass(2, &[1.0, 0.0]).unwrap();
+        m.add_truss(
+            1,
+            2,
+            2.0,
+            Box::new(Concrete01::new(-4.0, -0.002, -0.5, -0.02).unwrap()),
+        )
+        .unwrap();
+        m
+    };
+    let mut cold = build();
+    let json_before = cold.to_json_string().unwrap();
+    let v: serde_json::Value = serde_json::from_str(&json_before).unwrap();
+    assert_eq!(v["elements"][0]["state"]["length"], 0.0);
+    assert_eq!(
+        v["elements"][0]["state"]["dir"],
+        serde_json::json!([0.0, 0.0, 0.0])
+    );
+    let res = cold.eigen(1).unwrap();
+    assert!(
+        res.eigenvalues[0].is_finite() && res.eigenvalues[0] > 0.0,
+        "λ = {}",
+        res.eigenvalues[0]
+    );
+    assert_eq!(
+        cold.to_json_string().unwrap(),
+        json_before,
+        "cold-start eigen must leave toJSON() bitwise identical"
+    );
+
+    // 预热：先 systemMatrix() 同步 trial 状态 → eigen 前后仍逐位一致
+    let mut warm = build();
+    let _ = warm.system_matrix().unwrap();
+    let json_warm = warm.to_json_string().unwrap();
+    let vw: serde_json::Value = serde_json::from_str(&json_warm).unwrap();
+    assert_eq!(vw["elements"][0]["state"]["length"], 10.0);
+    let _ = warm.eigen(1).unwrap();
+    assert_eq!(
+        warm.to_json_string().unwrap(),
+        json_warm,
+        "warm eigen must leave toJSON() bitwise identical"
+    );
+}
+
+#[test]
 fn eigen_error_paths() {
     // numModes = 0 / 越界
     let mut m = build_sdof_truss(1.0);

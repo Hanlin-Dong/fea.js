@@ -3,15 +3,17 @@
 //! `M` = 节点对角质量 + 单元质量）。
 //!
 //! 算法（稠密、纯自写、无新外部依赖；`K` 正定假定）：
-//! 1. `K` 经 Cholesky 分解 `K = L Lᵀ`（主元 ≤ 相对阈值 → `badArgs`：「K not positive definite」）；
+//! 1. `K` 经 Cholesky 分解 `K = L Lᵀ`（主元 ≤ 相对阈值 `1e-12·max_diag` → `badArgs`：「K not positive definite」）；
 //! 2. 构造 `C = L⁻¹ M L⁻ᵀ`（对称，两次三角求解；对 `M` 对称化）；
-//! 3. 循环 Jacobi 对称特征分解 `C = V diag(μ) Vᵀ`（逐对 Givens 旋转，最多 100 轮扫描）；
+//! 3. 循环 Jacobi 对称特征分解 `C = V diag(μ) Vᵀ`（逐对 Givens 旋转，最多 100 轮扫描；
+//!    100 轮后仍未达 `off ≤ 1e-15·‖diag‖` → `FeaError::Convergence { test: "Jacobi" }`，不静默）；
 //! 4. 取最大 μ → `λ = 1/μ`（升序 λ 对应降序 μ）；`φ = L⁻ᵀ y`；
 //! 5. 振型 M-归一 `φᵀ M φ = 1`（最大分量取正号）；固定 dof 补 0 写回全 dof 向量。
 //!
 //! 复杂度 O(n³)（稠密，`n` = 自由 dof 数；`n ≤ 300` 可接受）；`K` 非 SPD / 奇异（机构 / 未约束刚体模态）
-//! / `M` 全零 / 隔板 → 明确 `FeaError`。不修改模型 committed 状态（不 commit、不改 `time` / 位移；
-//! `assemble_tangent` 会按当前节点位移同步单元 trial 状态，与 `systemMatrix()` 语义一致）。
+//! / `M` 全零 / 隔板 → 明确 `FeaError`。**真正只读**：切线/质量装配在 `Domain` 克隆上进行
+//! （`update` 只改克隆里的单元 trial 状态）→ 原 `Domain` 与 `toJSON()` 逐位不变（含冷启动时
+//! Truss `length/dir` 查询缓存与材料 trial 状态），不 commit、不改 `time` / 位移。
 
 #![allow(clippy::needless_range_loop)]
 
@@ -113,29 +115,32 @@ fn congruence(l: &[Vec<f64>], m: &[Vec<f64>]) -> Vec<Vec<f64>> {
     c
 }
 
-/// 循环 Jacobi 对称特征分解：返回 `(μ 向量, V 矩阵)`，`A V = V diag(μ)`（`V` 列 = 特征向量）。
+/// 循环 Jacobi 对称特征分解：返回 `Ok((μ 向量, V 矩阵))`，`A V = V diag(μ)`（`V` 列 = 特征向量）。
 ///
 /// 每轮扫描对所有 `p < q` 做 Givens 旋转消去 `a[p][q]`；非对角 Frobenius 范数
-/// `<= 1e-15 · ‖diag‖` 时停止（最多 `100` 轮）。
-fn jacobi(a_in: &[Vec<f64>]) -> (Vec<f64>, Vec<Vec<f64>>) {
+/// `<= 1e-15 · ‖diag‖` 时停止（最多 `max_sweeps` 轮，生产调用 100）。结束后复算 off-diag
+/// 并检查：未收敛返回 `FeaError::Convergence { iter: max_sweeps, norm: off, test: "Jacobi" }`，
+/// 不静默返回未完全对角化的结果。
+fn jacobi(a_in: &[Vec<f64>], max_sweeps: usize) -> Result<(Vec<f64>, Vec<Vec<f64>>), FeaError> {
     let n = a_in.len();
     let mut a = a_in.to_vec();
     let mut v = vec![vec![0.0f64; n]; n];
     for i in 0..n {
         v[i][i] = 1.0;
     }
-    let max_sweeps = 100usize;
-    for _sweep in 0..max_sweeps {
+    let off_and_diag = |a: &[Vec<f64>]| -> (f64, f64) {
         let mut off2 = 0.0f64;
         let mut diag2 = 0.0f64;
-        for p in 0..n {
+        for p in 0..a.len() {
             diag2 += a[p][p] * a[p][p];
-            for q in (p + 1)..n {
+            for q in (p + 1)..a.len() {
                 off2 += a[p][q] * a[p][q];
             }
         }
-        let off = off2.sqrt();
-        let diag = diag2.sqrt();
+        (off2.sqrt(), diag2.sqrt())
+    };
+    for _sweep in 0..max_sweeps {
+        let (off, diag) = off_and_diag(&a);
         if off == 0.0 || off <= 1e-15 * diag.max(1e-300) {
             break;
         }
@@ -186,8 +191,22 @@ fn jacobi(a_in: &[Vec<f64>]) -> (Vec<f64>, Vec<Vec<f64>>) {
             }
         }
     }
+    // 循环结束后复算非对角范数：未收敛（例如病态输入 / max_sweeps 不足）→ 明确报错
+    let (off, diag) = off_and_diag(&a);
+    if !off.is_finite() || !diag.is_finite() {
+        return Err(FeaError::NonFinite(format!(
+            "eigen Jacobi: non-finite residual (off = {off}, diag = {diag})"
+        )));
+    }
+    if off != 0.0 && off > 1e-15 * diag.max(1e-300) {
+        return Err(FeaError::Convergence {
+            iter: max_sweeps,
+            norm: off,
+            test: "Jacobi",
+        });
+    }
     let mus: Vec<f64> = (0..n).map(|i| a[i][i]).collect();
-    (mus, v)
+    Ok((mus, v))
 }
 
 /// 稠密 n×n 对称矩阵三元组装配（自由 dof 子空间；重复项相加，对称化）。
@@ -250,11 +269,14 @@ pub fn solve_eigen(domain: &mut Domain, num_modes: usize) -> Result<EigenResult,
         )));
     }
 
-    // ---- 切线刚度 K（当前状态；与 systemMatrix() 同一装配，不 commit） ----
-    let k_trip = assemble_tangent(domain)?;
+    // ---- 切线刚度 K（当前状态；在 Domain 克隆上装配，原 Domain 逐位不变） ----
+    // `assemble_tangent` 会调用单元 `update`（同步 trial 状态/查询缓存）；克隆隔离保证
+    // `eigen` 真正只读：冷启动时 Truss `length/dir` 与材料 trial 状态均不变，`toJSON()` 逐位一致。
+    let mut work = domain.clone();
+    let k_trip = assemble_tangent(&mut work)?;
     let k = assemble_dense(&k_trip, &free_of, nfree, "eigen K")?;
-    // ---- 质量矩阵 M（节点对角质量 + 单元质量） ----
-    let m_trip = assemble_mass_matrix(domain)?;
+    // ---- 质量矩阵 M（节点对角质量 + 单元质量；同样在克隆上装配） ----
+    let m_trip = assemble_mass_matrix(&mut work)?;
     let m = assemble_dense(&m_trip, &free_of, nfree, "eigen M")?;
     let mut m_max = 0.0f64;
     for i in 0..nfree {
@@ -276,7 +298,7 @@ pub fn solve_eigen(domain: &mut Domain, num_modes: usize) -> Result<EigenResult,
             "eigen: non-finite congruence matrix C = L⁻¹ M L⁻ᵀ".to_string(),
         ));
     }
-    let (mus, v) = jacobi(&c);
+    let (mus, v) = jacobi(&c, 100)?;
     // μ 降序（= λ 升序）
     let mut idx: Vec<usize> = (0..nfree).collect();
     idx.sort_by(|&a, &b| {
@@ -397,7 +419,7 @@ mod tests {
         assert!(matches!(cholesky(&bad, "test"), Err(FeaError::BadArgs(_))));
 
         // Jacobi 对称矩阵 [[2,1],[1,2]] → 特征值 3, 1
-        let (mus, v) = jacobi(&k);
+        let (mus, v) = jacobi(&k, 100).unwrap();
         let mut sorted = mus.clone();
         sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
         assert!((sorted[0] - 1.0).abs() < 1e-13);
@@ -409,6 +431,39 @@ mod tests {
                 let lhs: f64 = (0..2).map(|kk| k[row][kk] * v[kk][col]).sum();
                 assert!((lhs - mu * v[row][col]).abs() < 1e-12);
             }
+        }
+    }
+
+    #[test]
+    fn jacobi_reports_non_convergence_when_sweeps_exhausted() {
+        // 3×3 稠密对称矩阵：1 轮扫描不足以消去全部非对角元 → Convergence(test = "Jacobi")
+        let a = vec![
+            vec![4.0, 1.0, 0.5],
+            vec![1.0, 3.0, 0.2],
+            vec![0.5, 0.2, 2.0],
+        ];
+        let err = jacobi(&a, 1).expect_err("1 sweep must not converge on dense 3x3");
+        assert_eq!(err.code(), "convergence", "unexpected error: {err}");
+        assert!(err.to_string().contains("Jacobi"), "{err}");
+        // 足够扫描轮数 → 收敛并与 max_sweeps 无关
+        let (mus, _v) = jacobi(&a, 100).unwrap();
+        let (mus_more, _v2) = jacobi(&a, 200).unwrap();
+        for i in 0..3 {
+            assert!((mus[i] - mus_more[i]).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn cholesky_relative_pivot_threshold_is_documented_limit() {
+        // 相对阈值 piv_tol = 1e-12 · max_diag：对比度 1e-11 通过，1e-12 / 1e-13 被拒绝为
+        // badArgs("not positive definite")（doc: M7-02 §6 已知限制，不误判为模型机构）。
+        let ok = vec![vec![1.0, 0.0], vec![0.0, 1e-11]];
+        assert!(cholesky(&ok, "test").is_ok());
+        for eps in [1e-12, 1e-13] {
+            let rejected = vec![vec![1.0, 0.0], vec![0.0, eps]];
+            let err = cholesky(&rejected, "test").expect_err("pivot below relative threshold");
+            assert_eq!(err.code(), "badArgs");
+            assert!(err.to_string().contains("not positive definite"), "{err}");
         }
     }
 }

@@ -32,6 +32,8 @@ pub struct Truss {
     // 最近一次 commit 的快照（revert_to_last_commit 恢复查询缓存）
     c_axial: f64,
     c_elongation: f64,
+    c_length: f64,
+    c_dir: [f64; 3],
 }
 
 impl Truss {
@@ -79,6 +81,8 @@ impl Truss {
             dir: [0.0; 3],
             c_axial: 0.0,
             c_elongation: 0.0,
+            c_length: 0.0,
+            c_dir: [0.0; 3],
         })
     }
 
@@ -177,6 +181,8 @@ impl Clone for Truss {
             dir: self.dir,
             c_axial: self.c_axial,
             c_elongation: self.c_elongation,
+            c_length: self.c_length,
+            c_dir: self.c_dir,
         }
     }
 }
@@ -298,6 +304,8 @@ impl Element for Truss {
         self.material.commit_state()?;
         self.c_axial = self.axial;
         self.c_elongation = self.elongation;
+        self.c_length = self.length;
+        self.c_dir = self.dir;
         Ok(())
     }
 
@@ -305,6 +313,9 @@ impl Element for Truss {
         self.material.revert_to_last_commit()?;
         self.axial = self.c_axial;
         self.elongation = self.c_elongation;
+        // 查询缓存（length/dir）同样回滚：冷启动失败回滚后 toJSON() 逐位不变
+        self.length = self.c_length;
+        self.dir = self.c_dir;
         Ok(())
     }
 
@@ -314,6 +325,10 @@ impl Element for Truss {
         self.elongation = 0.0;
         self.c_axial = 0.0;
         self.c_elongation = 0.0;
+        self.length = 0.0;
+        self.dir = [0.0; 3];
+        self.c_length = 0.0;
+        self.c_dir = [0.0; 3];
         Ok(())
     }
 
@@ -424,6 +439,9 @@ impl Element for Truss {
         self.dir = read_fixed::<3>(st.req("dir")?, "Truss dir")?;
         self.c_axial = st.req_f64("cAxial")?;
         self.c_elongation = st.req_f64("cElongation")?;
+        // 快照保存的 length/dir 为当前查询缓存（通常即 committed 状态）；恢复后作为回滚目标。
+        self.c_length = self.length;
+        self.c_dir = self.dir;
         Ok(())
     }
 }

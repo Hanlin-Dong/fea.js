@@ -32,13 +32,13 @@ const m = new Model({ ndm: 2, ndf: 2 });
 | `massMatrix()` | `{ n, values, rowIndices, colIndices }` | 全局质量矩阵 `M`（与 `systemMatrix()` 同形）：节点对角质量 + 单元质量；`massMatrix({ binary: true })` → `ArrayBuffer`（同布局） |
 | `recorder(opts)` | `Recorder` | 记录器：节点 `{ node, dof, response? }`（`"disp"`/`"vel"`/`"accel"`/`"reaction"`）或单元 `{ element, field: "axialForce" }`；每个成功步自动记 `(time, value)`。`Recorder`：`values()`/`times()`/`length`/`toCSV()`/`clear()` |
 | `envelopeRecorder(opts)` | `EnvelopeRecorder` | 包络记录器：选项/校验同 `recorder(opts)`；每个成功步更新 `max()`/`min()`/`absMax()` 与首次达到时刻 `maxTime()`/`minTime()`/`absMaxTime()`（无样本 → `NaN`）；`length`、`clear()` |
-| `toJSON()` | `string` | 模型 JSON（`version: 1`，可读、字段顺序确定、无 NaN/Infinity）：顶层 `version/ndm/ndf/time/nextElemTag/stamp/nodes/elements/diaphragms/patterns/rayleigh/rayleighK0/rayleighKc/trbdf2`；保存全部状态（committed + trial：节点位移/速度/加速度/反力、材料内部历史、纤维/积分点状态、荷载冻结、Rayleigh 缓存、TRBDF2 奇偶/历史）。含 `recorder`/`envelopeRecorder`/`uniformExcitation` 或插件/自定义对象 → `unimplemented`（`cannot serialize …`） |
+| `toJSON()` | `string` | 模型 JSON（`version: 1`，可读、字段顺序确定、无 NaN/Infinity）：顶层 `version/ndm/ndf/time/nextElemTag/stamp/nodes/elements/diaphragms/patterns/rayleigh/rayleighK0/rayleighKc/trbdf2/arcLengthPrevDu`（`arcLengthPrevDu` 为 `null` 或自由 dof 方向向量；旧快照缺省按 `null` 兼容）；保存全部状态（committed + trial：节点位移/速度/加速度/反力、材料内部历史、纤维/积分点状态、荷载冻结、Rayleigh 缓存、TRBDF2 奇偶/历史）。含 `recorder`/`envelopeRecorder`/`uniformExcitation` 或插件/自定义对象 → `unimplemented`（`cannot serialize …`） |
 | `Model.fromJSON(json)` | `Model` | 静态方法；`json` 为字符串或普通对象；重建完整模型与状态。恢复后重新 `analysis(...)` 再 `run`（求解配置不保存）；句柄用 `m.node(tag)` / `m.element(tag)`。非法 JSON/非有限数 → `io`；坏版本/未知 `type`/缺字段/未知字段（顶层与所有已知对象层级，消息含路径与键名）/状态数组长度或索引越界/后续积分点截面参数不一致 → `badArgs`；均在 `fromJSON` 阶段抛出 |
 | `saveBinary()` | `Uint8Array` | 二进制快照：魔数 `FEAJSNAP` + 版本 1 + 48 B 头 + 逐对象记录 `(type_name, tag, payload)` + FNV-1a-32 校验（little-endian）；比 JSON 紧凑（示例约 0.47×）。不支持对象同 `toJSON()` → `unimplemented` |
 | `Model.loadBinary(bytes)` | `Model` | 静态方法；`bytes` 为 `Uint8Array` / `ArrayBuffer` / 任意 `ArrayBufferView`（`DataView`、其他 TypedArray 按原始字节视图，尊重 `byteOffset`/`byteLength`；Node `Buffer` 可用）；非以上类型（`number[]`/字符串/`null` 等）→ `badArgs`。按 `type_name` 路由到内置类型表；截断/坏校验/坏负载 → `io`；坏魔数/坏版本/非 0 flags/未知 `type_name`/重复或错配 tag/未知字段/状态数组长度或索引越界/截面参数不一致 → `badArgs`；不 panic |
 | `node(tag)` | `Node` | 按 tag 取节点句柄；不存在 → `notFound` |
 | `element(tag)` | `ElementRef` | 按 tag 取单元句柄；不存在 → `notFound` |
-| `eigen(numModes?)` | `EigenResult` | 特征值 / 模态分析：自由 dof 上 `K φ = λ M φ`（当前切线刚度 `K` + 节点/单元质量 `M`）；`numModes` 正整数（缺省 1）或 `{ numModes? }`；返回 `{ numModes, eigenvalues[], frequencies[], periods[], modeShapes: Float64Array[] }`；振型 M-归一 `φᵀMφ=1`、固定 dof 为 0；不修改模型状态。`K` 非正定 / 奇异（机构）/ 无自由 dof / `numModes` 越界 / 无质量 → `badArgs`；隔板 → `unimplemented` |
+| `eigen(numModes?)` | `EigenResult` | 特征值 / 模态分析：自由 dof 上 `K φ = λ M φ`（当前切线刚度 `K` + 节点/单元质量 `M`）；`numModes` 正整数（缺省 1）或 `{ numModes? }`；返回 `{ numModes, eigenvalues[], frequencies[], periods[], modeShapes: Float64Array[] }`；振型 M-归一 `φᵀMφ=1`、固定 dof 为 0；真正只读（在模型克隆上装配切线，调用前后 `toJSON()` 逐位一致）。`K` 非正定 / 奇异（机构）/ 无自由 dof / `numModes` 越界 / 无质量 → `badArgs`；隔板 → `unimplemented` |
 
 > **save / restore 支持范围**（`version = 1`）：节点全字段 · 6 内置单轴材料（`Elastic`/`ElasticPP`/`Steel01`/`Steel02`/`Concrete01`/`Concrete02`，参数 + committed/trial 全字段）· `ElasticIsotropic` · `FiberSection2D`（纤维与每纤维材料状态）· `ElasticMembranePlateSection`（随 `ShellMITC4`）· 12 内置单元（`Truss` / `ElasticBeamColumn2D/3D` / `DispBeamColumn2D` / `ForceBeamColumn2D` / `ZeroLengthSection` / `FourNodeQuad` / `Tri31` / `SSPquad` / `Brick` / `SSPbrick` / `ShellMITC4`）· `PlainPattern`（`LinearSeries`/`ConstantSeries`/`Path`/`Trig` + 节点荷载与 `eleLoad` 折算条目 + `loadConst` 冻结）· 隔板 · `time` · Rayleigh 4 项与切线缓存 · TRBDF2 奇偶/历史。
 > **不支持**（明确 `unimplemented`）：`recorder` / `envelopeRecorder` / `uniformExcitation` 非空；插件（原生 / WASM）与 JS class 自定义材料/单元；跨版本（仅 version 1）。`eleLoad` 只保留折算后的等价节点荷载；求解器/积分器/步长等分析配置不保存。**未知 JSON 字段**严格拒绝（顶层与所有已知对象层级，`badArgs` 含路径与键名）；恢复时校验全部 state 数组长度、积分点/截面数组行数与积分规则、`rayleighK0/Kc` 稀疏索引 `< ndof` 且无重复、TRBDF2 历史长度、节点/pattern 数组长度，以及 `sections[1..]`/`materials[1..]` 参数与原型一致（state 可不同），失败均在 `fromJSON`/`loadBinary` 阶段抛 `FeaError`。
@@ -136,7 +136,9 @@ res.modeShapes[0];               // Float64Array(节点数 × ndf)，固定 dof 
   `μ = 1/λ` → `φ = L⁻ᵀ y`；振型按 `φᵀ M φ = 1` 归一，最大幅值分量取正号；`eigenvalues` 升序。
 - 振型向量顺序：节点 tag 升序 × `[ux, uy, (uz), rx, …]`（与 `reactions()` / `systemMatrix()` 同一 dof 编号）；
   长度 = `节点数 × ndf`。
-- **不修改模型状态**：不 commit、不改 `time` / 位移 / 反力 / 材料 committed 状态；可随时调用，之后可继续
+- **不修改模型状态（真正只读）**：切线/质量装配在模型克隆上进行，不 commit、不改 `time` / 位移 / 反力 / 材料
+  trial/committed 状态 / 单元查询缓存（Truss `length`/`dir`）；调用前后 `toJSON()` 逐位一致（冷启动与预热均成立）；
+  可随时调用，之后可继续
   `analysis(...).run()`。
 - 非线性：`K` 取**当前切线**（如 `Steel01` 屈服后切线 `bE` → 频率下降）；软化 / 负切线（`K` 非正定）→ `badArgs`。
 - 错误：`K` 非正定 / 奇异（机构、未约束刚体模态）→ `badArgs`（消息含 `K not positive definite`）；全固定

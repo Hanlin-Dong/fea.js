@@ -253,6 +253,43 @@ describe("M7-02 · eigen (Cholesky + cyclic Jacobi, M-normalized modes)", () => 
     expect(Math.abs(n2.disp()[0] - 0.11)).toBeLessThan(1e-8);
   });
 
+  it("eigen is read-only: toJSON() bitwise identical on cold start and after systemMatrix()", () => {
+    const build = () => {
+      const m = new Model({ ndm: 2, ndf: 2 });
+      const n1 = m.addNode(1, 0, 0);
+      const n2 = m.addNode(2, 10, 0);
+      n1.fix("all");
+      n2.fix("uy");
+      n2.mass({ ux: 1 });
+      m.addElement(
+        new Truss({
+          i: n1,
+          j: n2,
+          A: 2,
+          material: new Concrete01({ fpc: -4, epsc0: -0.002, fpcu: -0.5, epsU: -0.02 }),
+        }),
+      );
+      return m;
+    };
+    // 冷启动：Truss length/dir 缓存尚未更新（0 / [0,0,0]）、Concrete01 trial 未触及
+    const cold = build();
+    const jsonCold = cold.toJSON();
+    const parsed = JSON.parse(jsonCold);
+    expect(parsed.elements[0].state.length).toBe(0);
+    expect(parsed.elements[0].state.dir).toEqual([0, 0, 0]);
+    const r = cold.eigen(1);
+    expect(r.eigenvalues[0]).toBeGreaterThan(0);
+    expect(cold.toJSON(), "cold eigen toJSON bitwise").toBe(jsonCold);
+
+    // 预热：先 systemMatrix() 同步 trial 状态，再 eigen → 仍逐位不变
+    const warm = build();
+    warm.systemMatrix();
+    const jsonWarm = warm.toJSON();
+    expect(JSON.parse(jsonWarm).elements[0].state.length).toBe(10);
+    warm.eigen(1);
+    expect(warm.toJSON(), "warm eigen toJSON bitwise").toBe(jsonWarm);
+  });
+
   it("errors and option validation", () => {
     const { m } = buildSdof(1);
     expectFeaError(() => m.eigen(0), "badArgs");

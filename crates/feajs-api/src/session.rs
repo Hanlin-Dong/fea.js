@@ -6,9 +6,9 @@
 
 use feajs_analysis::{
     assemble_mass_matrix, assemble_tangent, run_arc_length_step, run_disp_ctrl_step,
-    run_min_unbal_step, run_newton_step, run_static_step, solve_eigen, Algorithm, DampingK,
-    EigenResult, Hht, Integrator, Newmark, Rayleigh, RunStats, TransientContext,
-    TransientIntegrator, Trbdf2State,
+    run_min_unbal_step, run_newton_step, run_static_step, solve_eigen,
+    validate_nonlinear_algorithm, Algorithm, DampingK, EigenResult, Hht, Integrator, Newmark,
+    Rayleigh, RunStats, TransientContext, TransientIntegrator, Trbdf2State,
 };
 use feajs_core::{
     Domain, ElemCtx, Element, FeaError, FxHashMap, Linear, NDMaterial, Params, Registry, Section2D,
@@ -296,6 +296,8 @@ pub struct Session {
     pub registry: Registry,
     /// ArcLength 跨步方向延续（M7-01）：上一步收敛的位移增量（自由 dof 缩减向量）。
     /// 非 ArcLength 运行会重置；失败步不覆盖（保留上一成功步方向）。
+    /// M6.5 快照序列化为 `arcLengthPrevDu`（JSON + 二进制；长度 = 自由 dof 数）；恢复后
+    /// ArcLength 续算沿原分支前进（峰后恢复不再回弹到上升支）。
     pub arc_length_prev_du: Option<Vec<f64>>,
     /// MinUnbalDispNorm 跨 `run` 调用的自适应步长状态（M7-01）：
     /// `(dlambda1, jd, min_lambda, max_lambda, next_dlambda)`；参数不匹配时以 `dlambda1` 重新开始。
@@ -1694,6 +1696,9 @@ impl Session {
     /// 连续 `steps` 步 ArcLength（M7-01）：每步调用 `feajs_analysis::run_arc_length_step`；
     /// 成功后 `self.time = t_new` 并记录上一步位移增量（自由 dof 缩减向量）用于方向延续；
     /// 失败（无实根 / 不收敛 / 奇异）→ domain 已回滚，`self.time` 与方向状态不变。
+    ///
+    /// 循环前统一校验（`steps == 0` 也执行）：算法须 `NewtonRaphson` / `ModifiedNewton`（tol 有限
+    /// `> 0`、`max_iter >= 1`）、`step` 有限且 `> 0`、`time` 有限、无 `rigidDiaphragm`。
     pub fn run_arc_length_into(
         &mut self,
         solver: SolverKind,
@@ -1702,6 +1707,28 @@ impl Session {
         algorithm: Algorithm,
         total: &mut RunStats,
     ) -> Result<(), FeaError> {
+        // run(0) 也校验参数 / 算法 / 隔板组合（与 run_arc_length_step 相同的错误语义）
+        validate_nonlinear_algorithm(algorithm, "ArcLength")?;
+        if !step.is_finite() {
+            return Err(FeaError::NonFinite(format!("ArcLength: step = {step}")));
+        }
+        if step <= 0.0 {
+            return Err(FeaError::bad_args(format!(
+                "ArcLength: step (Δs) must be > 0, got {step}"
+            )));
+        }
+        if !self.time.is_finite() {
+            return Err(FeaError::NonFinite(format!(
+                "ArcLength: t0 = {}",
+                self.time
+            )));
+        }
+        if !self.domain.diaphragms.is_empty() {
+            return Err(FeaError::Unimplemented(
+                "ArcLength with rigidDiaphragm is not supported (use LoadControl or DisplacementControl)"
+                    .to_string(),
+            ));
+        }
         let ndf = self.domain.ndf;
         let order = self.domain.node_order();
         let pos: FxHashMap<Tag, usize> = order.iter().enumerate().map(|(i, &tg)| (tg, i)).collect();
@@ -1737,10 +1764,13 @@ impl Session {
     }
 
     /// 连续 `steps` 步 MinUnbalDispNorm（M7-01）：每步以当前增量 `Δλ` 求解 `P(t + Δλ)` 的平衡
-    /// （`run_min_unbal_step`：Newton / ModifiedNewton 复用既有路径，支持刚性隔板；`Linear` 允许，
-    /// 每步 `k = 1`）；成功后 `t += Δλ`，并按
-    /// `Δλ_next = sign(Δλ) · clamp(|Δλ| · jd / max(k, 1), min_lambda, max_lambda)` 更新下一步增量。
+    /// （`run_min_unbal_step`：Newton / ModifiedNewton 复用既有路径，支持刚性隔板；收敛判据为
+    /// `‖Δu‖₂ < tol`（`NormDispIncr`））；成功后 `t += Δλ`，并按
+    /// `Δλ_next = sign(Δλ) · clamp(|Δλ| · jd / max(k, 1), min_lambda, max_lambda)` 更新下一步增量
+    /// （`min_lambda` / `max_lambda` 只约束后续步；首步固定为 `dlambda1`）。
     /// 失败（不收敛 / 奇异）→ domain 已回滚，`self.time` 不变，自适应状态停在失败步的 `Δλ`。
+    ///
+    /// `Algorithm::Linear` 明确拒绝（`badArgs`）；循环前校验（`steps == 0` 也执行）参数与算法。
     #[allow(clippy::too_many_arguments)]
     pub fn run_min_unbal_into(
         &mut self,
@@ -1794,6 +1824,8 @@ impl Session {
                 "MinUnbalDispNorm: minLambda ({min_lambda}) must be <= maxLambda ({max_lambda})"
             )));
         }
+        // 算法校验（steps == 0 也执行）：Linear 不做平衡迭代，拒绝
+        validate_nonlinear_algorithm(algorithm, "MinUnbalDispNorm")?;
         // 自适应状态：参数完全一致 → 延续 next_dlambda；否则从 dlambda1 开始
         let same_params = |st: &Option<(f64, usize, f64, f64, f64)>| -> Option<f64> {
             match st {
