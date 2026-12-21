@@ -14,6 +14,7 @@
 //!   "diaphragms": [{ "axis": 2, "master": 1, "slaves": [2, 3] }],
 //!   "equalDofs": [{ "master": 1, "slave": 2, "dofs": [0, 1] }],
 //!   "rigidLinks": [{ "type": "bar" | "beam", "master": 1, "slave": 2 }],
+//!   "imposedMotions": [{ "node": 1, "dof": 0, "series": { "type": "Linear", "factor": 1.0 } }],
 //!   "patterns": [{ "loadFactor": 1.0, "series": { "type": "Linear", "factor": 1.0 },
 //!                  "loads": [{ "node": 2, "values": [1.0, 0.0, 0.0] }], "frozen": null }],
 //!   "rayleigh": { ... },
@@ -35,8 +36,8 @@
 //! 帧格式见 [`feajs_io::snapshot`]（魔数 `FEAJSNAP`、版本 1、头 48 B、
 //! 逐对象记录 `(type_name, tag, state_bytes)`、FNV-1a-32 校验和；全部 LE）。
 //! 记录顺序：`Node`（tag 升序）→ 各内置单元（类型名 = `Element::type_name()`，tag 升序）→
-//! `Diaphragm`（序号）→ `EqualDof`（序号）→ `RigidLink`（序号）→ `PlainPattern`（序号）→
-//! `Session`（tag 0，含 rayleigh/k0/kc/trbdf2/arcLengthPrevDu/recorders/envelopes）。
+//! `Diaphragm`（序号）→ `EqualDof`（序号）→ `RigidLink`（序号）→ `ImposedMotion`（序号）→
+//! `PlainPattern`（序号）→ `Session`（tag 0，含 rayleigh/k0/kc/trbdf2/arcLengthPrevDu/recorders/envelopes）。
 //!
 //! ## 支持矩阵（version 1）
 //! - 节点全部字段（coords/mass/fixed/disp/dispCommit/reaction/vel/accel/velCommit/accelCommit）；
@@ -50,6 +51,10 @@
 //! - 隔板 `Domain.diaphragms`、`equalDOF`（`equalDofs`：`{master, slave, dofs}`，`dofs` 为 0-based 内部
 //!   dof 索引数组）与 `rigidLink`（`rigidLinks`：`{type: "bar"|"beam", master, slave}`）（M7-09；旧快照缺这
 //!   两个字段按空列表兼容；恢复时逐条走创建校验 → 畸形即 `badArgs`）；
+//!   `imposedMotion`（`imposedMotions`：`{node, dof, series}`，`dof` 为 0-based；`series` 复用
+//!   `time_series_from_state`：`Linear`/`Constant`/`Path`/`Trig`；M7-10；旧快照缺该字段按空列表兼容；
+//!   恢复逐条走创建校验：节点存在 / `dof < ndf` / 不重复 / 未被约束占用 → `badArgs`，与主从约束共存 →
+//!   `unimplemented`；自定义 series → `unimplemented`）；
 //!   `time`、`next_elem_tag`、`Domain.stamp`、Rayleigh 4 系数、
 //!   `rayleigh_k0/kc` 切线缓存、`Trbdf2State`（奇偶/`dt`/`prev_u`/`prev_v`）、
 //!   `arcLengthPrevDu`（`ArcLength` 跨步方向延续；自由 dof 缩减向量，恢复后峰后续算沿原分支）；
@@ -86,7 +91,8 @@ use feajs_materials::{
 };
 
 use crate::session::{
-    ElementField, Envelope, NodalLoad, NodeResponse, PlainPattern, Recorder, RecorderSpec, Session,
+    ElementField, Envelope, ImposedMotion, NodalLoad, NodeResponse, PlainPattern, Recorder,
+    RecorderSpec, Session,
 };
 use crate::{Rayleigh, Trbdf2State};
 
@@ -601,6 +607,32 @@ fn rigid_link_from_state(
     let master = sv.req_i32("master").map_err(|e| add_ctx(e, what))?;
     let slave = sv.req_i32("slave").map_err(|e| add_ctx(e, what))?;
     Ok((kind, master, slave))
+}
+
+fn imposed_motion_state(m: &ImposedMotion) -> Result<StateValue, FeaError> {
+    Ok(StateValue::obj(vec![
+        ("node", StateValue::int(m.node as i64)),
+        ("dof", StateValue::uint(m.dof)),
+        ("series", m.series.snapshot()?),
+    ]))
+}
+
+/// 校验并读取一条 `imposedMotions[i]`：`{node, dof, series}`（严格键白名单；`dof` 为非负整数
+/// 0-based；`series` 复用 [`time_series_from_state`]：`Linear`/`Constant`/`Path`/`Trig`）。
+/// 结构与类型错误 → `badArgs`；语义校验（节点存在 / `dof < ndf` / 重复 / 与约束冲突 → `badArgs`；
+/// 模型有主从约束 → `unimplemented`）由 [`Session::restore_imposed_motion`] 完成（M7-10）。
+fn imposed_motion_from_state(
+    sv: &StateValue,
+    what: &str,
+) -> Result<(Tag, usize, Box<dyn TimeSeries>), FeaError> {
+    sv.as_obj(what)?;
+    sv.check_known_keys(what, &["node", "dof", "series"])?;
+    let node = sv.req_i32("node").map_err(|e| add_ctx(e, what))?;
+    let dof = sv.req_usize("dof").map_err(|e| add_ctx(e, what))?;
+    let series_v = sv.req("series").map_err(|e| add_ctx(e, what))?;
+    let series =
+        time_series_from_state(series_v).map_err(|e| add_ctx(e, &format!("{what}.series")))?;
+    Ok((node, dof, series))
 }
 
 // ---------------------------------------------------------------------------
@@ -1552,6 +1584,10 @@ fn session_to_state(s: &Session) -> Result<StateValue, FeaError> {
     let diaphragms: Vec<StateValue> = s.domain.diaphragms.iter().map(diaphragm_state).collect();
     let equal_dofs: Vec<StateValue> = s.domain.equal_dofs.iter().map(equal_dof_state).collect();
     let rigid_links: Vec<StateValue> = s.domain.rigid_links.iter().map(rigid_link_state).collect();
+    let mut imposed_motions = Vec::with_capacity(s.imposed_motions.len());
+    for m in &s.imposed_motions {
+        imposed_motions.push(imposed_motion_state(m)?);
+    }
     let mut patterns = Vec::new();
     for p in &s.patterns {
         patterns.push(pattern_state(p)?);
@@ -1582,6 +1618,7 @@ fn session_to_state(s: &Session) -> Result<StateValue, FeaError> {
         ("diaphragms", StateValue::Arr(diaphragms)),
         ("equalDofs", StateValue::Arr(equal_dofs)),
         ("rigidLinks", StateValue::Arr(rigid_links)),
+        ("imposedMotions", StateValue::Arr(imposed_motions)),
         ("patterns", StateValue::Arr(patterns)),
         ("rayleigh", rayleigh_state(&s.rayleigh)),
         ("rayleighK0", trip_option_state(s.rayleigh_k0.as_ref())),
@@ -1635,6 +1672,13 @@ fn session_to_records(s: &Session) -> Result<(SnapshotHeader, Vec<SnapshotRecord
             state: rigid_link_state(r),
         });
     }
+    for (i, m) in s.imposed_motions.iter().enumerate() {
+        records.push(SnapshotRecord {
+            type_name: "ImposedMotion".to_string(),
+            tag: i as Tag,
+            state: imposed_motion_state(m)?,
+        });
+    }
     for (i, p) in s.patterns.iter().enumerate() {
         records.push(SnapshotRecord {
             type_name: "PlainPattern".to_string(),
@@ -1670,6 +1714,8 @@ struct SessionParts<'a> {
     equal_dof_states: Vec<(Tag, &'a StateValue)>,
     /// `rigidLinks`（M7-09）：旧快照缺失按空列表兼容。
     rigid_link_states: Vec<(Tag, &'a StateValue)>,
+    /// `imposedMotions`（M7-10）：旧快照缺失按空列表兼容。
+    imposed_motion_states: Vec<(Tag, &'a StateValue)>,
     pattern_states: Vec<(Tag, &'a StateValue)>,
 }
 
@@ -1830,6 +1876,22 @@ fn assemble_session(
             .map_err(|e| add_ctx(e, &what))?;
     }
 
+    // imposedMotion（M7-10）：逐条走创建校验（节点存在 / dof 范围 / 重复 / 与约束冲突 → badArgs；
+    // 模型有主从约束 → unimplemented）；不改写已恢复的节点位移（快照逐字节往返）
+    parts.imposed_motion_states.sort_by_key(|(tag, _)| *tag);
+    for (i, (tag, sv)) in parts.imposed_motion_states.iter().enumerate() {
+        if *tag != i as Tag {
+            return Err(FeaError::bad_args(format!(
+                "snapshot: imposedMotion record tag {tag} must equal its index {i}"
+            )));
+        }
+        let what = format!("imposedMotions[{i}]");
+        let (node, dof, series) = imposed_motion_from_state(sv, &what)?;
+        session
+            .restore_imposed_motion(node, dof, series)
+            .map_err(|e| add_ctx(e, &what))?;
+    }
+
     parts.pattern_states.sort_by_key(|(tag, _)| *tag);
     for (i, (tag, sv)) in parts.pattern_states.iter().enumerate() {
         if *tag != i as Tag {
@@ -1905,6 +1967,7 @@ fn session_from_state(v: &StateValue) -> Result<Session, FeaError> {
             "diaphragms",
             "equalDofs",
             "rigidLinks",
+            "imposedMotions",
             "patterns",
             "rayleigh",
             "rayleighK0",
@@ -1977,6 +2040,18 @@ fn session_from_state(v: &StateValue) -> Result<Session, FeaError> {
             rigid_link_states.push((i as Tag, dv));
         }
     }
+    // M7-10：旧快照（无 imposedMotions 字段）按空列表兼容；字段存在时须为数组
+    let mut imposed_motion_states = Vec::new();
+    if let Some(mv) = v.get("imposedMotions") {
+        for (i, dv) in mv
+            .as_arr("imposedMotions")
+            .map_err(|e| add_ctx(e, "model snapshot"))?
+            .iter()
+            .enumerate()
+        {
+            imposed_motion_states.push((i as Tag, dv));
+        }
+    }
     let mut pattern_states = Vec::new();
     for (i, pv) in v.req_arr("patterns")?.iter().enumerate() {
         pattern_states.push((i as Tag, pv));
@@ -2002,6 +2077,7 @@ fn session_from_state(v: &StateValue) -> Result<Session, FeaError> {
             diaphragm_states,
             equal_dof_states,
             rigid_link_states,
+            imposed_motion_states,
             pattern_states,
         },
         extras,
@@ -2019,6 +2095,7 @@ fn session_from_records(
     let mut diaphragm_states = Vec::new();
     let mut equal_dof_states = Vec::new();
     let mut rigid_link_states = Vec::new();
+    let mut imposed_motion_states = Vec::new();
     let mut pattern_states = Vec::new();
     let mut extras: Option<&StateValue> = None;
     for rec in records {
@@ -2027,6 +2104,7 @@ fn session_from_records(
             "Diaphragm" => diaphragm_states.push((rec.tag, &rec.state)),
             "EqualDof" => equal_dof_states.push((rec.tag, &rec.state)),
             "RigidLink" => rigid_link_states.push((rec.tag, &rec.state)),
+            "ImposedMotion" => imposed_motion_states.push((rec.tag, &rec.state)),
             "PlainPattern" => pattern_states.push((rec.tag, &rec.state)),
             "Session" => {
                 if extras.is_some() {
@@ -2048,7 +2126,7 @@ fn session_from_records(
             other => {
                 return Err(FeaError::bad_args(format!(
                     "unknown type_name {other:?} in binary snapshot record (tag {}) \
-                     (supported: Node, {}, Diaphragm, EqualDof, RigidLink, PlainPattern, Session)",
+                     (supported: Node, {}, Diaphragm, EqualDof, RigidLink, ImposedMotion, PlainPattern, Session)",
                     rec.tag,
                     ELEMENT_TYPE_NAMES.join(", ")
                 )))
@@ -2071,6 +2149,7 @@ fn session_from_records(
             diaphragm_states,
             equal_dof_states,
             rigid_link_states,
+            imposed_motion_states,
             pattern_states,
         },
         extras,

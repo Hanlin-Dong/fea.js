@@ -41,6 +41,8 @@
 | [`modal_damping.js`](modal_damping.js) | **M7-08** · `modalDamping({ ratios: [[mode, zeta], ...] })`（`C = M Φ diag(2 ζ_i ω_i) Φᵀ M`）：2-DOF 链解析（模态隔离 `max|q_其他|≈1e-14`、衰减包络、O(dt²) 误差比 4.000）+ 与 Rayleigh 2 参数等价（Newmark / HHT / TRBDF2 / GA(ρ∞=0.8/1)，max diff ≤2.2e-12）+ 四积分器衰减/iterations/norms + `run(1)` 循环 vs `run(n)`（差 0）+ GA 首步 `a0 = M⁻¹(P0 − C v0 − f_int(u0))` 与反力含 `C v` + 互斥/`clearModalDamping`/快照拒绝/Explicit 拒绝/错误码 + 悬臂梁一致质量 + Steel01 屈服后重新 `modalDamping`（新切线 `ω=√10`，与 `αM=2ζ√10` 等价）；`46/46 checks` | `tests/js/m7_modal_damping.test.ts` | —（解析 / Rayleigh 等价 / 独立参考） |
 | [`constraints_equal_dof_rigid_link.js`](constraints_equal_dof_rigid_link.js) | **M7-09** · `equalDOF` 与 `rigidLink("bar"` / `"beam")`：equalDOF 1D 串联/主固定/链 + 2D 全 dof（`4PH³/(39EI)=0.0061538`）vs 部分 dof（`7PH³/(48EI)=0.00875`）+ 3D 双柱轴向并联；rigidLink bar 平动相等 + 转动独立（`rz2=−0.00075` / `rz3=+0.0015`）+ 从节点加载传递 + 反力平衡；beam 2D 偏心杠杆项（`ux2=0.0191667`、`ux3=0.0221667`、`uy3=−0.006`）+ 3D 刚体运动学 `u_s = u_m + θ_m × Δx` + 静力等效荷载对照；P-Delta `ux = 3/8.2`；校验错误（1-based / `NaN` → nonFinite / 冲突 / `beam+ndf=2`）与不支持路径（transient / eigen / DC → `unimplemented`）；快照往返/续算逐字节 + 旧快照兼容 + 畸形 `badArgs`；`35/35 checks` | `tests/js/m7_constraints.test.ts` | —（解析 / 刚体运动学 / 静力等效） |
 
+| [`imposed_motion.js`](imposed_motion.js) | **M7-10** · `imposedMotion`（规定节点位移时程 / 支座位移，静力 `LoadControl`）：轴向杆支座沉降（`u1=0.03`、`u2=0.015`、`N=−7.5`、`R=[+7.5,0,−7.5]`、`ΣR=0`、`disp==dispCommit`）；悬臂梁支座转动（`Trig` 刚体运动 `u2=[−0.1,0,0.01]`、内力/反力 0）/ 平动（`Path`）/ 转动沉降（`θ2=−0.005`、`M=600`、`V=60`）；P-Delta 顶节点规定位移（`R2x=0.164=8.2δ`、与等效荷载对照）；Steel01 `Path` 循环（与独立材料参考 `max|ΔN|=0.000e+0`、峰值 `|σ|=1.02`、屈服反向）；多 imposedMotion（固定+非固定 4 节点链 `u=[0.01..0.04]`）/ `Constant` 阶跃 / `Path` 首值 t=0；校验错误（1-based / `NaN` nonFinite / 约束冲突 / 约束共存 / 未知键）与不支持路径（`transient run(0)` / `DC` / `ArcLength` / `MinUnbal` / `eigen` / `modalDamping` / `responseSpectrum` → `unimplemented`）；快照往返/续算/旧快照/畸形/recorder+envelope；`34/34 checks` | `tests/js/m7_imposed_motion.test.ts` | —（解析 / 独立材料参考 / 静力等效） |
+
 ## 运行
 
 ```bash
@@ -83,6 +85,7 @@ node examples/transient_integrators.js
 node examples/recorders_snapshot.js
 node examples/modal_damping.js
 node examples/constraints_equal_dof_rigid_link.js
+node examples/imposed_motion.js
 ```
 
 ## 预期输出
@@ -660,4 +663,51 @@ $ node examples/constraints_equal_dof_rigid_link.js
 OK: M7-09 equalDOF / rigidLink example complete (35/35 checks).
 ```
 
-共 **36** 个示例（全部 `node examples/*.js` 可跑；`save_restore_pushover.js` 退出码 0 且末行 `PASS`）。
+```text
+$ node examples/imposed_motion.js
+1) 轴向杆支座沉降（LinearSeries）
+  [ok] t=3：u1 = 0.03、u2 = δ/2 = 0.015
+  [ok] 两杆轴力 N = −250δ = −7.5（压）
+  [ok] 反力 R = [+7.5, 0, −7.5]、ΣR = 0
+  [ok] disp == dispCommit = series(t)
+2) 悬臂梁支座转动（Trig）/ 平动（Path）/ 梁转动沉降（Path）
+  [ok] Trig 转动：u2 = [−θH, 0, θ] = [−0.1, 0, 0.01]（刚体转动）
+  [ok] 刚体转动内力/反力为 0
+  [ok] Path 平动：u2 = [0.02, 0, 0]（刚体平动）
+  [ok] 转动沉降：θ2 = −θ/2 = −0.005
+  [ok] M = 3EIθ/L = 600、V = 3EIθ/L² = 60（R1 = [−60, 0, 600]，R2 = [60, 0, 0]）
+  [ok] 平衡：ΣFx = 0、ΣMz(0) = 0
+3) P-Delta：顶节点规定位移 + 轴向荷载
+  [ok] 迭代收敛（>1 次）且 ux2 = 0.02、uy2 = NH/EA = −0.0266667
+  [ok] R2x = (3EI/H³ + N/H)·δ = 8.2·0.02 = 0.164、R1x = −0.164
+  [ok] 与静力等效荷载 F = 0.164 对照（位移一致）
+4) Steel01 Path 循环（与独立单轴参考逐点一致）
+  [ok] 16 步三角循环：N = σ_Steel01（独立参考） — max|ΔN| = 0.000e+0
+  [ok] 屈服（峰值 |σ| = 1.02 > 1）并卸载反向 — peak = 1.020000
+  [ok] 末态 u = 0、R = [−σ, +σ]
+5) 多 imposedMotion（固定+非固定）/ Constant 阶跃 / Path 首值 t=0 语义
+  [ok] 4 节点链：δ1=0.01（固定）、δ4=0.04（非固定）→ u = [0.01, 0.02, 0.03, 0.04]
+  [ok] 三杆 N = 5（全拉）、R1 = −5、R4 = +5
+  [ok] Path 首值非零：t=0 时 u1 = dispCommit = 0.01（不求解，反力 0）
+  [ok] t=1：u1 = 0.02、u2 = 0.01、N = −5
+  [ok] Constant 阶跃：创建即 u1 = 0.02；首步 u2 = 0.01、N = −5
+6) 校验错误与不支持路径
+  [ok] dof 1-based：0 / 2 / 1.5 / 字符串 → badArgs（消息含 1-based）
+  [ok] dof NaN → nonFinite
+  [ok] 缺失参数/未知键 → badArgs；失败不改状态
+  [ok] transient run(0) → unimplemented（消息含 imposedMotion）
+  [ok] 被 equalDOF 约束的从 dof → badArgs（already constrained）
+7) 快照往返 / 续算 / 旧快照 / 畸形 / recorder
+  [ok] recorder/envelope 逐步记录（times = [1..5]、包络极值/首达时刻与历史一致）
+  [ok] toJSON 保留 imposedMotions（node/dof 0-based/series）
+  [ok] fromJSON(toJSON) 逐字节一致 + 反力/位移一致
+  [ok] saveBinary/loadBinary 往返（JSON 与字节均一致）
+  [ok] 多步中途快照 → JSON/二进制恢复续算 == 连续运行
+  [ok] 旧快照（无 imposedMotions 字段）兼容 → 空列表
+  [ok] 畸形快照（未知 series type）→ badArgs
+  [ok] 畸形快照（dof 越界）→ badArgs
+
+OK: M7-10 imposedMotion example complete (34/34 checks).
+```
+
+共 **37** 个示例（全部 `node examples/*.js` 可跑；`save_restore_pushover.js` 退出码 0 且末行 `PASS`）。

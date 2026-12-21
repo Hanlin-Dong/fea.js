@@ -385,20 +385,71 @@ pub(crate) fn free_dof_map(
     domain: &Domain,
     order: &[Tag],
 ) -> Result<(Vec<Option<usize>>, usize), FeaError> {
+    free_dof_map_prescribed(domain, order, &[])
+}
+
+/// 自由 dof 表（M7-10）：`prescribed[g] = Some(_)` 的规定位移 dof 也视为约束（不进入自由 dof）。
+/// `prescribed` 为空切片 = 无规定位移（与 [`free_dof_map`] 相同）。
+pub(crate) fn free_dof_map_prescribed(
+    domain: &Domain,
+    order: &[Tag],
+    prescribed: &[Option<f64>],
+) -> Result<(Vec<Option<usize>>, usize), FeaError> {
     let ndf = domain.ndf;
     let ndof = order.len() * ndf;
+    if !prescribed.is_empty() && prescribed.len() != ndof {
+        return Err(FeaError::bad_args(format!(
+            "prescribed displacement vector length {} != ndof {ndof}",
+            prescribed.len()
+        )));
+    }
     let mut free_of: Vec<Option<usize>> = vec![None; ndof];
     let mut nfree = 0usize;
     for (i, tag) in order.iter().enumerate() {
         let n = domain.node(*tag)?;
-        for d in 0..ndf {
-            if !n.fixed[d] {
-                free_of[i * ndf + d] = Some(nfree);
+        for (d, fixed) in n.fixed.iter().enumerate().take(ndf) {
+            let g = i * ndf + d;
+            let prescribed_here = !prescribed.is_empty() && prescribed[g].is_some();
+            if !*fixed && !prescribed_here {
+                free_of[g] = Some(nfree);
                 nfree += 1;
             }
         }
     }
     Ok((free_of, nfree))
+}
+
+/// 把规定位移（`prescribed[g] = Some(v)`，全局 dof 索引 = 节点 tag 升序 × ndf）写入节点 trial 位移。
+/// `prescribed` 为空 = 无操作（既有路径逐位不变）。M7-10。
+fn write_prescribed(
+    domain: &mut Domain,
+    order: &[Tag],
+    prescribed: &[Option<f64>],
+) -> Result<(), FeaError> {
+    if prescribed.is_empty() {
+        return Ok(());
+    }
+    let ndf = domain.ndf;
+    for (i, tag) in order.iter().enumerate() {
+        let n = domain.node_mut(*tag)?;
+        for d in 0..ndf {
+            if let Some(v) = prescribed[i * ndf + d] {
+                n.disp[d] = v;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 规定位移下求解前的校验（`prescribed` 长度 = ndof；空 = 无规定位移）。
+fn check_prescribed(prescribed: &[Option<f64>], ndof: usize) -> Result<(), FeaError> {
+    if !prescribed.is_empty() && prescribed.len() != ndof {
+        return Err(FeaError::bad_args(format!(
+            "prescribed displacement vector length {} != ndof {ndof}",
+            prescribed.len()
+        )));
+    }
+    Ok(())
 }
 
 /// 一步线性静力（`P` 为**本步**的全局荷载向量，按节点 tag 升序 × ndf 排列）。
@@ -409,7 +460,21 @@ pub fn run_static_step(
     load_vector: &[f64],
     solver: SolverKind,
 ) -> Result<RunStats, FeaError> {
-    match run_static_step_inner(domain, load_vector, solver) {
+    run_static_step_prescribed(domain, load_vector, solver, &[])
+}
+
+/// 一步线性静力 + 规定位移（M7-10，`imposedMotion`）：`prescribed[g] = Some(v)` 的全局 dof
+/// （节点 tag 升序 × ndf；空切片 = 无规定位移）在求解前写入 `v` 并作为约束 dof：
+/// 自由 dof 解 `K_ff u_f = P_f − K_fc u_c`（`u_c` = 规定值，其余固定 dof 为 0）；固定或规定的 dof
+/// 写回规定值；`f_int` / 反力 `R = f_int − P` 在全部 dof 上包含规定位移贡献；结束后提交。
+/// 失败回滚到上一收敛步。
+pub fn run_static_step_prescribed(
+    domain: &mut Domain,
+    load_vector: &[f64],
+    solver: SolverKind,
+    prescribed: &[Option<f64>],
+) -> Result<RunStats, FeaError> {
+    match run_static_step_inner(domain, load_vector, solver, prescribed) {
         Ok(stats) => Ok(stats),
         Err(e) => {
             // 任何失败（求解奇异 / 状态确定错误等）→ 回滚到上一收敛步（节点 + 单元查询缓存）
@@ -423,6 +488,7 @@ fn run_static_step_inner(
     domain: &mut Domain,
     load_vector: &[f64],
     solver: SolverKind,
+    prescribed: &[Option<f64>],
 ) -> Result<RunStats, FeaError> {
     let ndf = domain.ndf;
     let order: Vec<Tag> = domain.node_order();
@@ -436,28 +502,45 @@ fn run_static_step_inner(
     if load_vector.iter().any(|v| !v.is_finite()) {
         return Err(FeaError::NonFinite("load vector".to_string()));
     }
+    check_prescribed(prescribed, ndof)?;
     if domain.has_constraints() {
+        if !prescribed.is_empty() {
+            return Err(FeaError::Unimplemented(
+                "imposedMotion with rigidDiaphragm/equalDOF/rigidLink constraints is not supported"
+                    .to_string(),
+            ));
+        }
         return run_static_step_with_constraints(domain, load_vector, solver);
     }
 
     // tag → 节点在 order 里的位置
     let pos: FxHashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
-    let (free_of, nfree) = free_dof_map(domain, &order)?;
+    write_prescribed(domain, &order, prescribed)?;
+    let (free_of, nfree) = free_dof_map_prescribed(domain, &order, prescribed)?;
 
     // ---- 装配 K（完整 dof），再筛出自由 dof 的项 ----
     let all = assemble_tangent(domain)?;
     let mut triplets: Vec<(usize, usize, f64)> = Vec::with_capacity(all.len());
-    for (i, j, v) in all {
+    for &(i, j, v) in &all {
         if let (Some(a), Some(b)) = (free_of[i], free_of[j]) {
             triplets.push((a, b, v));
         }
     }
 
-    // ---- 右端项（缩减） ----
+    // ---- 右端项（缩减）：`P_f − K_fc u_c`（规定位移非零时扣去约束 dof 的刚度贡献） ----
     let mut rhs = vec![0.0f64; nfree];
     for g in 0..ndof {
         if let Some(f) = free_of[g] {
             rhs[f] = load_vector[g];
+        }
+    }
+    if !prescribed.is_empty() {
+        for &(i, j, v) in &all {
+            if let Some(a) = free_of[i] {
+                if let Some(uc) = prescribed[j] {
+                    rhs[a] -= v * uc;
+                }
+            }
         }
     }
 
@@ -465,19 +548,29 @@ fn run_static_step_inner(
     let u_free = feajs_numerics::solve(solver, nfree, &triplets, &rhs)?;
     let norm = u_free.iter().map(|x| x * x).sum::<f64>().sqrt();
 
-    // ---- 写回 trial 位移（固定 dof 保持 0） ----
+    // ---- 写回 trial 位移（规定 dof 写规定值；其余固定 dof 保持 0） ----
     for (i, tag) in order.iter().enumerate() {
         let n = domain.node_mut(*tag)?;
         for (d, disp) in n.disp.iter_mut().enumerate() {
             let g = i * ndf + d;
-            *disp = match free_of[g] {
-                Some(f) => u_free[f],
-                None => 0.0,
+            *disp = if !prescribed.is_empty() {
+                match prescribed[g] {
+                    Some(v) => v,
+                    None => match free_of[g] {
+                        Some(f) => u_free[f],
+                        None => 0.0,
+                    },
+                }
+            } else {
+                match free_of[g] {
+                    Some(f) => u_free[f],
+                    None => 0.0,
+                }
             };
         }
     }
 
-    // ---- 反力 R = f_int − P ----
+    // ---- 反力 R = f_int − P（全 dof，含规定位移贡献） ----
     let f_int = assemble_internal_force(domain, &pos)?;
     write_reactions(domain, &order, &f_int, load_vector)?;
 
@@ -553,7 +646,21 @@ pub fn run_newton_step(
     solver: SolverKind,
     algorithm: Algorithm,
 ) -> Result<RunStats, FeaError> {
-    match run_newton_step_inner(domain, load_vector, solver, algorithm) {
+    run_newton_step_prescribed(domain, load_vector, solver, algorithm, &[])
+}
+
+/// 一步非线性静力 + 规定位移（M7-10，`imposedMotion`）：`prescribed[g] = Some(v)` 的全局 dof
+/// （节点 tag 升序 × ndf；空切片 = 无规定位移）在迭代前写入 `v` 并视为约束 dof（不参与自由求解）：
+/// 残差/切线只在自由 dof 上，规定 dof 迭代中不被改写；收敛后 `f_int` / 反力 `R = f_int − P` 含其贡献。
+/// 求解失败 → 回滚到上一收敛步（节点 + 单元查询缓存）。
+pub fn run_newton_step_prescribed(
+    domain: &mut Domain,
+    load_vector: &[f64],
+    solver: SolverKind,
+    algorithm: Algorithm,
+    prescribed: &[Option<f64>],
+) -> Result<RunStats, FeaError> {
+    match run_newton_step_inner(domain, load_vector, solver, algorithm, prescribed) {
         Ok(stats) => Ok(stats),
         Err(e) => {
             // 不收敛 / 求解奇异 / 状态确定错误 → 统一回滚到上一收敛步
@@ -568,9 +675,10 @@ fn run_newton_step_inner(
     load_vector: &[f64],
     solver: SolverKind,
     algorithm: Algorithm,
+    prescribed: &[Option<f64>],
 ) -> Result<RunStats, FeaError> {
     let (tol, max_iter, modified) = if let Algorithm::Linear = algorithm {
-        return run_static_step(domain, load_vector, solver);
+        return run_static_step_prescribed(domain, load_vector, solver, prescribed);
     } else {
         validate_fields(algorithm)?;
         match algorithm {
@@ -596,6 +704,13 @@ fn run_newton_step_inner(
     if load_vector.iter().any(|v| !v.is_finite()) {
         return Err(FeaError::NonFinite("load vector".to_string()));
     }
+    check_prescribed(prescribed, ndof)?;
+    if !prescribed.is_empty() && domain.has_constraints() {
+        return Err(FeaError::Unimplemented(
+            "imposedMotion with rigidDiaphragm/equalDOF/rigidLink constraints is not supported"
+                .to_string(),
+        ));
+    }
     let pos: FxHashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
     if !matches!(
         algorithm,
@@ -614,7 +729,8 @@ fn run_newton_step_inner(
                 AlgoSpace::Retained(&tr),
             );
         }
-        let (free_of, nfree) = free_dof_map(domain, &order)?;
+        write_prescribed(domain, &order, prescribed)?;
+        let (free_of, nfree) = free_dof_map_prescribed(domain, &order, prescribed)?;
         return run_load_algorithm(
             domain,
             load_vector,
@@ -638,7 +754,8 @@ fn run_newton_step_inner(
             modified,
         );
     }
-    let (free_of, nfree) = free_dof_map(domain, &order)?;
+    write_prescribed(domain, &order, prescribed)?;
+    let (free_of, nfree) = free_dof_map_prescribed(domain, &order, prescribed)?;
 
     let mut iterations = 0usize;
     let mut last_norm = f64::INFINITY;

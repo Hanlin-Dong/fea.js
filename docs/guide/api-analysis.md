@@ -284,6 +284,27 @@ const res = m.analysis("static", {}).run(1);   // 与隔板同一主从变换 K_
 - **支持范围（与 `rigidDiaphragm` 同集合）**：静力 `LoadControl`（`Linear` / `NewtonRaphson` / `ModifiedNewton` / 四种新算法）与 `MinUnbalDispNorm`；`DisplacementControl` / `ArcLength` / 全部时程积分器（含 `run(0)`）/ `eigen` / `modalDamping` / `responseSpectrum` → `unimplemented`（消息含 `rigidDiaphragm/equalDOF/rigidLink`）。
 - `m.reactions()` 仍为全部 dof 的 `f_int − P`（从 dof 与主节点被约束方向为约束力，总反力平衡外载）；`m.systemMatrix()` 仍为未凝聚完整 `K`；副本 `toJSON()` 增 `equalDofs` / `rigidLinks`（旧快照缺字段按空列表兼容，畸形恢复 → `badArgs`）；示例 `examples/constraints_equal_dof_rigid_link.js`。
 
+### 规定节点位移时程 `m.imposedMotion(opts)` — 静力 `LoadControl`（**M7-10**）
+
+```js
+// 支座沉降：固定端节点 1 的 ux（dof 1，1-based）按 0.01·t 下沉；其余自由度照常求解
+m.imposedMotion({ node: n1, dof: 1, series: new LinearSeries({ factor: 0.01 }) });
+const res = m.analysis("static", {}).run(3);   // t=3：u1 = 0.03；反力 = f_int − P（全 dof）
+n1.disp();                                     // 规定 dof = series(t_new)
+m.reactions();                                 // 规定 dof 反力非零且平衡
+
+// 悬臂梁支座转动（Trig）/ 循环位移（Path）/ 非固定 dof（节点 2 的 uy 也允许）
+m.imposedMotion({ node: base, dof: 3, series: new Trig({ tStart: 0, tEnd: 100, period: 4, factor: 0.01 }) });
+m.imposedMotion({ node: n2, dof: 1, series: new Path({ dt: 1, values: [0, 0.02, 0, -0.02], useLast: true }) });
+```
+
+- **选项**：`{ node: Node, dof: number, series }`；`node` 真实 `Node` 句柄；`dof` **1-based** 整数值 `1..=ndf`（固定与未固定 dof 均可：未固定 dof 视为约束 dof、不进自由表）；`series` = `LinearSeries` / `ConstantSeries` / `Path` / `Trig`（复用 `uniformExcitation` 的序列解析）。未知键 / 缺键 / 非对象 / 裸 Node 句柄 / 非法 `series` → `badArgs`；`dof` 非数 / 字符串 / 布尔 / `null` / 小数 / 越界 → `badArgs`（消息含 `1-based`、`1..=ndf`）；`NaN`/`±Infinity` → `nonFinite`；失败调用不改状态。
+- **语义**：每步末 `t_new = t_old + stepSize` 令该 dof 位移 = `series.factor_at(t_new)`（`disp == dispCommit == series(t_new)`）；其余自由 dof 按平衡求解（线性 `K_ff u_f = P_f − K_fc u_c`；Newton 迭代只在自由 dof）；`f_int` 在含规定位移的完整位移上装配，`reactions()` 仍为全 dof `f_int − P`（无外载时 `ΣR = 0`）。等效支座沉降 / 规定位移（如轴向杆两端沉降 `N = EA·(u2 − u1)/L`、梁转动沉降 `M = 3EIθ/L`、刚体平动/转动零内力）。
+- **t=0 初始状态**：创建成功即 `disp = dispCommit = series(0)`（`Path` 首值、`Constant` 常数立即生效；`Linear` 为 0），**不求解、不改反力、不更新单元状态**；首步按 `t_new = stepSize` 求解。`loadConst` 不影响规定位移（始终按 `t_new` 求值）。
+- **校验与互斥**：节点不存在 / `dof >= ndf` / 重复 `(node, dof)` / 该 dof 已是 `rigidDiaphragm`·`equalDOF`·`rigidLink` 的从 dof → `badArgs`（消息含 `already constrained`）；模型存在任意主从约束 → `unimplemented`；已有 imposedMotion 时再创建 `rigidDiaphragm`/`equalDOF`/`rigidLink` → `unimplemented`；`series` 初值或步内 `t_new` 非有限 → `nonFinite`（步内回滚）。
+- **支持范围**：仅静力 `LoadControl`（`Linear` / `NewtonRaphson` / `ModifiedNewton` / `NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton`）；`DisplacementControl` / `ArcLength` / `MinUnbalDispNorm` / 全部时程积分器（含 `run(0)`）/ `eigen` / `modalDamping` / `responseSpectrum` → `unimplemented`（消息含 `imposedMotion`，入口前置、状态不变）。
+- **快照**：`toJSON()` 增 `imposedMotions: [{node, dof, series}]`（`dof` 0-based；`series` 为 `Linear`/`Constant`/`Path`/`Trig` 格式；位于 `rigidLinks` 之后、`patterns` 之前）；二进制新增 `ImposedMotion` 记录；旧快照缺字段/缺记录 → 空列表兼容；畸形 → `badArgs`（含 `imposedMotions[i]` 路径）；恢复不重放 `series(time)`（保留 `disp`/`dispCommit`，往返逐字节、中途恢复续算与连续逐字节一致）；自定义 `TimeSeries` 快照 `unimplemented`。示例 `examples/imposed_motion.js`。
+
 ## 读结果（成功 `run` 之后）
 
 ```js
@@ -302,6 +323,7 @@ m.systemMatrix();       // { n, values, rowIndices, colIndices } 全局切线刚
 - `m.reactions()`：长度 = `节点数 × ndf`；顺序 = 节点 tag 升序 × `[ux, uy, (uz), rx, …]`。
   固定 dof 上 = 支座反力；自由 dof 上 ≈ 0（数值误差 ~1e-14）。有主从约束（`rigidDiaphragm` / `equalDOF` / `rigidLink`）时全部 dof 仍为
   `f_int − P`：从节点受约束 dof 上为约束反力，主节点对应 dof 为从节点约束力之和（自平衡）；总反力仍满足平衡。
+  有 `imposedMotion`（M7-10）时同样为全 dof `f_int − P`：规定 dof 上为反力（非零且平衡），其余自由 dof ≈ 0。
 - 平衡检查：`Σ reactions + Σ applied loads = 0`。
 
 ## 动力时程（`transient`，M3-01 · M3-05 · M7-05）

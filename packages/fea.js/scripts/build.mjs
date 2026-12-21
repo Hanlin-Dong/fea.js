@@ -14,6 +14,7 @@
 //        d.ts `PluginElement` / `WasmPluginInfo`。
 // M7: `ArcLength` / `MinUnbalDispNorm` 静力积分器 + `Model.eigen()` 特征值/模态；M7-03: `BoucWen` / `Concrete04`；M7-06: `Model.responseSpectrum()` 反应谱分析。
 // M7-09: `Model.equalDOF(master, slave, dofs)`（1-based dofs）与 `Model.rigidLink("bar"|"beam", master, slave)` 约束。
+// M7-10: `Model.imposedMotion({ node, dof, series })`（规定节点位移时程 / 支座位移，静力 LoadControl；dof 1-based）。
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -942,6 +943,8 @@ export declare class Model {
   equalDOF(master: Node, slave: Node, dofs: number[]): void;
   /** 刚性连接约束（M7-09）："bar" = 从节点全部平动 dof 等于主节点（转动不约束）；"beam" = 从节点全部 dof 按主节点刚体运动学（2D ndm=2/ndf=3：ux_s = ux_m − Δy·rz_m、uy_s = uy_m + Δx·rz_m、rz_s = rz_m；3D ndm=3/ndf=6：u_s = u_m + θ_m × Δx、θ_s = θ_m；ndf=2 等无转动组合 → FeaError("badArgs")）。支持范围与 equalDOF 相同；未知 type/缺失参数/非 Node 句柄 → FeaError("badArgs")。 */
   rigidLink(type: "bar" | "beam", master: Node, slave: Node): void;
+  /** 规定节点位移时程（M7-10）：静力 LoadControl 每步末 t_new 把 node 的 dof（1-based 整数 1..=ndf）位移置为 series.factor_at(t_new)（支座沉降 / 规定位移；固定与未固定 dof 均可，t=0 初始值 series(0)）。支持 LoadControl 全部算法（Linear / NewtonRaphson / ModifiedNewton / NewtonLineSearch / Broyden / BFGS / KrylovNewton）。与 rigidDiaphragm/equalDOF/rigidLink 约束互斥（模型有约束 → FeaError("unimplemented")）；DisplacementControl / ArcLength / MinUnbalDispNorm / 时程 / eigen / modalDamping / responseSpectrum → FeaError("unimplemented")。未知键/缺项/非法 dof/非法 series → FeaError("badArgs")；dof 为 NaN/±Infinity → FeaError("nonFinite")；重复 (node, dof) 或被约束 dof → FeaError("badArgs")。 */
+  imposedMotion(opts: { node: Node; dof: number; series: LinearSeries | ConstantSeries | Path | Trig }): void;
   plainPattern(series?: LinearSeries | ConstantSeries | Path | Trig): PlainPattern;
   analysis(kind: "static", opts?: { solver?: SolverName; integrator?: LoadControl | DisplacementControl | ArcLength | MinUnbalDispNorm; algorithm?: Linear | NewtonRaphson | ModifiedNewton | NewtonLineSearch | Broyden | BFGS | KrylovNewton }): Analysis;
   analysis(kind: "transient", opts: { dt: number; solver?: SolverName; integrator?: Newmark | HHT | TRBDF2 | GeneralizedAlpha | ExplicitDifference; algorithm?: Linear | NewtonRaphson | ModifiedNewton }): Analysis;
@@ -968,7 +971,7 @@ export declare class Model {
   systemMatrix(opts: { binary: true }): ArrayBuffer;
   systemMatrix(opts: { binary?: false }): MatrixCOO;
   systemMatrix(opts?: { binary?: boolean }): MatrixCOO | ArrayBuffer;
-  /** 模型 JSON（version 1）：保留 recorders/envelopes 规格与历史；uniformExcitation 非空与自定义/插件对象 → FeaError("unimplemented")。 */
+  /** 模型 JSON（version 1）：保留 imposedMotions/equalDofs/rigidLinks 与 recorders/envelopes 规格与历史；uniformExcitation 非空与自定义/插件对象 → FeaError("unimplemented")。 */
   toJSON(): string;
   static fromJSON(json: string | object): Model;
   saveBinary(): Uint8Array;

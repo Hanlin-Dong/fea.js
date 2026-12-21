@@ -14,7 +14,14 @@
 > 二进制新增记录类型 `EqualDof` / `RigidLink`（tag = 序号，位于 `Diaphragm` 之后、`PlainPattern` 之前）；旧快照缺字段/缺记录按空列表兼容；
 > 恢复逐条走创建期校验（节点存在 / 自约束 / dof 范围与重复 / 同一从 dof 重复约束（含与隔板 / rigidLink 冲突）/ beam 的 ndf 要求）→ 畸形即 `badArgs`。
 > **`imposedMotion` 仍未实现、仍不支持快照**（本 schema 无该对象；`uniformExcitation` 仍 `unimplemented`）。详见 §4.9 与
-> [`docs/specs/M7-09-constraints-equal-dof-rigid-link.md`](M7-09-constraints-equal-dof-rigid-link.md)。
+> [`docs/specs/M7-09-constraints-equal-dof-rigid-link.md`](M7-09-constraints-equal-dof-rigid-link.md)。（M7-10 起 `imposedMotion` 已实现并支持快照，见下）
+>
+> **M7-10 更新（2026-12-22）**：`imposedMotion`（规定节点位移时程）从「未实现」移入**支持**——JSON 顶层 `imposedMotions`
+> `[{node, dof, series}]`（`dof` 为 0-based；`series` 复用 `Linear`/`Constant`/`Path`/`Trig` 格式；追加在 `rigidLinks` 之后、
+> `patterns` 之前）；二进制新增记录类型 `ImposedMotion`（tag = 序号，位于 `RigidLink` 之后、`PlainPattern` 之前）；旧快照缺字段/缺记录
+> 按空列表兼容；恢复逐条走创建校验（节点存在 / `dof < ndf` / 重复 `(node, dof)` / 与约束从 dof 冲突 → `badArgs`；模型有主从约束 →
+> `unimplemented`；`series` 非法 → `badArgs`）；恢复不重放 `series(time)`（保留节点 `disp`/`dispCommit`，往返逐字节）。详见 §4.10 与
+> [`docs/specs/M7-10-imposed-motion.md`](M7-10-imposed-motion.md)。`uniformExcitation` 仍 `unimplemented`。
 >
 > **M7-08 更新（2026-12-22）**：会话启用 `modalDamping`（模态阻尼，`C = M Φ diag(2 ζ_i ω_i) Φᵀ M`）期间，`toJSON()` / `toBinary()` / `saveBinary()` 明确拒绝 → `unimplemented`（消息含 `modal damping`）；`clearModalDamping()` 后恢复；模态基（`Φ`/`ω`）不序列化、不新增快照字段（version 1 schema 不变）。
 > [`docs/specs/M7-07-recorders-snapshot.md`](M7-07-recorders-snapshot.md)。
@@ -69,6 +76,7 @@
   "diaphragms": [{ "axis": 2, "master": 5, "slaves": [2, 3] }],
   "equalDofs": [{ "master": 2, "slave": 4, "dofs": [0, 1] }],
   "rigidLinks": [{ "type": "bar", "master": 4, "slave": 5 }],
+  "imposedMotions": [{ "node": 1, "dof": 0, "series": { "type": "Linear", "factor": 0.01 } }],
   "patterns": [
     {
       "loadFactor": 1.0,
@@ -97,12 +105,13 @@
 
 约定：
 
-- **确定性排序**：`nodes` 按 tag 升序；`elements` 按 tag 升序；`diaphragms` / `equalDofs` / `rigidLinks` 按添加顺序；`patterns` 按添加顺序；每对象字段顺序由 `feajs-api::model_io` 固定。`Model.fromJSON(m.toJSON()).toJSON() === m.toJSON()` 逐字节成立（空模型、单节点、pushover 中断、Newmark、TRBDF2、M4 线性均实测）。
+- **确定性排序**：`nodes` 按 tag 升序；`elements` 按 tag 升序；`diaphragms` / `equalDofs` / `rigidLinks` / `imposedMotions` 按添加顺序；`patterns` 按添加顺序；每对象字段顺序由 `feajs-api::model_io` 固定。`Model.fromJSON(m.toJSON()).toJSON() === m.toJSON()` 逐字节成立（空模型、单节点、pushover 中断、Newmark、TRBDF2、M4 线性均实测）。
 - **单位与含义**：`mass/fixed/disp/reaction/vel/accel` 长度 = `ndf`；`coords` 长度 = `ndm`。`disp`/`vel`/`accel` 与 `*Commit` 分别是 trial / committed 状态；`reaction` 保留最近一次求解写入值（继续求解会被重算覆盖）。
 - **`rayleighK0` / `rayleighKc`**：`null` 或稀疏三元组数组 `[[row, col, value], …]`（Rayleigh `betaKinit`/`betaKcomm` 的切线缓存，跨 `run(1)` 调用保持）。恢复后继续时程与连续路径一致。
 - **`trbdf2`**：`{valid, parity(0|1), dt, prevU, prevV}`（TRBDF2 的奇偶与上两步历史；`valid=false` 表示尚未开始/被非 TRBDF2 步打断）。
 - **`arcLengthPrevDu`**（M7-01 修订）：`null` 或 `ArcLength` 上一步收敛的自由 dof 位移增量（自由 dof 缩减向量，长度 = 自由 dof 数、元素有限）。恢复后新建 `ArcLength` 分析续算沿原加载/软化分支前进（峰后 cut=6/8/10 的 JSON 与二进制恢复续算与连续路径逐位一致，max diff 0）。**旧快照**缺失该字段按 `null` 兼容（不报错）；若在峰后恢复不含该字段的旧快照，首步方向未知（按 `+1` 处理）可能沿上升支回弹——建议在峰前恢复，或使用新快照。`MinUnbalDispNorm` 的自适应步长状态仍不序列化（恢复后首步从 `dlambda1` 重新开始）。
 - **`recorders` / `envelopes`（M7-07）**：见 §4.8。`spec` 为 `{kind:"node", node, dof, response}` 或 `{kind:"element", element, field, component}`（旧 `ElementAxial` 序列化为 `field:"axialForce", component:0`）；样本值/包络极值的非有限数用字符串 `"NaN"` / `"Infinity"` / `"-Infinity"` 编码（JSON 编解码器拒绝非有限数字字面量），`times` 必须为有限数；旧快照缺这两个字段按空列表兼容。
+- **`imposedMotions`（M7-10）**：见 §4.10。`[{node, dof, series}]`（`dof` 0-based；`series` 同 §2 时间序列格式）；旧快照缺该字段按空列表兼容。
 - **`patterns[i]`**：`PlainPattern`；`eleLoad` 已在添加时折算成等价节点荷载并入 `loads`（因此 `loads` 含节点荷载与 `eleLoad` 的全部条目，顺序为添加顺序）；`frozen: null | number` 保存 `loadConst()` 冻结的荷载因子。`series` 支持 `Linear` `Constant` `Path`(dt/values/factor/startTime/useLast) `Trig`(tStart/tEnd/period/factor/shift/zeroShift)。
 - **`elements[i]`**：`type` = 内置单元 `type_name`（见 §4）；参数键 + 子对象（`material`/`materials`/`section`/`sections`）+ `state`（trial 与 `c*` committed 字段）。
 - **错误**：JSON 语法/截断/非有限数/尾随字符 → `io`；`version` 非 1、未知 `type`、缺必需字段/长度不符/类型不符/重复 tag/记录与负载 `type`/`tag` 不一致/节点引用缺失 → `badArgs`（节点缺失在元素/荷载引用处可为 `notFound`）；无法序列化对象 → `unimplemented`。
@@ -137,7 +146,7 @@
 
 FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; h = h.wrapping_mul(prime)`（JS 侧用 `Math.imul`）。
 
-**记录顺序**：`Node`（tag 升序）→ 各内置单元（`type_name` = `Element::type_name()`，tag 升序）→ `Diaphragm`（tag = 序号）→ `PlainPattern`（tag = 序号）→ `Session`（tag = 0，负载含 `rayleigh`/`rayleighK0`/`rayleighKc`/`trbdf2`/`arcLengthPrevDu`/`recorders`/`envelopes`；旧快照缺 `recorders`/`envelopes` 按空列表兼容）。
+**记录顺序**：`Node`（tag 升序）→ 各内置单元（`type_name` = `Element::type_name()`，tag 升序）→ `Diaphragm`（tag = 序号）→ `EqualDof`（tag = 序号）→ `RigidLink`（tag = 序号）→ `ImposedMotion`（tag = 序号）→ `PlainPattern`（tag = 序号）→ `Session`（tag = 0，负载含 `rayleigh`/`rayleighK0`/`rayleighKc`/`trbdf2`/`arcLengthPrevDu`/`recorders`/`envelopes`；旧快照缺 `recorders`/`envelopes` 按空列表兼容）。
 
 **读取校验顺序**（任何失败都是 `FeaError`，不 panic）：
 
@@ -150,9 +159,9 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 | 校验和不匹配（先于记录解析校验） | `io` | `binary snapshot: checksum mismatch …` |
 | 记录计数与实际不符 / 尾随字节 | `io`/`badArgs` | 记录截断或 `record_count`/末尾多余字节 |
 | 负载不是合法 JSON 或含非有限数 | `io` | `binary snapshot: record …` |
-| 未知 `type_name`（不在 `Node`/12 单元/`Diaphragm`/`PlainPattern`/`Session`） | `badArgs` | `unknown type_name "Xruss" … (supported: …)` |
+| 未知 `type_name`（不在 `Node`/12 单元/`Diaphragm`/`EqualDof`/`RigidLink`/`ImposedMotion`/`PlainPattern`/`Session`） | `badArgs` | `unknown type_name "Xruss" … (supported: …)` |
 | 缺 `Session` 记录 / 重复 `Session` / `Session.tag != 0` | `badArgs` | 明确消息 |
-| 重复节点/单元 tag、payload `type`/`tag` 与记录头不一致、`Diaphragm`/`PlainPattern` tag != 序号 | `badArgs` | 明确消息 |
+| 重复节点/单元 tag、payload `type`/`tag` 与记录头不一致、`Diaphragm`/`EqualDof`/`RigidLink`/`ImposedMotion`/`PlainPattern` tag != 序号 | `badArgs` | 明确消息 |
 | 元素引用不存在的节点 / 荷载引用不存在节点 | `notFound` | `kind: "node"`, `tag` |
 
 编码端校验：`version` 非 1 → `badArgs`；`time` 非有限 → `nonFinite`；记录数超 `u32`、`type_name` 空或超 65535、负载超 `u32` → `badArgs`。
@@ -215,6 +224,7 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 - `diaphragms`：`[{axis, master, slaves}]`（`axis` 0-based：0=x、1=y、2=z 法向；恢复时经 `Domain::add_diaphragm` 重新校验同平面/去重/主从关系）。
 - `equalDofs`（M7-09）：`[{master, slave, dofs}]`；`dofs` 为 0-based 内部 dof 索引数组（非空、互异、每项 `< ndf`，按创建顺序保存）；恢复经 `Domain::add_equal_dof`（§4.9）。
 - `rigidLinks`（M7-09）：`[{type: "bar"|"beam", master, slave}]`；恢复经 `Domain::add_rigid_link`（§4.9）。
+- `imposedMotions`（M7-10）：`[{node, dof, series}]`（`dof` 为 0-based 内部 dof 索引；`series` 见 §2；按创建顺序保存）；恢复经 `Session::restore_imposed_motion`（§4.10）。
 - `time`、`nextElemTag`、`stamp`（`Domain.stamp` 单调计数，恢复后保持；避免拓扑缓存误判）。
 - `rayleigh`：`{alphaM, betaK, betaKinit, betaKcomm}`；`rayleighK0`/`rayleighKc` 稀疏三元组或 `null`。
 - `trbdf2`：`{valid, parity, dt, prevU, prevV}`。
@@ -222,7 +232,7 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 
 ### 4.6 Registry 路由
 
-- **解码路由表**（`feajs-api::model_io`）：`UNIAXIAL_TYPE_NAMES`（8）· `ND_TYPE_NAMES`（`ElasticIsotropic`）· `SECTION_TYPE_NAMES`（`FiberSection2D`）· `ELEMENT_TYPE_NAMES`（12，见 §4.4；与 `Element::type_name()` 一致）· `SERIES_TYPE_NAMES`（`Linear`, `Constant`, `Path`, `Trig`）；记录类型另有 `Node`、`Diaphragm`、`EqualDof`（M7-09）、`RigidLink`（M7-09）、`PlainPattern`、`Session`。
+- **解码路由表**（`feajs-api::model_io`）：`UNIAXIAL_TYPE_NAMES`（8）· `ND_TYPE_NAMES`（`ElasticIsotropic`）· `SECTION_TYPE_NAMES`（`FiberSection2D`）· `ELEMENT_TYPE_NAMES`（12，见 §4.4；与 `Element::type_name()` 一致）· `SERIES_TYPE_NAMES`（`Linear`, `Constant`, `Path`, `Trig`）；记录类型另有 `Node`、`Diaphragm`、`EqualDof`（M7-09）、`RigidLink`（M7-09）、`ImposedMotion`（M7-10）、`PlainPattern`、`Session`。
 - **入口**：`uniaxial_from_state` / `nd_from_state` / `section_from_state` / `element_from_state`（`pub` 导出）；通过 `StateValue` 的 `type` 字段查表，命中后构造同参数实例并调用 `restore_state` 回填状态；子对象（材料/截面/纤维材料）同样按 `type` 校验一致。
 - **未知类型**：消息含未知 `type_name` 与支持名单（`unknown type_name "X" (supported: …)`）；插件/JS class 的自定义对象在**序列化**侧即失败（`unimplemented`），不会写出无法读回的记录。
 
@@ -230,10 +240,8 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 
 - `uniformExcitations` 非空（`uniformExcitation(...)`）。
 - **`modalDamping` 生效**（`m.modalDamping({...})` / `Session::set_modal_damping`；`Session.modal_damping.is_some()`）→ 消息 `cannot serialize session with modal damping: modalDamping is not supported by save/restore (call clearModalDamping() before snapshot, then re-apply modalDamping after restore)`；`clearModalDamping()` 后恢复。
-- 非内置单轴/ND 材料、单元、截面、时间序列（`registerUniaxialMaterial` 的 JS 类、`loadWasmPlugin` 的 WASM 插件材料/单元、原生 dylib 插件材料、任何自定义 `impl Element/Section2D/TimeSeries`）。
+- 非内置单轴/ND 材料、单元、截面、时间序列（`registerUniaxialMaterial` 的 JS 类、`loadWasmPlugin` 的 WASM 插件材料/单元、原生 dylib 插件材料、任何自定义 `impl Element/Section2D/TimeSeries` —— 含 `imposedMotion` 使用自定义 `TimeSeries` 时）。
 - 恢复跨进程/跨引擎后，用户需先重新注册同名 JS/插件材料，再加载快照？**不支持**：含插件/JS 材料的模型无法做快照（无状态字节协议）；请改用内置材料或自行保存外部状态。
-
-- **未实现的约束类对象不支持快照**：`imposedMotion`（支座运动激励）**尚未实现**；本 schema 无该对象（未来若实现需在此登记字段与校验；当前无静默丢弃路径）。
 
 ### 4.8 记录器 / 包络记录器（M7-07 新增支持）
 
@@ -264,6 +272,18 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 - **续算语义**：约束为主从变换（`u_full = T·u_retained`），随快照恢复后 `reactions()` / 位移 / 后续静力步与连续运行一致（多步静力中途快照 → 恢复 → 续算 `toJSON()` 逐字节相等）；时程 / `eigen` / `modalDamping` / `responseSpectrum` 遇恢复出的约束 → `unimplemented`（与隔板一致）；`uniformExcitation` 仍 `unimplemented`。
 - 详见 `docs/specs/M7-09-constraints-equal-dof-rigid-link.md` §5。
 
+### 4.10 `imposedMotion` 规定节点位移（M7-10 新增支持）
+
+| 对象 | 字段 | 说明 |
+|---|---|---|
+| `imposedMotions[i]`（JSON）/ `ImposedMotion` 记录（二进制） | `node`, `dof`, `series` | 规定节点位移时程：`node` 节点 tag（须存在）；`dof` 为 **0-based** 内部 dof 索引（`< ndf`）；`series` 为内置时间序列 `Linear`/`Constant`/`Path`/`Trig`（复用 `snapshot()`/`time_series_from_state` 格式）；同一 `(node, dof)` 不得重复；与 `rigidDiaphragm`/`equalDOF`/`rigidLink` 互斥 |
+
+- **二进制记录**：`ImposedMotion`（`tag` = 序号、payload 同 `imposedMotions[i]`）；写出顺序 `RigidLink` → `ImposedMotion` → `PlainPattern` → `Session`；`tag` 必须等于序号（否则 `badArgs` `snapshot: imposedMotion record tag T must equal its index I`）。
+- **旧快照兼容**：缺 `imposedMotions` 字段（JSON）或无 `ImposedMotion` 记录（二进制）→ 空列表；字段存在时必须是数组（否则 `badArgs`）。
+- **恢复校验**（`fromJSON` / `fromJsonValue` / `fromBinary` / `loadBinary` 阶段即失败，含路径 `imposedMotions[i]` / `imposedMotions[i].series`）：键白名单（`node`/`dof`/`series`）、缺字段、类型错（`dof` 非整数 / 负数 / 溢出 `usize`（wasm32 `2^32`）/ `>= ndf`）、未知 `series.type` / 缺字段 / 未知键 / `Path`·`Trig` 参数校验；语义校验逐条走创建期校验（节点存在、重复 `(node, dof)` → `badArgs`；该 dof 已被约束从 dof 占用 → `badArgs`；模型存在主从约束 → `unimplemented`）。恢复顺序 `diaphragms → equalDofs → rigidLinks → imposedMotions → patterns`。
+- **恢复不重放 `series(time)`**：节点 `disp`/`dispCommit` 按快照恢复（`restore_imposed_motion` 只做校验与登记），因此 t=0 初值（`Path` 首值 / `Constant` 常数）与 `setTime` 之后的快照均逐字节往返；中途快照 → 恢复 → 续算与连续运行 `toJSON()` 逐字节一致。
+- 详见 `docs/specs/M7-10-imposed-motion.md` §4。
+
 ## 5. API 签名
 
 Rust（`feajs-api`）：
@@ -278,6 +298,9 @@ impl Session {
     pub fn from_binary(bytes: &[u8]) -> Result<Session, FeaError>;
     pub fn save_binary<P: AsRef<Path>>(&self, path: P) -> Result<(), FeaError>;  // 原生文件；浏览器不可用
     pub fn load_binary<P: AsRef<Path>>(path: P) -> Result<Session, FeaError>;
+    // M7-10：imposedMotion 随快照保存/恢复（字段见 §4.10）
+    pub fn imposed_motion(&mut self, node: Tag, dof: usize, series: Box<dyn TimeSeries>) -> Result<(), FeaError>;
+    pub fn imposed_motion_count(&self) -> usize;
 }
 pub const MODEL_JSON_VERSION: u32 = 1;
 pub fn uniaxial_from_state(v: &StateValue) -> Result<Box<dyn UniaxialMaterial>, FeaError>;
@@ -333,7 +356,7 @@ interface Model {
 
 ## 7. 限制与已知行为
 
-- **不支持**：`uniformExcitation`；`modalDamping` 生效期间（M7-08，`clearModalDamping()` 后恢复）；插件（原生 dylib / WASM）与 JS class 自定义材料/单元；自定义 `impl` 对象（未覆盖 `snapshot`）；跨版本迁移（仅 version 1）。`recorders` / `envelopes` 自 M7-07 起支持（见 §4.8）。
+- **不支持**：`uniformExcitation`；`modalDamping` 生效期间（M7-08，`clearModalDamping()` 后恢复）；插件（原生 dylib / WASM）与 JS class 自定义材料/单元；自定义 `impl` 对象（未覆盖 `snapshot`）；跨版本迁移（仅 version 1）。`recorders` / `envelopes` 自 M7-07 起支持（见 §4.8）；`equalDOF` / `rigidLink` 自 M7-09 起支持（见 §4.9）；`imposedMotion` 自 M7-10 起支持（见 §4.10；其 `TimeSeries` 须为内置四种之一）。
 - **`eleLoad`**：不保留原始 `bodyForce/surfaceLoad` 规格，只保留已折算的等价节点荷载条目（与 `PlainPattern.loads` 既有语义一致，继续求解与冻结行为完全一致）。
 - **`UniformExcitation`**：明确 `unimplemented`；需要地面运动时请重建模型或改用等效节点荷载。
 - **求解配置**：不保存；恢复后需重新调用 `analysis(...)`（`dt`、`integrator`、`algorithm`、`solver` 等）。`ArcLength` 方向状态 `arcLengthPrevDu` 例外：作为模型级跨步状态随快照保存（M7-01 修订）；`MinUnbalDispNorm` 自适应步长状态不保存。旧快照缺 `arcLengthPrevDu` 字段按 `null` 恢复（峰后恢复首步方向未知，可能回弹，见 §2）。

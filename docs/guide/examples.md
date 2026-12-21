@@ -338,6 +338,17 @@ a.run(1);
 - **快照**：`toJSON()` 含 `equalDofs: [{master, slave, dofs}]`（0-based）/ `rigidLinks: [{type, master, slave}]`；`fromJSON(toJSON())` 逐字节一致；`saveBinary`/`loadBinary` 往返一致；2 步中途快照 → 恢复续 3 步 == 连续 5 步；旧快照（删去两字段）→ 空约束列表；畸形（未知 `type`）→ `badArgs`。
 - 验证：`tests/js/m7_constraints.test.ts` 14 tests + Rust `m7_constraints.rs` 24；完整公式/校验/支持矩阵/限制见 [`../specs/M7-09-constraints-equal-dof-rigid-link.md`](../specs/M7-09-constraints-equal-dof-rigid-link.md)。
 
+## 16d. `imposed_motion.js` · 规定节点位移时程（M7-10）
+
+- **轴向杆支座沉降**（三节点两杆 `A=2, E=1000, k=500`，节点 1、3 `fix("ux")`，`m.imposedMotion({ node: n1, dof: 1, series: new LinearSeries({ factor: 0.01 }) })`，3 步）：`u1 = 0.03`、`u2 = 0.015`、`N1 = N2 = −7.5`（`−250δ`）、`R = [+7.5, 0, −7.5]`、`ΣR = 0`；`disp == dispCommit == series(t)`（`toJSON()` 核对）。两端固定单杆 `Constant(0.02)` → `N = −10`、`R = [+10, −10]`；非固定 dof 规定 `0.03` → `N = +15`、`R = [−15, +15]`；7 种 `LoadControl` 算法差 ≤`1e-10`。
+- **悬臂梁支座转动 / 平动 / 转动沉降**（`H=10, EA=8000, EI=200000`）：`Trig(period=4, factor=0.01)` 支座转动 t=1 → `θ=0.01`、`u2 = [−0.1, 0, 0.01]`（刚体转动）、`N = 0`、反力 0；`Path` 平动 t=1 → `u2 = [0.02, 0, 0]`、反力 0；`Trig(tEnd=2)` 窗口外 t=3,4 → 0；两端平动固定、节点 2 转动自由，`Path` 转动沉降 `θ=0.01` → `θ2 = −0.005`、`R = [−60, 0, 600, 60, 0, 0]`（`M = 3EIθ/L = 600`、`V = 3EIθ/L² = 60`、`ΣMz(0) = 0`）；梁轴向沉降 `δ=0.001` → `R1y = +0.8`、`R2y = −0.8`；同节点 `ux=0.01 + rz=0.004` → `u2 = [−0.03, 0, 0.004]`，与单 dof 叠加一致。
+- **P-Delta**（`A=10, E=30000, I=100, H=100`，轴压 80，顶节点 `ux=0.02`）：`uy2 = −0.0266667`、`R2x = 8.2·0.02 = 0.164`、`R1x = −0.164`、`R1y = +80`、`R2y = 0`；与静力等效侧向荷载 `Fx = 0.164` 的位移对照一致。
+- **Steel01 `Path` 循环**（`Fy=1, E=1000, b=0.02`，A=1，三角循环 ±0.008 16 步）：每步 `N = σ_Steel01`（与独立单轴参考 `max|ΔN| = 0.000e+0`）、峰值 `|σ| = 1.02`（屈服）、卸载反向；两杆串联 + 固定端支座循环（自由节点）：`u2 = u3/2`、`N1 = N2`、`KrylovNewton` / `NewtonLineSearch` 与 `NewtonRaphson` 峰值/末态一致。
+- **多 imposedMotion / Constant / t=0**：4 节点链节点 1 固定 `0.01t` + 节点 4（非固定 dof）`0.04t` → `u = [0.01, 0.02, 0.03, 0.04]`、`N = 5`、`R = [−5, 0, 0, +5]`；`Path` 首值 `0.01` 创建即 `disp = dispCommit = 0.01`（不求解、反力 0），t=1 → `0.02`；`Constant(0.02)` 创建即 `u1 = 0.02`，首步 `u2 = 0.01`、`N = −5`、`R = [5, 0, −5]`。
+- **错误 / 不支持**：`dof` 1-based：`0` / `ndf+1` / `1.5` / 字符串 / 布尔 / `null` → `badArgs`（消息含 `1-based`、`1..=ndf`）；`NaN` → `nonFinite`；未知键 / 缺键 / 裸句柄 / 非法 series → `badArgs`；被 `equalDOF` 约束的从 dof → `badArgs`（`already constrained`）；模型有约束 → `unimplemented`；`transient run(0)` / `DC` / `ArcLength` / `MinUnbalDispNorm` / `eigen` / `modalDamping` / `responseSpectrum` → `unimplemented`（消息含 `imposedMotion`），失败不改状态。
+- **快照 / recorder**：`toJSON()` 含 `imposedMotions: [{node, dof(0-based), series}]`；`fromJSON(toJSON())` 逐字节；`saveBinary`/`loadBinary` 往返；2 步中途快照（JSON/二进制）→ 恢复续 3 步 == 连续 5 步；旧快照（删字段）→ 空列表；畸形（未知 series type / dof 越界）→ `badArgs`；`recorder`/`envelopeRecorder` 逐步记录（`times = [1..5]`、包络极值/首达时刻与历史一致）。
+- 验证：`tests/js/m7_imposed_motion.test.ts` 16 tests + Rust `m7_imposed_motion.rs` 20；完整公式/校验/支持矩阵/限制见 [`../specs/M7-10-imposed-motion.md`](../specs/M7-10-imposed-motion.md)。
+
 ## 17. 这些数字怎么来的
 
 - `oracle/cases/L1_*.py`、`oracle/cases/M7_materials_*.py` 用 OpenSeesPy 3.8.0 建同一个模型 → `oracle/gen.py` 写出 `tests/golden/*.json`（仅开发机，不入发布物）。

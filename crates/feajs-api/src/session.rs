@@ -6,10 +6,10 @@
 
 use feajs_analysis::{
     assemble_mass_matrix, assemble_tangent, run_arc_length_step, run_disp_ctrl_step,
-    run_min_unbal_step, run_newton_step, run_static_step, solve_eigen, solve_modal_damping,
-    solve_response_spectrum, validate_arc_length_algorithm, validate_nonlinear_algorithm,
-    Algorithm, DampingK, EigenResult, Hht, Integrator, ModalDamping, Newmark, Rayleigh,
-    ResponseSpectrumOptions, ResponseSpectrumResult, RunStats, TransientContext,
+    run_min_unbal_step, run_newton_step_prescribed, run_static_step_prescribed, solve_eigen,
+    solve_modal_damping, solve_response_spectrum, validate_arc_length_algorithm,
+    validate_nonlinear_algorithm, Algorithm, DampingK, EigenResult, Hht, Integrator, ModalDamping,
+    Newmark, Rayleigh, ResponseSpectrumOptions, ResponseSpectrumResult, RunStats, TransientContext,
     TransientIntegrator, Trbdf2State,
 };
 use feajs_core::{
@@ -99,6 +99,15 @@ pub struct UniformExcitation {
     pub series: Box<dyn TimeSeries>,
     /// `loadConst` 冻结的荷载求值时间（`None` = 未冻结；M3-03）。
     pub frozen: Option<f64>,
+}
+
+/// 规定节点位移时程（M7-10，`imposedMotion`）：静力 `LoadControl` 每步末时间 `t_new` 把节点
+/// `node` 的 0-based `dof` 位移置为 `series.factor_at(t_new)`（等效规定位移 / 支座沉降）；
+/// 其余自由 dof 正常求解平衡；反力 `R = f_int − P` 在全部 dof 上含规定位移贡献。
+pub struct ImposedMotion {
+    pub node: Tag,
+    pub dof: usize,
+    pub series: Box<dyn TimeSeries>,
 }
 
 /// UniformExcitation 预乘项：`(series, w = M·r_dir, frozen)`。
@@ -381,6 +390,8 @@ pub struct Session {
     pub patterns: Vec<PlainPattern>,
     /// UniformExcitation 模式（M3-03；可多个）。
     pub uniform_excitations: Vec<UniformExcitation>,
+    /// 规定节点位移时程（M7-10；静力 LoadControl；与主从约束互斥）。
+    pub imposed_motions: Vec<ImposedMotion>,
     /// 记录器（M3-04）。
     pub recorders: Vec<Recorder>,
     /// 包络记录器（M3-06）。
@@ -427,6 +438,7 @@ impl Session {
             domain: Domain::new(ndm, ndf)?,
             patterns: Vec::new(),
             uniform_excitations: Vec::new(),
+            imposed_motions: Vec::new(),
             recorders: Vec::new(),
             envelopes: Vec::new(),
             time: 0.0,
@@ -1025,6 +1037,7 @@ impl Session {
         master: Tag,
         nodes: &[Tag],
     ) -> Result<(), FeaError> {
+        self.reject_constraint_with_imposed_motion("rigidDiaphragm")?;
         if !(1..=3).contains(&direction) {
             return Err(FeaError::bad_args(format!(
                 "rigidDiaphragm: direction must be 1..=3 (x/y/z normal axis), got {direction}"
@@ -1041,6 +1054,7 @@ impl Session {
     /// `MinUnbalDispNorm`）；`DisplacementControl` / `ArcLength` / 时程 / `eigen` / `modalDamping` /
     /// `responseSpectrum` 遇约束 → `unimplemented`。
     pub fn equal_dof(&mut self, master: Tag, slave: Tag, dofs: &[usize]) -> Result<(), FeaError> {
+        self.reject_constraint_with_imposed_motion("equalDOF")?;
         self.domain.add_equal_dof(master, slave, dofs)
     }
 
@@ -1054,6 +1068,7 @@ impl Session {
         master: Tag,
         slave: Tag,
     ) -> Result<(), FeaError> {
+        self.reject_constraint_with_imposed_motion("rigidLink")?;
         self.domain.add_rigid_link(kind, master, slave)
     }
 
@@ -1065,6 +1080,121 @@ impl Session {
     /// 已创建的 `rigidLink` 约束条数（M7-09；测试/查询用）。
     pub fn rigid_link_count(&self) -> usize {
         self.domain.rigid_links.len()
+    }
+
+    /// 已创建的 `imposedMotion` 条数（M7-10；测试/查询用）。
+    pub fn imposed_motion_count(&self) -> usize {
+        self.imposed_motions.len()
+    }
+
+    /// 约束 ↔ imposedMotion 互斥（M7-10）：模型有 imposedMotion 时创建约束 → `unimplemented`
+    /// （消息含 imposedMotion；不改变状态）。
+    fn reject_constraint_with_imposed_motion(&self, what: &str) -> Result<(), FeaError> {
+        if !self.imposed_motions.is_empty() {
+            return Err(FeaError::Unimplemented(format!(
+                "{what} with imposedMotion is not supported (imposedMotion requires a model without rigidDiaphragm/equalDOF/rigidLink constraints; remove imposedMotion first)"
+            )));
+        }
+        Ok(())
+    }
+
+    /// 非 LoadControl 路径 / 特征值 / 模态阻尼 / 反应谱拒绝 imposedMotion（M7-10）：
+    /// 模型有 imposedMotion → `unimplemented`（消息含 `imposedMotion`；`run(0)` 也校验）。
+    fn reject_imposed_motion_path(&self, what: &str) -> Result<(), FeaError> {
+        if !self.imposed_motions.is_empty() {
+            return Err(FeaError::Unimplemented(format!(
+                "{what} with imposedMotion is not supported (imposedMotion supports static LoadControl only; use LoadControl or remove imposedMotion)"
+            )));
+        }
+        Ok(())
+    }
+
+    /// 创建期校验（M7-10；全部 `badArgs`/`unimplemented`，失败不改状态）：
+    /// 节点存在、`dof < ndf`、同一 `(node, dof)` 不重复、该 dof 未被 `rigidDiaphragm`/`equalDOF`/
+    /// `rigidLink` 约束（`badArgs` 含冲突原因）；模型存在主从约束 → `unimplemented`。
+    fn validate_imposed_motion(&self, node: Tag, dof: usize) -> Result<(), FeaError> {
+        if !self.domain.nodes.contains_key(&node) {
+            return Err(FeaError::bad_args(format!(
+                "imposedMotion: node {node} does not exist"
+            )));
+        }
+        if dof >= self.domain.ndf {
+            return Err(FeaError::bad_args(format!(
+                "imposedMotion: dof {dof} (0-based) out of range for ndf={}",
+                self.domain.ndf
+            )));
+        }
+        if self
+            .imposed_motions
+            .iter()
+            .any(|m| m.node == node && m.dof == dof)
+        {
+            return Err(FeaError::bad_args(format!(
+                "imposedMotion: node {node} dof {dof} (0-based) already has an imposedMotion"
+            )));
+        }
+        if self.domain.constrained_slave_dofs(node).contains(&dof) {
+            return Err(FeaError::bad_args(format!(
+                "imposedMotion: node {node} dof {dof} (0-based) is already constrained by rigidDiaphragm/equalDOF/rigidLink"
+            )));
+        }
+        if self.domain.has_constraints() {
+            return Err(FeaError::Unimplemented(
+                "imposedMotion with rigidDiaphragm/equalDOF/rigidLink constraints is not supported (remove the master-slave constraints or the imposedMotion)"
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// 规定节点位移时程（M7-10）：`node` 的 `dof`（**0-based**；JS 为 1-based）在静力 `LoadControl`
+    /// 每步末 `t_new` 取 `series.factor_at(t_new)`（等效支座沉降 / 规定位移；固定与未固定 dof 均可）。
+    ///
+    /// - 创建校验（失败不改状态）：节点存在；`dof < ndf`；同一 `(node, dof)` 不重复；该 dof 未被
+    ///   `rigidDiaphragm`/`equalDOF`/`rigidLink` 约束；模型存在主从约束 → `unimplemented`；
+    ///   `series.factor_at(self.time)` 非有限 → `nonFinite`。
+    /// - **t=0 初始状态**：创建成功时把该 dof 的 `disp` 与 `disp_commit` 置为 `series.factor_at(self.time)`
+    ///   （新模型 `t = 0`：`PathSeries` 首值 / `ConstantSeries` 常数即生效，`LinearSeries` 为 0）；
+    ///   不触发平衡求解、不更新单元状态。
+    /// - 每步：写入 `series.factor_at(t_new)` 并作为约束 dof 求解其余自由 dof（`Linear` / `NewtonRaphson` /
+    ///   `ModifiedNewton` / 四新算法）；收敛后 `disp == disp_commit == series(t_new)`；反力 `f_int − P` 含贡献。
+    /// - 不支持：`DisplacementControl` / `ArcLength` / `MinUnbalDispNorm` / 全部时程积分器 / `eigen` /
+    ///   `modalDamping` / `responseSpectrum` → `unimplemented`（`run(0)` 也校验）。
+    /// - M6.5 快照 JSON `imposedMotions: [{node, dof, series}]`（`dof` 0-based）；二进制 `ImposedMotion` 记录。
+    pub fn imposed_motion(
+        &mut self,
+        node: Tag,
+        dof: usize,
+        series: Box<dyn TimeSeries>,
+    ) -> Result<(), FeaError> {
+        self.validate_imposed_motion(node, dof)?;
+        let v0 = series.factor_at(self.time);
+        if !v0.is_finite() {
+            return Err(FeaError::NonFinite(format!(
+                "imposedMotion: node {node} dof {dof} value at t = {} is {v0}",
+                self.time
+            )));
+        }
+        self.imposed_motions
+            .push(ImposedMotion { node, dof, series });
+        let n = self.domain.node_mut(node)?;
+        n.disp[dof] = v0;
+        n.disp_commit[dof] = v0;
+        Ok(())
+    }
+
+    /// 快照恢复用（M7-10）：同 [`Session::imposed_motion`] 的创建校验，但**不改写**已恢复的节点位移
+    /// （快照逐字节往返：节点 `disp`/`dispCommit` 原样保留）。
+    pub(crate) fn restore_imposed_motion(
+        &mut self,
+        node: Tag,
+        dof: usize,
+        series: Box<dyn TimeSeries>,
+    ) -> Result<(), FeaError> {
+        self.validate_imposed_motion(node, dof)?;
+        self.imposed_motions
+            .push(ImposedMotion { node, dof, series });
+        Ok(())
     }
 
     /// 新建一个 Plain 荷载模式（默认时间序列 `Linear{factor:1}`），返回其下标。
@@ -1304,6 +1434,13 @@ impl Session {
         algorithm: Algorithm,
         total: &mut RunStats,
     ) -> Result<(), FeaError> {
+        // M7-10：有主从约束（隔板 / equalDOF / rigidLink）时 imposedMotion 不支持（run(0) 也校验）
+        if !self.imposed_motions.is_empty() && self.domain.has_constraints() {
+            return Err(FeaError::Unimplemented(
+                "LoadControl with imposedMotion and rigidDiaphragm/equalDOF/rigidLink constraints is not supported"
+                    .to_string(),
+            ));
+        }
         // 切换积分器：清除 ArcLength 方向延续 / MinUnbalDispNorm 自适应状态（M7-01）
         self.arc_length_prev_du = None;
         self.min_unbal_state = None;
@@ -1325,15 +1462,43 @@ impl Session {
         ) {
             validate_nonlinear_algorithm(algorithm, "LoadControl")?;
         }
+        let has_imposed = !self.imposed_motions.is_empty();
         let res = (|| -> Result<(), FeaError> {
             for _ in 0..steps {
                 let t_new = self.time + step_size;
                 // 先算荷载（如 UniformExcitation 的质量装配可能失败）→ 失败时 time 不前移
                 let p = self.load_and_rate(t_new)?.0;
+                // M7-10：本步末 t_new 的规定位移（`prescribed[g] = series.factor_at(t_new)`）
+                let prescribed: Vec<Option<f64>> = if has_imposed {
+                    let ndf = self.domain.ndf;
+                    let order = self.domain.node_order();
+                    let mut pres = vec![None; order.len() * ndf];
+                    for im in &self.imposed_motions {
+                        let v = im.series.factor_at(t_new);
+                        if !v.is_finite() {
+                            return Err(FeaError::NonFinite(format!(
+                                "imposedMotion: node {} dof {} value at t = {t_new} is {v}",
+                                im.node, im.dof
+                            )));
+                        }
+                        let pos = order
+                            .iter()
+                            .position(|&t| t == im.node)
+                            .expect("imposedMotion node exists");
+                        pres[pos * ndf + im.dof] = Some(v);
+                    }
+                    pres
+                } else {
+                    Vec::new()
+                };
                 self.time = t_new;
                 let step = match algorithm {
-                    Algorithm::Linear => run_static_step(&mut self.domain, &p, solver),
-                    alg => run_newton_step(&mut self.domain, &p, solver, alg),
+                    Algorithm::Linear => {
+                        run_static_step_prescribed(&mut self.domain, &p, solver, &prescribed)
+                    }
+                    alg => {
+                        run_newton_step_prescribed(&mut self.domain, &p, solver, alg, &prescribed)
+                    }
                 };
                 match step {
                     Ok(mut s) => {
@@ -1604,6 +1769,7 @@ impl Session {
     /// 后设置者生效。仅 `Newmark` / `HHT` / `TRBDF2` / `GeneralizedAlpha` 支持（`ExplicitDifference`
     /// → `badArgs`）；启用期间快照 `toJSON()` / `saveBinary()` → `unimplemented`。
     pub fn set_modal_damping(&mut self, ratios: &[(usize, f64)]) -> Result<(), FeaError> {
+        self.reject_imposed_motion_path("modalDamping")?;
         let md = solve_modal_damping(&self.domain, ratios)?;
         self.modal_damping = Some(md);
         // 模态阻尼与 Rayleigh 互斥：后设置者生效（清空 Rayleigh 4 项与 K_0/K_c 缓存）
@@ -1694,6 +1860,8 @@ impl Session {
         algorithm: Algorithm,
         total: &mut RunStats,
     ) -> Result<(), FeaError> {
+        // M7-10：imposedMotion 不支持任何时程积分器（`run(0)` 也校验，入口前置）
+        self.reject_imposed_motion_path("transient analysis")?;
         if !dt.is_finite() {
             return Err(FeaError::NonFinite(format!("transient: dt = {dt}")));
         }
@@ -2016,6 +2184,20 @@ impl Session {
         algorithm: Algorithm,
         total: &mut RunStats,
     ) -> Result<(), FeaError> {
+        // M7-10：imposedMotion 仅支持 LoadControl（入口前置，`run(0)` 也校验、不改状态）
+        if !self.imposed_motions.is_empty() {
+            let what = match integrator {
+                Integrator::LoadControl { .. } => None,
+                Integrator::DisplacementControl { .. } => Some("DisplacementControl"),
+                Integrator::ArcLength { .. } => Some("ArcLength"),
+                Integrator::MinUnbalDispNorm { .. } => Some("MinUnbalDispNorm"),
+            };
+            if let Some(what) = what {
+                return Err(FeaError::Unimplemented(format!(
+                    "{what} with imposedMotion is not supported (imposedMotion supports static LoadControl only; use LoadControl or remove imposedMotion)"
+                )));
+            }
+        }
         match integrator {
             Integrator::LoadControl { step } => {
                 self.run_static_with_into(solver, steps, step, algorithm, total)
@@ -2064,6 +2246,8 @@ impl Session {
         algorithm: Algorithm,
         total: &mut RunStats,
     ) -> Result<(), FeaError> {
+        // M7-10：imposedMotion 不支持 ArcLength（`run(0)` 也校验，入口前置）
+        self.reject_imposed_motion_path("ArcLength")?;
         // run(0) 也校验参数 / 算法 / 隔板组合（与 run_arc_length_step 相同的错误语义）
         validate_arc_length_algorithm(algorithm)?;
         if !step.is_finite() {
@@ -2140,6 +2324,8 @@ impl Session {
         algorithm: Algorithm,
         total: &mut RunStats,
     ) -> Result<(), FeaError> {
+        // M7-10：imposedMotion 不支持 MinUnbalDispNorm（`run(0)` 也校验，入口前置）
+        self.reject_imposed_motion_path("MinUnbalDispNorm")?;
         // 参数校验（任意 steps 都校验）
         if !dlambda1.is_finite() {
             return Err(FeaError::NonFinite(format!(
@@ -2236,6 +2422,7 @@ impl Session {
     /// （节点 tag 升序 × ndf）。错误：`numModes` 0 / 超自由 dof 数 / 无自由 dof / K 非正定或奇异
     /// （机构）/ M 全零或正特征值不足 → `badArgs`；`rigidDiaphragm` → `unimplemented`。
     pub fn eigen(&mut self, num_modes: usize) -> Result<EigenResult, FeaError> {
+        self.reject_imposed_motion_path("eigen")?;
         solve_eigen(&mut self.domain, num_modes)
     }
 
@@ -2255,6 +2442,7 @@ impl Session {
         &mut self,
         opts: &ResponseSpectrumOptions,
     ) -> Result<ResponseSpectrumResult, FeaError> {
+        self.reject_imposed_motion_path("responseSpectrum")?;
         solve_response_spectrum(&self.domain, opts)
     }
 
@@ -2288,6 +2476,8 @@ impl Session {
         algorithm: Algorithm,
         total: &mut RunStats,
     ) -> Result<(), FeaError> {
+        // M7-10：imposedMotion 不支持 DisplacementControl（`run(0)` 也校验，入口前置）
+        self.reject_imposed_motion_path("DisplacementControl")?;
         // 切换积分器：清除 ArcLength 方向延续 / MinUnbalDispNorm 自适应状态（M7-01）
         self.arc_length_prev_du = None;
         self.min_unbal_state = None;

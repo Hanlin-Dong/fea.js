@@ -646,6 +646,72 @@ impl Model {
             .map_err(to_js_err)
     }
 
+    /// `m.imposedMotion({ node, dof, series }) → void`（M7-10；规定节点位移时程）
+    ///
+    /// - `node`：`Node` 句柄；`dof`：**1-based** 整数 `1..=ndf`；`series`：`LinearSeries` / `ConstantSeries` /
+    ///   `Path` / `Trig`（复用既有 series 解析；`factor_at(t)` 即规定位移值，`t` 为步末伪时间）。
+    /// - 未知键 / 缺项 / 非对象 / 非 Node 句柄 / dof 非整数或在 `1..=ndf` 外 / 非法 series → `badArgs`；
+    ///   dof 为 `NaN` / `±Infinity` → `nonFinite`；节点不存在 / dof 越界 / 重复 `(node, dof)` / 该 dof 已被
+    ///   `rigidDiaphragm`/`equalDOF`/`rigidLink` 约束 → `badArgs`；模型存在主从约束 → `unimplemented`。
+    /// - 仅静力 `LoadControl`（`Linear` / `NewtonRaphson` / `ModifiedNewton` / 四新算法）；其余路径 → `unimplemented`。
+    #[wasm_bindgen(js_name = imposedMotion)]
+    pub fn imposed_motion(&self, opts: Option<JsValue>) -> Result<(), JsValue> {
+        let opts = match opts {
+            Some(v) if !v.is_undefined() && !v.is_null() => v,
+            _ => {
+                return Err(to_js_err(FeaError::bad_args(
+                    "imposedMotion: options object is required ({ node, dof, series })",
+                )))
+            }
+        };
+        check_opts_keys(&opts, "imposedMotion", &["node", "dof", "series"]).map_err(to_js_err)?;
+        let node_js = get_prop(&opts, "node").ok_or_else(|| {
+            to_js_err(FeaError::bad_args(
+                "imposedMotion: option \"node\" is required (Node handle)",
+            ))
+        })?;
+        let dof_js = get_prop(&opts, "dof").ok_or_else(|| {
+            to_js_err(FeaError::bad_args(
+                "imposedMotion: option \"dof\" is required (1-based dof index)",
+            ))
+        })?;
+        let series_js = get_prop(&opts, "series").ok_or_else(|| {
+            to_js_err(FeaError::bad_args(
+                "imposedMotion: option \"series\" is required (LinearSeries / ConstantSeries / Path / Trig)",
+            ))
+        })?;
+        let node = node_tag_from(&node_js, "imposedMotion: node").map_err(to_js_err)?;
+        let ndf = self.inner.borrow().domain.ndf;
+        let f = match dof_js.as_f64() {
+            Some(f) => f,
+            None => {
+                return Err(to_js_err(FeaError::bad_args(format!(
+                    "imposedMotion: dof must be a 1-based integer in 1..={ndf} (got {})",
+                    if dof_js.is_string() {
+                        "a string"
+                    } else {
+                        "a non-number"
+                    }
+                ))))
+            }
+        };
+        if !f.is_finite() {
+            return Err(to_js_err(FeaError::NonFinite(format!(
+                "imposedMotion: dof = {f}"
+            ))));
+        }
+        if f.fract() != 0.0 || f < 1.0 || f > ndf as f64 {
+            return Err(to_js_err(FeaError::bad_args(format!(
+                "imposedMotion: dof = {f} must be a 1-based integer in 1..={ndf}"
+            ))));
+        }
+        let series = series_from_js(&series_js, "imposedMotion")?;
+        self.inner
+            .borrow_mut()
+            .imposed_motion(node, f as usize - 1, series)
+            .map_err(to_js_err)
+    }
+
     /// `m.plainPattern(series?) → PlainPattern`
     ///
     /// `series` 可选：`new LinearSeries({factor?})`（默认）/ `ConstantSeries` / `Path` / `Trig`。
