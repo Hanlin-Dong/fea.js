@@ -1440,6 +1440,90 @@ fn modal_damping_weighted_load_and_hht_alpha_weights() {
     }
 }
 
+// M7-08 审查修订（Major）：`mode = usize::MAX` 在 `max_mode + 1` 前先判越界 → `badArgs` 而非溢出 panic；
+// 失败不改动既有 modal/rayleigh 状态。
+#[test]
+fn modal_damping_usize_max_mode_is_bad_args_without_overflow() {
+    let mut m = build_chain2();
+    let msg = match m.set_modal_damping(&[(usize::MAX, 0.05)]) {
+        Ok(_) => panic!("expected badArgs for usize::MAX mode"),
+        Err(e) => {
+            assert_eq!(e.code(), "badArgs", "unexpected error: {e}");
+            e.to_string()
+        }
+    };
+    assert!(msg.contains("out of range"), "message: {msg}");
+    assert!(m.modal_damping().is_none());
+    assert_eq!(m.rayleigh.alpha_m, 0.0);
+    // 既有模态阻尼在失败后保持不变
+    m.set_modal_damping(&[(0, 0.05)]).unwrap();
+    let omega_before = m.modal_damping().unwrap().omegas.clone();
+    let _ = m
+        .set_modal_damping(&[(1, 0.02), (usize::MAX, 0.03)])
+        .unwrap_err();
+    let md = m
+        .modal_damping()
+        .expect("previous modal damping must be kept");
+    assert_eq!(md.omegas, omega_before);
+    assert_eq!(md.zetas, vec![0.05]);
+    // 越界边界：mode == nfree 同样 badArgs
+    let msg = match m.set_modal_damping(&[(2, 0.05)]) {
+        Ok(_) => panic!("expected badArgs for mode == nfree"),
+        Err(e) => e.to_string(),
+    };
+    assert!(msg.contains("out of range"), "message: {msg}");
+}
+
+// M7-08 审查修订（Minor）：公开字段 `rayleigh` 被直接改写导致 modal+Rayleigh 同时非零时，入口拒绝
+// （`run(0)` 与 `run(n)` 一致，状态不推进）；清零后恢复；setter 仍正常互斥。
+#[test]
+fn modal_damping_rejects_direct_rayleigh_field_bypass() {
+    let mut m = build_chain2();
+    let integrator = TransientIntegrator::Newmark(Newmark::new(0.5, 0.25).unwrap());
+    let mut alg = newton();
+    m.set_modal_damping(&[(0, 0.05), (1, 0.02)]).unwrap();
+    assert_eq!(m.rayleigh.alpha_m, 0.0);
+    m.rayleigh = Rayleigh::new(0.1, 0.0, 0.0, 0.0).unwrap();
+    assert!(m.modal_damping().is_some() && m.rayleigh.alpha_m == 0.1);
+    // run(0) 也校验
+    let msg = expect_err_code(
+        m.run_transient_integrator(SolverKind::BandGeneral, 0, 0.01, integrator, alg),
+        "badArgs",
+    );
+    assert!(msg.contains("mutually exclusive"), "message: {msg}");
+    let msg = expect_err_code(
+        m.run_transient_integrator(SolverKind::BandGeneral, 3, 0.01, integrator, alg),
+        "badArgs",
+    );
+    assert!(msg.contains("mutually exclusive"), "message: {msg}");
+    assert_eq!(m.time, 0.0, "state must not advance on rejected run");
+    assert!(max_abs_diff(&free_disp(&m), &[0.0, 0.0]) == 0.0);
+    // 逐项非零（betaK / betaKInit / betaKComm）同样拒绝
+    for r in [
+        Rayleigh::new(0.0, 0.02, 0.0, 0.0).unwrap(),
+        Rayleigh::new(0.0, 0.0, 0.01, 0.0).unwrap(),
+        Rayleigh::new(0.0, 0.0, 0.0, 0.01).unwrap(),
+    ] {
+        m.rayleigh = r;
+        let msg = expect_err_code(
+            m.run_transient_integrator(SolverKind::BandGeneral, 1, 0.01, integrator, alg),
+            "badArgs",
+        );
+        assert!(msg.contains("mutually exclusive"), "message: {msg}");
+    }
+    // 清零 rayleigh 后 modal 运行恢复
+    m.rayleigh = Rayleigh::new(0.0, 0.0, 0.0, 0.0).unwrap();
+    let st = m
+        .run_transient_integrator(SolverKind::BandGeneral, 2, 0.01, integrator, alg)
+        .unwrap();
+    assert_eq!(st.steps, 2);
+    assert!(m.time > 0.0);
+    // setter 互斥仍然有效：modal 活跃时 set_rayleigh 清 modal（不报错）
+    m.set_rayleigh(0.1, 0.0).unwrap();
+    assert!(m.modal_damping().is_none());
+    let _ = &mut alg;
+}
+
 // 保持未使用导入不告警（Constant 在其它测试中使用；此处显式引用一次）
 #[allow(dead_code)]
 fn _keep_imports() -> Option<(Constant, FeaError)> {

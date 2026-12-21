@@ -118,13 +118,14 @@ pub fn solve_modal_damping(
             "modalDamping: no free dofs (all dofs are fixed)",
         ));
     }
-    let n_modes = max_mode + 1;
-    if n_modes > nfree {
+    // M7-08 审查修订：先判越界再 +1，避免 `usize::MAX` 整数溢出 panic（越界统一 `badArgs`）。
+    if max_mode >= nfree {
         return Err(FeaError::bad_args(format!(
             "modalDamping: mode index {max_mode} out of range (free dofs = {nfree}; valid mode indices 0..{})",
             nfree - 1
         )));
     }
+    let n_modes = max_mode + 1;
     let ndof = order.len() * ndf;
 
     // ---- 与 eigen 同源：克隆域上装配当前切线 K 与质量 M（只读），前 n_modes 阶 M-归一振型 ----

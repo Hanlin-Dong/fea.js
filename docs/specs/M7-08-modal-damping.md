@@ -1,8 +1,8 @@
 # M7-08 · `modalDamping` 模态阻尼（按振型指定阻尼比）
 
-> 里程碑：`docs/02-feajs-开发计划.md` §M7 优先级 9 后半 · 状态：**完成**（clean-room，无新外部依赖；提交占位「父代理验收后提交」）· 日期：2026-12-22
+> 里程碑：`docs/02-feajs-开发计划.md` §M7 优先级 9 后半 · 状态：**完成**（clean-room，无新外部依赖；提交 `aa5ac31`；独立审查结论 不通过 0 Blocker / 1 Major / 2 Minor / 0 Nit → 审查修订完成）· 日期：2026-12-22
 > 代码：`crates/feajs-analysis/src/modal_damping.rs`（新）· `transient.rs`（4 隐式积分器接入）· `crates/feajs-api/src/session.rs` / `model_io.rs` / `lib.rs` · `crates/feajs-wasm/src/classes.rs` · `packages/fea.js/scripts/build.mjs`（d.ts）
-> 测试：`crates/feajs-api/tests/m7_modal_damping.rs`（13）· `feajs-analysis` 单测 +2 · `tests/js/m7_modal_damping.test.ts`（10）· 示例 `examples/modal_damping.js`（46/46 checks）
+> 测试：`crates/feajs-api/tests/m7_modal_damping.rs`（15）· `feajs-analysis` 单测 +2 · `tests/js/m7_modal_damping.test.ts`（10）· 示例 `examples/modal_damping.js`（46/46 checks）
 
 ## 1. 目标与范围
 
@@ -170,7 +170,7 @@ ExplicitDifference does not support modal damping (use Newmark / HHT / TRBDF2 / 
 
 ## 6. 测试与实测数字
 
-### 6.1 Rust（`crates/feajs-api/tests/m7_modal_damping.rs`，13 tests；`--nocapture` 实测）
+### 6.1 Rust（`crates/feajs-api/tests/m7_modal_damping.rs`，15 tests；`--nocapture` 实测）
 
 基准：2-DOF 串联链（节点 1 固定；节点 2/3 ux 自由、`m = 1`；两根 `Truss k = 100` → `K = [[200,−100],[−100,100]]`，`M = I`；自由 dof 全 dof 索引 2、4）。解析：`λ_1,2 = 150 ∓ 50√5 = 38.19660112501051 / 261.8033988749895`，`ω_1 = 6.180339887499`，`ω_2 = 16.180339887499`，`φ_1 = [0.525731, 0.850651]`，`φ_2 = [0.850651, −0.525731]`。
 
@@ -204,8 +204,8 @@ ExplicitDifference does not support modal damping (use Newmark / HHT / TRBDF2 / 
 ### 6.4 全量复验（2026-12-22 实测）
 
 - `cargo fmt --all -- --check` ✓；`cargo clippy --workspace --all-targets -- -D warnings` ✓；
-- `cargo test --workspace` **498 passed / 0 failed / 2 ignored**（483 基线 + `m7_modal_damping.rs` 13 + `feajs-analysis` 单测 2）；
-- `pnpm --filter fea.js build:release` ✓：wasm raw **1,326,782 B** / Node zlib gzip-9 **456,560 B**（较 M7-07 1,316,507 / 452,994 +10,275 / +3,566 B；gzip 余量 **55,440 B ≈ 10.8%**）；
+- `cargo test --workspace` **500 passed / 0 failed / 2 ignored**（483 基线 + `m7_modal_damping.rs` 15 + `feajs-analysis` 单测 2）；
+- `pnpm --filter fea.js build:release` ✓：wasm raw **1,327,053 B** / Node zlib gzip-9 **456,650 B**（较 M7-07 1,316,507 / 452,994 +10,275 / +3,566 B；gzip 余量 **55,350 B ≈ 10.8%**）；
 - `pnpm test` **37 files / 271 tests passed**（36·261 + `m7_modal_damping.test.ts` 10）；
 - `node examples/*.js` **35/35**（`modal_damping.js` 46/46 checks）；goldens **23** 未改；
 - `pnpm --filter feajs-web check:budget` ✓；`pnpm --filter feajs-web build` ✓ + `test:e2e` **11 passed**；`pnpm docs:build` ✓；`grep -rn "codex\|审查\|M[0-9]-" site --include=*.md` 空。
@@ -216,3 +216,11 @@ ExplicitDifference does not support modal damping (use Newmark / HHT / TRBDF2 / 
 - R. W. Clough & J. Penzien, *Dynamics of Structures*（模态坐标解耦与经典阻尼矩阵构造）。
 - J. Chung & G. M. Hulbert (1993), *A Time Integration Algorithm for Structural Dynamics with Improved Numerical Dissipation: The Generalized-α Method*, J. Appl. Mech. 60(2):371–375（既有 GA 实现）。
 - 未复制/翻译 OpenSees 源码（`ModalDamping` 为独立实现，未与 OpenSees 黑盒对拍；数值以解析解 / 等价 Rayleigh / 独立 2×2 参考交叉验证）。
+
+## 8. 独立审查与修订（2026-12-22）
+
+- 独立 codex 审查（基线 `aa5ac31`，`PRE/POST aa5ac31 dirty=0`）：**不通过 0 Blocker / 1 Major / 2 Minor / 0 Nit**；报告 `docs/reviews/codex-independent-review-M7-08-2026-12-22.md`。
+- **Major**：`solve_modal_damping` 在 `max_mode + 1` 前未先判越界，Rust 公开 API `set_modal_damping(&[(usize::MAX, ζ)])` 整数溢出 panic → 改为先判 `max_mode >= nfree` 返回 `badArgs`（失败不改动既有 modal/rayleigh）；补 `usize::MAX` / `mode == nfree` / 失败保持状态回归。
+- **Minor**：公开字段 `rayleigh` 可直接改写绕过 setter 互斥 → `run_transient_integrator_into` 入口（`run(0)` 也校验，状态推进前）在 `modal_damping.is_some()` 且 Rayleigh 四项任一非零时返回 `badArgs`（消息含 `mutually exclusive`）；补直接字段绕过（αM/βK/βKInit/βKComm 四项、`run(0)`、状态不推进、清零后恢复、setter 仍清 modal）回归。
+- **Minor**：提交状态回填 `aa5ac31` + 审查结论（`docs/00` §3r/头部/阶段/§4、`README.md`、`docs/MILESTONE-M7.md`、本 spec、`docs/02` 脚注）。
+- 修订后复验（父代理实测）：`cargo test --workspace` **500 passed / 0 failed / 2 ignored**（`m7_modal_damping.rs` 15 tests）· `pnpm test` **37 files / 271 tests** · examples **35/35**（`modal_damping.js` 46/46）· wasm raw **1,327,053 B** / gzip-9 **456,650 B**（宿主 release 重建；gzip 余量 55,350 B ≈10.8%）· E2E **11 passed** · `pnpm docs:build` ✓ · `site/` 无内部词。

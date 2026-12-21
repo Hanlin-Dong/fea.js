@@ -1681,6 +1681,16 @@ impl Session {
             }
             TransientIntegrator::ExplicitDifference(_) => {}
         }
+        // M7-08 审查修订：公开字段 `rayleigh` 可绕过 setter 互斥——入口校验二者不能同时非零
+        // （`run(0)` 也校验，任何状态改动之前）。
+        if self.modal_damping.is_some() {
+            let r = &self.rayleigh;
+            if r.alpha_m != 0.0 || r.beta_k != 0.0 || r.beta_k_init != 0.0 || r.beta_k_comm != 0.0 {
+                return Err(FeaError::bad_args(
+                    "modal damping and Rayleigh damping are mutually exclusive: rayleigh must be zero while modalDamping is active (use modalDamping/clearModalDamping or setRayleigh*)",
+                ));
+            }
+        }
         // M7-08：ExplicitDifference 不支持模态阻尼（`run(0)` 也校验 → `badArgs`）。
         if self.modal_damping.is_some()
             && matches!(integrator, TransientIntegrator::ExplicitDifference(_))
