@@ -15,7 +15,9 @@
 use feajs_core::{ElemCtx, Element, FeaError, Matrix, Section2D, StateValue, Tag, Vector};
 
 use crate::integration::IntegrationRule;
-use crate::state_util::{check_type, read_fixed, read_matrix, read_vec2, state_vec2};
+use crate::state_util::{
+    check_len, check_type, read_fixed, read_matrix, read_vec2_exact, read_vec_exact, state_vec2,
+};
 
 /// 积分规则快照（`{ "type": "Legendre"|"Lobatto", "points": n }`）。
 pub(crate) fn integration_snapshot(rule: IntegrationRule) -> StateValue {
@@ -641,6 +643,21 @@ impl Element for DispBeamColumn2D {
     }
 
     fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        snapshot.check_known_keys(
+            "DispBeamColumn2D snapshot",
+            &[
+                "type",
+                "tag",
+                "i",
+                "j",
+                "integration",
+                "pdelta",
+                "rho",
+                "consistent",
+                "sections",
+                "state",
+            ],
+        )?;
         let secs = snapshot.req_arr("sections")?;
         if secs.len() != self.sections.len() {
             return Err(FeaError::bad_args(format!(
@@ -658,8 +675,46 @@ impl Element for DispBeamColumn2D {
             sec.restore_state(snap)?;
         }
         let st = snapshot.req_obj("state")?;
-        self.points = st.req_f64_vec("points")?;
-        self.weights = st.req_f64_vec("weights")?;
+        st.check_known_keys(
+            "DispBeamColumn2D state",
+            &[
+                "points",
+                "weights",
+                "basicDeformation",
+                "basicForce",
+                "forceGlobal",
+                "tangentGlobal",
+                "sectionDeformations",
+                "sectionForces",
+                "cBasicDeformation",
+                "cBasicForce",
+                "cForceGlobal",
+                "cTangentGlobal",
+                "cSectionDeformations",
+                "cSectionForces",
+            ],
+        )?;
+        let n = self.sections.len();
+        self.points = read_vec_exact(st.req("points")?, "DispBeamColumn2D points", n)?;
+        self.weights = read_vec_exact(st.req("weights")?, "DispBeamColumn2D weights", n)?;
+        let expected = self.rule.points_weights()?;
+        for (k, ((px, wx), (gp, gw))) in expected
+            .iter()
+            .zip(self.points.iter().zip(self.weights.iter()))
+            .enumerate()
+        {
+            if *px != *gp {
+                return Err(FeaError::bad_args(format!(
+                    "DispBeamColumn2D snapshot: points[{k}] = {gp} does not match integration rule ({px})"
+                )));
+            }
+            if *wx != *gw {
+                return Err(FeaError::bad_args(format!(
+                    "DispBeamColumn2D snapshot: weights[{k}] = {gw} does not match integration rule ({wx})"
+                )));
+            }
+        }
+        check_len("DispBeamColumn2D points", self.points.len(), n)?;
         self.basic_deformation = read_fixed::<3>(
             st.req("basicDeformation")?,
             "DispBeamColumn2D basicDeformation",
@@ -669,12 +724,16 @@ impl Element for DispBeamColumn2D {
             read_fixed::<NDOF>(st.req("forceGlobal")?, "DispBeamColumn2D forceGlobal")?;
         self.tangent_global =
             read_matrix::<NDOF, NDOF>(st.req("tangentGlobal")?, "DispBeamColumn2D tangentGlobal")?;
-        self.section_deformations = read_vec2(
+        self.section_deformations = read_vec2_exact(
             st.req("sectionDeformations")?,
             "DispBeamColumn2D sectionDeformations",
+            n,
         )?;
-        self.section_forces =
-            read_vec2(st.req("sectionForces")?, "DispBeamColumn2D sectionForces")?;
+        self.section_forces = read_vec2_exact(
+            st.req("sectionForces")?,
+            "DispBeamColumn2D sectionForces",
+            n,
+        )?;
         self.c_basic_deformation = read_fixed::<3>(
             st.req("cBasicDeformation")?,
             "DispBeamColumn2D cBasicDeformation",
@@ -687,12 +746,16 @@ impl Element for DispBeamColumn2D {
             st.req("cTangentGlobal")?,
             "DispBeamColumn2D cTangentGlobal",
         )?;
-        self.c_section_deformations = read_vec2(
+        self.c_section_deformations = read_vec2_exact(
             st.req("cSectionDeformations")?,
             "DispBeamColumn2D cSectionDeformations",
+            n,
         )?;
-        self.c_section_forces =
-            read_vec2(st.req("cSectionForces")?, "DispBeamColumn2D cSectionForces")?;
+        self.c_section_forces = read_vec2_exact(
+            st.req("cSectionForces")?,
+            "DispBeamColumn2D cSectionForces",
+            n,
+        )?;
         Ok(())
     }
 }

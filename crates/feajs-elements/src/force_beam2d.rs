@@ -19,7 +19,9 @@ use feajs_core::{ElemCtx, Element, FeaError, Matrix, Section2D, StateValue, Tag,
 
 use crate::disp_beam2d::integration_snapshot;
 use crate::integration::IntegrationRule;
-use crate::state_util::{check_type, read_fixed, read_matrix, read_vec2, state_vec2};
+use crate::state_util::{
+    check_len, check_type, read_fixed, read_matrix, read_vec2_exact, read_vec_exact, state_vec2,
+};
 
 const NDOF: usize = 6;
 const MAX_ELEM_ITER: usize = 60;
@@ -843,6 +845,21 @@ impl Element for ForceBeamColumn2D {
     }
 
     fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        snapshot.check_known_keys(
+            "ForceBeamColumn2D snapshot",
+            &[
+                "type",
+                "tag",
+                "i",
+                "j",
+                "integration",
+                "pdelta",
+                "rho",
+                "consistent",
+                "sections",
+                "state",
+            ],
+        )?;
         let secs = snapshot.req_arr("sections")?;
         if secs.len() != self.sections.len() {
             return Err(FeaError::bad_args(format!(
@@ -860,8 +877,48 @@ impl Element for ForceBeamColumn2D {
             sec.restore_state(snap)?;
         }
         let st = snapshot.req_obj("state")?;
-        self.points = st.req_f64_vec("points")?;
-        self.weights = st.req_f64_vec("weights")?;
+        st.check_known_keys(
+            "ForceBeamColumn2D state",
+            &[
+                "points",
+                "weights",
+                "cBasicForce",
+                "cBasicDeformation",
+                "cKb",
+                "kB",
+                "basicDeformation",
+                "basicForce",
+                "forceGlobal",
+                "tangentGlobal",
+                "sectionDeformations",
+                "sectionForces",
+                "cForceGlobal",
+                "cTangentGlobal",
+                "cSectionDeformations",
+                "cSectionForces",
+            ],
+        )?;
+        let n = self.sections.len();
+        self.points = read_vec_exact(st.req("points")?, "ForceBeamColumn2D points", n)?;
+        self.weights = read_vec_exact(st.req("weights")?, "ForceBeamColumn2D weights", n)?;
+        let expected = self.rule.points_weights()?;
+        for (k, ((px, wx), (gp, gw))) in expected
+            .iter()
+            .zip(self.points.iter().zip(self.weights.iter()))
+            .enumerate()
+        {
+            if *px != *gp {
+                return Err(FeaError::bad_args(format!(
+                    "ForceBeamColumn2D snapshot: points[{k}] = {gp} does not match integration rule ({px})"
+                )));
+            }
+            if *wx != *gw {
+                return Err(FeaError::bad_args(format!(
+                    "ForceBeamColumn2D snapshot: weights[{k}] = {gw} does not match integration rule ({wx})"
+                )));
+            }
+        }
+        check_len("ForceBeamColumn2D points", self.points.len(), n)?;
         self.c_basic_force =
             read_fixed::<3>(st.req("cBasicForce")?, "ForceBeamColumn2D cBasicForce")?;
         self.c_basic_deformation = read_fixed::<3>(
@@ -879,25 +936,31 @@ impl Element for ForceBeamColumn2D {
             read_fixed::<NDOF>(st.req("forceGlobal")?, "ForceBeamColumn2D forceGlobal")?;
         self.tangent_global =
             read_matrix::<NDOF, NDOF>(st.req("tangentGlobal")?, "ForceBeamColumn2D tangentGlobal")?;
-        self.section_deformations = read_vec2(
+        self.section_deformations = read_vec2_exact(
             st.req("sectionDeformations")?,
             "ForceBeamColumn2D sectionDeformations",
+            n,
         )?;
-        self.section_forces =
-            read_vec2(st.req("sectionForces")?, "ForceBeamColumn2D sectionForces")?;
+        self.section_forces = read_vec2_exact(
+            st.req("sectionForces")?,
+            "ForceBeamColumn2D sectionForces",
+            n,
+        )?;
         self.c_force_global =
             read_fixed::<NDOF>(st.req("cForceGlobal")?, "ForceBeamColumn2D cForceGlobal")?;
         self.c_tangent_global = read_matrix::<NDOF, NDOF>(
             st.req("cTangentGlobal")?,
             "ForceBeamColumn2D cTangentGlobal",
         )?;
-        self.c_section_deformations = read_vec2(
+        self.c_section_deformations = read_vec2_exact(
             st.req("cSectionDeformations")?,
             "ForceBeamColumn2D cSectionDeformations",
+            n,
         )?;
-        self.c_section_forces = read_vec2(
+        self.c_section_forces = read_vec2_exact(
             st.req("cSectionForces")?,
             "ForceBeamColumn2D cSectionForces",
+            n,
         )?;
         Ok(())
     }

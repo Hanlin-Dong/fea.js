@@ -233,10 +233,25 @@ impl Element for ZeroLengthSection {
     }
 
     fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        snapshot.check_known_keys(
+            "ZeroLengthSection snapshot",
+            &["type", "tag", "i", "j", "section", "state"],
+        )?;
         let sec = snapshot.req_obj("section")?;
         check_type(sec, self.section.type_name(), "ZeroLengthSection section")?;
         self.section.restore_state(sec)?;
         let st = snapshot.req_obj("state")?;
+        st.check_known_keys(
+            "ZeroLengthSection state",
+            &[
+                "deformation",
+                "force",
+                "tangent",
+                "cDeformation",
+                "cForce",
+                "cTangent",
+            ],
+        )?;
         self.deformation =
             read_fixed::<2>(st.req("deformation")?, "ZeroLengthSection deformation")?;
         self.force = read_fixed::<2>(st.req("force")?, "ZeroLengthSection force")?;

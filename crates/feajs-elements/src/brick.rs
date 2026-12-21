@@ -26,7 +26,7 @@ use feajs_core::{
 };
 
 use crate::hex8::{self, N_NODES};
-use crate::state_util::{check_type, state_tags};
+use crate::state_util::{check_type, read_vec_exact, state_tags};
 
 const N_GP: usize = 8;
 const N_COMP: usize = 6;
@@ -450,6 +450,10 @@ impl Element for Brick {
     }
 
     fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        snapshot.check_known_keys(
+            "Brick snapshot",
+            &["type", "tag", "nodes", "materials", "state"],
+        )?;
         let mats = snapshot.req_arr("materials")?;
         if mats.len() != self.materials.len() {
             return Err(FeaError::bad_args(format!(
@@ -463,12 +467,25 @@ impl Element for Brick {
             m.restore_state(snap)?;
         }
         let st = snapshot.req_obj("state")?;
-        self.strain = st.req_f64_vec("strain")?;
-        self.stress = st.req_f64_vec("stress")?;
-        self.resisting = st.req_f64_vec("resisting")?;
-        self.c_strain = st.req_f64_vec("cStrain")?;
-        self.c_stress = st.req_f64_vec("cStress")?;
-        self.c_resisting = st.req_f64_vec("cResisting")?;
+        st.check_known_keys(
+            "Brick state",
+            &[
+                "strain",
+                "stress",
+                "resisting",
+                "cStrain",
+                "cStress",
+                "cResisting",
+            ],
+        )?;
+        let n_gp_state = N_GP * N_COMP;
+        let ndof = N_NODES * self.ndf;
+        self.strain = read_vec_exact(st.req("strain")?, "Brick strain", n_gp_state)?;
+        self.stress = read_vec_exact(st.req("stress")?, "Brick stress", n_gp_state)?;
+        self.resisting = read_vec_exact(st.req("resisting")?, "Brick resisting", ndof)?;
+        self.c_strain = read_vec_exact(st.req("cStrain")?, "Brick cStrain", n_gp_state)?;
+        self.c_stress = read_vec_exact(st.req("cStress")?, "Brick cStress", n_gp_state)?;
+        self.c_resisting = read_vec_exact(st.req("cResisting")?, "Brick cResisting", ndof)?;
         Ok(())
     }
 }

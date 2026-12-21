@@ -263,6 +263,13 @@ impl Section2D for FiberSection2D {
     }
 
     fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        snapshot.check_known_keys("FiberSection2D snapshot", &["type", "fibers", "state"])?;
+        let ty = snapshot.req_str("type")?;
+        if ty != "FiberSection2D" {
+            return Err(FeaError::bad_args(format!(
+                "FiberSection2D snapshot: type {ty:?} does not match FiberSection2D"
+            )));
+        }
         let fibers = snapshot.req_arr("fibers")?;
         if fibers.len() != self.fibers.len() {
             return Err(FeaError::bad_args(format!(
@@ -272,17 +279,38 @@ impl Section2D for FiberSection2D {
             )));
         }
         for (i, (f, snap)) in self.fibers.iter_mut().zip(fibers.iter()).enumerate() {
+            snap.check_known_keys(
+                &format!("FiberSection2D fiber {i}"),
+                &["yRel", "area", "material"],
+            )?;
             let mat = snap.req_obj("material")?;
-            let ty = mat.req_str("type")?;
-            if ty != f.material.type_name() {
+            let mty = mat.req_str("type")?;
+            if mty != f.material.type_name() {
                 return Err(FeaError::bad_args(format!(
-                    "FiberSection2D snapshot: fiber {i} material type {ty:?} does not match {}",
+                    "FiberSection2D snapshot: fiber {i} material type {mty:?} does not match {}",
                     f.material.type_name()
                 )));
             }
-            f.material.restore_state(mat)?;
+            f.material.restore_state(mat).map_err(|e| match e {
+                FeaError::BadArgs(m) => FeaError::BadArgs(format!("FiberSection2D fiber {i}: {m}")),
+                FeaError::NonFinite(m) => {
+                    FeaError::NonFinite(format!("FiberSection2D fiber {i}: {m}"))
+                }
+                other => other,
+            })?;
         }
         let st = snapshot.req_obj("state")?;
+        st.check_known_keys(
+            "FiberSection2D state",
+            &[
+                "deformation",
+                "force",
+                "tangent",
+                "cDeformation",
+                "cForce",
+                "cTangent",
+            ],
+        )?;
         self.deformation = st
             .req_f64_vec("deformation")?
             .try_into()

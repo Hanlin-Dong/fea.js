@@ -223,7 +223,15 @@ impl NDMaterial for ElasticIsotropic {
     }
 
     fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        snapshot.check_known_keys(
+            "ElasticIsotropic snapshot",
+            &["type", "E", "nu", "form", "state"],
+        )?;
         let st = snapshot.req_obj("state")?;
+        st.check_known_keys(
+            "ElasticIsotropic state",
+            &["strain", "stress", "tangent", "cStrain"],
+        )?;
         let strain = st.req_f64_vec("strain")?;
         let stress = st.req_f64_vec("stress")?;
         let tangent = st.req_f64_vec("tangent")?;

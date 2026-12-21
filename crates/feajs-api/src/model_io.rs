@@ -46,6 +46,7 @@
 //! - 求解器/分析设置（`analysis(...)` 的算法/积分器/步长）属于脚本层，不保存：恢复后重新配置并 `run`。
 //! - 跨版本兼容仅 `version = 1`。
 
+use std::collections::HashSet;
 use std::path::Path as FsPath;
 
 use feajs_core::{
@@ -123,6 +124,105 @@ fn check_len(ctx: &str, field: &str, got: usize, want: usize) -> Result<(), FeaE
     }
 }
 
+/// 给错误消息加路径上下文（保留错误码）。
+fn add_ctx(e: FeaError, ctx: &str) -> FeaError {
+    match e {
+        FeaError::BadArgs(m) => FeaError::BadArgs(format!("{ctx}: {m}")),
+        FeaError::NonFinite(m) => FeaError::NonFinite(format!("{ctx}: {m}")),
+        FeaError::Unimplemented(m) => FeaError::Unimplemented(format!("{ctx}: {m}")),
+        other => other,
+    }
+}
+
+fn numeric(v: &StateValue) -> Option<f64> {
+    match v {
+        StateValue::Num(x) => Some(*x),
+        StateValue::Int(i) => Some(*i as f64),
+        _ => None,
+    }
+}
+
+/// 比较两个快照对象的模型参数（忽略每个对象里的 `state` 子树；数值 Int/Num 视为同值），
+/// 返回第一处差异的字段路径（如 `fibers[0].yRel (1 vs 2)`）。
+fn first_param_diff(a: &StateValue, b: &StateValue, path: &str) -> Option<String> {
+    let sub = |key: &str| {
+        if path.is_empty() {
+            key.to_string()
+        } else {
+            format!("{path}.{key}")
+        }
+    };
+    match (a, b) {
+        (StateValue::Obj(pa), StateValue::Obj(pb)) => {
+            for (k, av) in pa {
+                if k == "state" {
+                    continue;
+                }
+                let p = sub(k);
+                match pb.iter().find(|(bk, _)| bk == k) {
+                    Some((_, bv)) => {
+                        if let Some(d) = first_param_diff(av, bv, &p) {
+                            return Some(d);
+                        }
+                    }
+                    None => return Some(format!("{p} (missing)")),
+                }
+            }
+            for (k, _) in pb {
+                if k == "state" {
+                    continue;
+                }
+                if !pa.iter().any(|(ak, _)| ak == k) {
+                    return Some(format!("{} (unexpected parameter)", sub(k)));
+                }
+            }
+            None
+        }
+        (StateValue::Arr(xa), StateValue::Arr(xb)) => {
+            if xa.len() != xb.len() {
+                return Some(format!("{path} (length {} vs {})", xa.len(), xb.len()));
+            }
+            for (i, (av, bv)) in xa.iter().zip(xb.iter()).enumerate() {
+                let p = if path.is_empty() {
+                    format!("[{i}]")
+                } else {
+                    format!("{path}[{i}]")
+                };
+                if let Some(d) = first_param_diff(av, bv, &p) {
+                    return Some(d);
+                }
+            }
+            None
+        }
+        _ => {
+            if let (Some(x), Some(y)) = (numeric(a), numeric(b)) {
+                if x != y {
+                    return Some(format!("{path} ({x} vs {y})"));
+                }
+                return None;
+            }
+            if a != b {
+                return Some(format!("{path} (parameter differs)"));
+            }
+            None
+        }
+    }
+}
+
+fn check_params_match(
+    proto: &StateValue,
+    other: &StateValue,
+    what: &str,
+    expected: &str,
+) -> Result<(), FeaError> {
+    if let Some(diff) = first_param_diff(proto, other, "") {
+        return Err(FeaError::bad_args(format!(
+            "{what}: parameters differ from {expected} at {diff} (only state may differ)"
+        )));
+    }
+    Ok(())
+}
+
 fn read_fixed<const N: usize>(v: &StateValue, what: &str) -> Result<[f64; N], FeaError> {
     let values = v.to_f64_vec(what)?;
     values.try_into().map_err(|values: Vec<f64>| {
@@ -181,17 +281,35 @@ fn trip_option_state(v: Option<&Trip>) -> StateValue {
     }
 }
 
-fn trip_option_from_state(v: &StateValue, what: &str) -> Result<Option<Trip>, FeaError> {
+fn trip_option_from_state(
+    v: &StateValue,
+    what: &str,
+    ndof: usize,
+) -> Result<Option<Trip>, FeaError> {
     match v {
         StateValue::Null => Ok(None),
         StateValue::Arr(items) => {
             let mut out = Vec::with_capacity(items.len());
+            let mut seen: HashSet<(usize, usize)> = HashSet::with_capacity(items.len());
             for (i, item) in items.iter().enumerate() {
                 let row = item.as_arr(&format!("{what}[{i}]"))?;
                 check_len(&format!("{what}[{i}]"), "triplet", row.len(), 3)?;
                 let r = row[0].to_usize(&format!("{what}[{i}][0]"))?;
                 let c = row[1].to_usize(&format!("{what}[{i}][1]"))?;
                 let val = row[2].to_f64(&format!("{what}[{i}][2]"))?;
+                if r >= ndof || c >= ndof {
+                    return Err(FeaError::bad_args(format!(
+                        "{what}[{i}]: sparse index ({r}, {c}) out of bounds for ndof {ndof}"
+                    )));
+                }
+                if !val.is_finite() {
+                    return Err(FeaError::NonFinite(format!("{what}[{i}][2] = {val}")));
+                }
+                if !seen.insert((r, c)) {
+                    return Err(FeaError::bad_args(format!(
+                        "{what}: duplicate sparse index ({r}, {c})"
+                    )));
+                }
                 out.push((r, c, val));
             }
             Ok(Some(out))
@@ -214,6 +332,7 @@ fn rayleigh_state(r: &Rayleigh) -> StateValue {
 
 fn rayleigh_from_state(v: &StateValue) -> Result<Rayleigh, FeaError> {
     v.as_obj("rayleigh")?;
+    v.check_known_keys("rayleigh", &["alphaM", "betaK", "betaKinit", "betaKcomm"])?;
     Rayleigh::new(
         v.req_f64("alphaM")?,
         v.req_f64("betaK")?,
@@ -232,8 +351,9 @@ fn trbdf2_state(t: &Trbdf2State) -> StateValue {
     ])
 }
 
-fn trbdf2_from_state(v: &StateValue) -> Result<Trbdf2State, FeaError> {
+fn trbdf2_from_state(v: &StateValue, ndof: usize) -> Result<Trbdf2State, FeaError> {
     v.as_obj("trbdf2")?;
+    v.check_known_keys("trbdf2", &["valid", "parity", "dt", "prevU", "prevV"])?;
     let valid = v.req_bool("valid")?;
     let parity = v.req_u8("parity")?;
     if parity > 1 {
@@ -244,6 +364,35 @@ fn trbdf2_from_state(v: &StateValue) -> Result<Trbdf2State, FeaError> {
     let dt = v.req_f64("dt")?;
     let prev_u = v.req_f64_vec("prevU")?;
     let prev_v = v.req_f64_vec("prevV")?;
+    if prev_u.len() != prev_v.len() {
+        return Err(FeaError::bad_args(format!(
+            "trbdf2 snapshot: prevU/prevV length mismatch ({} vs {})",
+            prev_u.len(),
+            prev_v.len()
+        )));
+    }
+    if valid {
+        if dt <= 0.0 {
+            return Err(FeaError::bad_args(format!(
+                "trbdf2 snapshot: valid chain requires dt > 0, got {dt}"
+            )));
+        }
+        if !prev_u.is_empty() && prev_u.len() != ndof {
+            return Err(FeaError::bad_args(format!(
+                "trbdf2 snapshot: prevU/prevV must have {ndof} entries (ndof), got {}",
+                prev_u.len()
+            )));
+        }
+        if parity == 1 && prev_u.is_empty() {
+            return Err(FeaError::bad_args(format!(
+                "trbdf2 snapshot: parity 1 (BDF2) requires prevU/prevV history of length {ndof}"
+            )));
+        }
+    } else if parity != 0 || dt != 0.0 || !prev_u.is_empty() || !prev_v.is_empty() {
+        return Err(FeaError::bad_args(
+            "trbdf2 snapshot: valid=false requires parity=0, dt=0 and empty prevU/prevV",
+        ));
+    }
     Ok(Trbdf2State {
         prev_u,
         prev_v,
@@ -275,6 +424,22 @@ fn node_state(n: &Node) -> StateValue {
 
 fn node_from_state(v: &StateValue, ndm: usize, ndf: usize) -> Result<Node, FeaError> {
     v.as_obj("node")?;
+    v.check_known_keys(
+        "node",
+        &[
+            "tag",
+            "coords",
+            "mass",
+            "fixed",
+            "disp",
+            "dispCommit",
+            "reaction",
+            "vel",
+            "velCommit",
+            "accel",
+            "accelCommit",
+        ],
+    )?;
     let tag = v.req_i32("tag")?;
     let ctx = format!("node {tag}");
     let coords = v.req_f64_vec("coords")?;
@@ -350,23 +515,49 @@ fn time_series_from_state(v: &StateValue) -> Result<Box<dyn TimeSeries>, FeaErro
     v.as_obj("series")?;
     let ty = v.req_str("type")?;
     let ts: Box<dyn TimeSeries> = match ty {
-        "Linear" => Box::new(Linear::new(v.req_f64("factor")?)),
-        "Constant" => Box::new(Constant::new(v.req_f64("factor")?)),
-        "Path" => Box::new(CorePath::new(
-            v.req_f64("dt")?,
-            v.req_f64_vec("values")?,
-            v.req_f64("factor")?,
-            v.req_f64("startTime")?,
-            v.req_bool("useLast")?,
-        )?),
-        "Trig" => Box::new(Trig::new(
-            v.req_f64("tStart")?,
-            v.req_f64("tEnd")?,
-            v.req_f64("period")?,
-            v.req_f64("factor")?,
-            v.req_f64("shift")?,
-            v.req_f64("zeroShift")?,
-        )?),
+        "Linear" => {
+            v.check_known_keys("series Linear", &["type", "factor"])?;
+            Box::new(Linear::new(v.req_f64("factor")?))
+        }
+        "Constant" => {
+            v.check_known_keys("series Constant", &["type", "factor"])?;
+            Box::new(Constant::new(v.req_f64("factor")?))
+        }
+        "Path" => {
+            v.check_known_keys(
+                "series Path",
+                &["type", "dt", "values", "factor", "startTime", "useLast"],
+            )?;
+            Box::new(CorePath::new(
+                v.req_f64("dt")?,
+                v.req_f64_vec("values")?,
+                v.req_f64("factor")?,
+                v.req_f64("startTime")?,
+                v.req_bool("useLast")?,
+            )?)
+        }
+        "Trig" => {
+            v.check_known_keys(
+                "series Trig",
+                &[
+                    "type",
+                    "tStart",
+                    "tEnd",
+                    "period",
+                    "factor",
+                    "shift",
+                    "zeroShift",
+                ],
+            )?;
+            Box::new(Trig::new(
+                v.req_f64("tStart")?,
+                v.req_f64("tEnd")?,
+                v.req_f64("period")?,
+                v.req_f64("factor")?,
+                v.req_f64("shift")?,
+                v.req_f64("zeroShift")?,
+            )?)
+        }
         other => {
             return Err(FeaError::bad_args(format!(
                 "unknown type_name {other:?} in time series snapshot (supported: {})",
@@ -379,11 +570,14 @@ fn time_series_from_state(v: &StateValue) -> Result<Box<dyn TimeSeries>, FeaErro
 
 fn pattern_from_state(v: &StateValue, ndf: usize) -> Result<PlainPattern, FeaError> {
     v.as_obj("pattern")?;
+    v.check_known_keys("pattern", &["loadFactor", "series", "loads", "frozen"])?;
     let load_factor = v.req_f64("loadFactor")?;
     let series = time_series_from_state(v.req("series")?)?;
     let frozen = option_f64_from_state(v.req("frozen")?, "pattern frozen")?;
     let mut loads = Vec::new();
     for (i, item) in v.req_arr("loads")?.iter().enumerate() {
+        item.as_obj(&format!("pattern load {i}"))?;
+        item.check_known_keys(&format!("pattern load {i}"), &["node", "values"])?;
         let node = item.req_i32("node")?;
         let values = item.req_f64_vec("values")?;
         check_len(&format!("pattern load {i}"), "values", values.len(), ndf)?;
@@ -460,7 +654,8 @@ pub fn uniaxial_from_state(v: &StateValue) -> Result<Box<dyn UniaxialMaterial>, 
             )))
         }
     };
-    mat.restore_state(v)?;
+    mat.restore_state(v)
+        .map_err(|e| add_ctx(e, &format!("uniaxial material {ty}")))?;
     Ok(mat)
 }
 
@@ -485,7 +680,8 @@ pub fn nd_from_state(v: &StateValue) -> Result<Box<dyn NDMaterial>, FeaError> {
             )))
         }
     };
-    mat.restore_state(v)?;
+    mat.restore_state(v)
+        .map_err(|e| add_ctx(e, &format!("ND material {ty}")))?;
     Ok(mat)
 }
 
@@ -500,11 +696,14 @@ pub fn section_from_state(v: &StateValue) -> Result<Box<dyn Section2D>, FeaError
                 f.as_obj(&format!("FiberSection2D fiber {i}"))?;
                 let y_rel = f.req_f64("yRel")?;
                 let area = f.req_f64("area")?;
-                let mat = uniaxial_from_state(f.req_obj("material")?)?;
+                let mat = uniaxial_from_state(f.req_obj("material")?)
+                    .map_err(|e| add_ctx(e, &format!("FiberSection2D fiber {i}")))?;
                 inputs.push((y_rel, 0.0, area, mat));
             }
-            let mut sec = FiberSection2D::from_relative_fibers(inputs)?;
-            sec.restore_state(v)?;
+            let mut sec = FiberSection2D::from_relative_fibers(inputs)
+                .map_err(|e| add_ctx(e, "FiberSection2D section"))?;
+            sec.restore_state(v)
+                .map_err(|e| add_ctx(e, "FiberSection2D section"))?;
             Ok(Box::new(sec))
         }
         other => Err(FeaError::bad_args(format!(
@@ -523,11 +722,17 @@ fn plate_section_from_state(v: &StateValue) -> Result<ElasticMembranePlateSectio
              (supported: ElasticMembranePlateSection)"
         )));
     }
+    v.check_known_keys(
+        "ElasticMembranePlateSection snapshot",
+        &["type", "E", "nu", "h"],
+    )?;
     ElasticMembranePlateSection::new(v.req_f64("E")?, v.req_f64("nu")?, v.req_f64("h")?)
+        .map_err(|e| add_ctx(e, "ElasticMembranePlateSection section"))
 }
 
 fn integration_from_state(v: &StateValue) -> Result<IntegrationRule, FeaError> {
     v.as_obj("integration")?;
+    v.check_known_keys("integration", &["type", "points"])?;
     let ty = v.req_str("type")?;
     let points = v.req_usize("points")?;
     match ty {
@@ -561,6 +766,7 @@ pub fn element_from_state(
             )))
         }
     };
+    let ctx = format!("element {ty} tag {tag}");
     let el: Box<dyn Element> = match ty {
         "Truss" => {
             let i = v.req_i32("i")?;
@@ -569,7 +775,7 @@ pub fn element_from_state(
             let material = uniaxial_from_state(v.req_obj("material")?)?;
             let mut el = Truss::new(tag, i, j, a, ndm, ndf, material)?
                 .with_mass(v.req_f64("rho")?, v.req_bool("consistent")?)?;
-            el.restore_state(v)?;
+            el.restore_state(v).map_err(|e| add_ctx(e, &ctx))?;
             Box::new(el)
         }
         "ElasticBeamColumn2D" => {
@@ -584,7 +790,7 @@ pub fn element_from_state(
             )?
             .with_pdelta(v.req_bool("pdelta")?)
             .with_mass(v.req_f64("rho")?, v.req_bool("consistent")?)?;
-            el.restore_state(v)?;
+            el.restore_state(v).map_err(|e| add_ctx(e, &ctx))?;
             Box::new(el)
         }
         "ElasticBeamColumn3D" => {
@@ -604,7 +810,7 @@ pub fn element_from_state(
                 transf,
             )?
             .with_mass(v.req_f64("rho")?, v.req_bool("consistent")?)?;
-            el.restore_state(v)?;
+            el.restore_state(v).map_err(|e| add_ctx(e, &ctx))?;
             Box::new(el)
         }
         "DispBeamColumn2D" => {
@@ -616,11 +822,28 @@ pub fn element_from_state(
                     "DispBeamColumn2D snapshot: sections must not be empty",
                 ));
             }
-            let proto = section_from_state(&secs[0])?;
+            let proto =
+                section_from_state(&secs[0]).map_err(|e| add_ctx(e, &format!("{ty} section 0")))?;
+            let proto_snap = proto
+                .snapshot()
+                .map_err(|e| add_ctx(e, &format!("{ty} section 0")))?;
+            for (i, snap) in secs.iter().enumerate().skip(1) {
+                let other = section_from_state(snap)
+                    .map_err(|e| add_ctx(e, &format!("{ty} section {i}")))?;
+                let other_snap = other
+                    .snapshot()
+                    .map_err(|e| add_ctx(e, &format!("{ty} section {i}")))?;
+                check_params_match(
+                    &proto_snap,
+                    &other_snap,
+                    &format!("{ty} snapshot sections[{i}]"),
+                    "sections[0]",
+                )?;
+            }
             let mut el = DispBeamColumn2D::new(tag, v.req_i32("i")?, v.req_i32("j")?, proto, rule)?
                 .with_pdelta(v.req_bool("pdelta")?)
                 .with_mass(v.req_f64("rho")?, v.req_bool("consistent")?)?;
-            el.restore_state(v)?;
+            el.restore_state(v).map_err(|e| add_ctx(e, &ctx))?;
             Box::new(el)
         }
         "ForceBeamColumn2D" => {
@@ -632,19 +855,36 @@ pub fn element_from_state(
                     "ForceBeamColumn2D snapshot: sections must not be empty",
                 ));
             }
-            let proto = section_from_state(&secs[0])?;
+            let proto =
+                section_from_state(&secs[0]).map_err(|e| add_ctx(e, &format!("{ty} section 0")))?;
+            let proto_snap = proto
+                .snapshot()
+                .map_err(|e| add_ctx(e, &format!("{ty} section 0")))?;
+            for (i, snap) in secs.iter().enumerate().skip(1) {
+                let other = section_from_state(snap)
+                    .map_err(|e| add_ctx(e, &format!("{ty} section {i}")))?;
+                let other_snap = other
+                    .snapshot()
+                    .map_err(|e| add_ctx(e, &format!("{ty} section {i}")))?;
+                check_params_match(
+                    &proto_snap,
+                    &other_snap,
+                    &format!("{ty} snapshot sections[{i}]"),
+                    "sections[0]",
+                )?;
+            }
             let mut el =
                 ForceBeamColumn2D::new(tag, v.req_i32("i")?, v.req_i32("j")?, proto, rule)?
                     .with_pdelta(v.req_bool("pdelta")?)
                     .with_mass(v.req_f64("rho")?, v.req_bool("consistent")?)?;
-            el.restore_state(v)?;
+            el.restore_state(v).map_err(|e| add_ctx(e, &ctx))?;
             Box::new(el)
         }
         "ZeroLengthSection" => {
             require_model(ndm == 2 && ndf == 3, ty, "ndm=2, ndf=3")?;
             let sec = section_from_state(v.req_obj("section")?)?;
             let mut el = ZeroLengthSection::new(tag, v.req_i32("i")?, v.req_i32("j")?, sec)?;
-            el.restore_state(v)?;
+            el.restore_state(v).map_err(|e| add_ctx(e, &ctx))?;
             Box::new(el)
         }
         "FourNodeQuad" => {
@@ -658,9 +898,17 @@ pub fn element_from_state(
             let form = stress_form_from_str(v.req_str("form")?, "FourNodeQuad form")?;
             let mats = v.req_arr("materials")?;
             check_len("FourNodeQuad", "materials", mats.len(), 4)?;
+            for (i, m) in mats.iter().enumerate().skip(1) {
+                check_params_match(
+                    &mats[0],
+                    m,
+                    &format!("FourNodeQuad snapshot materials[{i}]"),
+                    "materials[0]",
+                )?;
+            }
             let material = nd_from_state(&mats[0])?;
             let mut el = FourNodeQuad::new(tag, nodes, thickness, form, material, ndm, ndf)?;
-            el.restore_state(v)?;
+            el.restore_state(v).map_err(|e| add_ctx(e, &ctx))?;
             Box::new(el)
         }
         "Tri31" => {
@@ -674,7 +922,7 @@ pub fn element_from_state(
             let form = stress_form_from_str(v.req_str("form")?, "Tri31 form")?;
             let material = nd_from_state(v.req_obj("material")?)?;
             let mut el = Tri31::new(tag, nodes, thickness, form, material, ndm, ndf)?;
-            el.restore_state(v)?;
+            el.restore_state(v).map_err(|e| add_ctx(e, &ctx))?;
             Box::new(el)
         }
         "SSPquad" => {
@@ -688,7 +936,7 @@ pub fn element_from_state(
             let form = stress_form_from_str(v.req_str("form")?, "SSPquad form")?;
             let material = nd_from_state(v.req_obj("material")?)?;
             let mut el = SspQuad::new(tag, nodes, thickness, form, material, ndm, ndf)?;
-            el.restore_state(v)?;
+            el.restore_state(v).map_err(|e| add_ctx(e, &ctx))?;
             Box::new(el)
         }
         "Brick" => {
@@ -700,9 +948,17 @@ pub fn element_from_state(
             let nodes = read_tags::<8>(v.req("nodes")?, "Brick nodes")?;
             let mats = v.req_arr("materials")?;
             check_len("Brick", "materials", mats.len(), 8)?;
+            for (i, m) in mats.iter().enumerate().skip(1) {
+                check_params_match(
+                    &mats[0],
+                    m,
+                    &format!("Brick snapshot materials[{i}]"),
+                    "materials[0]",
+                )?;
+            }
             let material = nd_from_state(&mats[0])?;
             let mut el = Brick::new(tag, nodes, material, ndm, ndf)?;
-            el.restore_state(v)?;
+            el.restore_state(v).map_err(|e| add_ctx(e, &ctx))?;
             Box::new(el)
         }
         "SSPbrick" => {
@@ -714,7 +970,7 @@ pub fn element_from_state(
             let nodes = read_tags::<8>(v.req("nodes")?, "SSPbrick nodes")?;
             let material = nd_from_state(v.req_obj("material")?)?;
             let mut el = SspBrick::new(tag, nodes, material, ndm, ndf)?;
-            el.restore_state(v)?;
+            el.restore_state(v).map_err(|e| add_ctx(e, &ctx))?;
             Box::new(el)
         }
         "ShellMITC4" => {
@@ -722,7 +978,7 @@ pub fn element_from_state(
             let nodes = read_tags::<4>(v.req("nodes")?, "ShellMITC4 nodes")?;
             let section = plate_section_from_state(v.req_obj("section")?)?;
             let mut el = ShellMitc4::new(tag, nodes, section, ndm, ndf)?;
-            el.restore_state(v)?;
+            el.restore_state(v).map_err(|e| add_ctx(e, &ctx))?;
             Box::new(el)
         }
         other => {
@@ -872,6 +1128,28 @@ struct SessionParts<'a> {
     pattern_states: Vec<(Tag, &'a StateValue)>,
 }
 
+/// `Session` 附加状态（JSON 顶层与二进制 `Session` 记录的 4 个字段）。
+struct SessionExtras<'a> {
+    rayleigh: &'a StateValue,
+    rayleigh_k0: &'a StateValue,
+    rayleigh_kc: &'a StateValue,
+    trbdf2: &'a StateValue,
+}
+
+fn session_extras_from_object<'a>(
+    v: &'a StateValue,
+    what: &str,
+) -> Result<SessionExtras<'a>, FeaError> {
+    v.as_obj(what)?;
+    v.check_known_keys(what, &["rayleigh", "rayleighK0", "rayleighKc", "trbdf2"])?;
+    Ok(SessionExtras {
+        rayleigh: v.req("rayleigh")?,
+        rayleigh_k0: v.req("rayleighK0")?,
+        rayleigh_kc: v.req("rayleighKc")?,
+        trbdf2: v.req("trbdf2")?,
+    })
+}
+
 fn assemble_session(
     ndm: usize,
     ndf: usize,
@@ -879,8 +1157,13 @@ fn assemble_session(
     next_elem_tag: Tag,
     stamp: u64,
     mut parts: SessionParts<'_>,
-    extras: &StateValue,
+    extras: SessionExtras<'_>,
 ) -> Result<Session, FeaError> {
+    if !time.is_finite() {
+        return Err(FeaError::NonFinite(format!(
+            "snapshot: time = {time} must be finite"
+        )));
+    }
     let mut session = Session::new(ndm, ndf)?;
 
     parts.node_states.sort_by_key(|(tag, _)| *tag);
@@ -890,7 +1173,8 @@ fn assemble_session(
                 "snapshot: duplicate node tag {tag}"
             )));
         }
-        let node = node_from_state(sv, ndm, ndf)?;
+        let node = node_from_state(sv, ndm, ndf)
+            .map_err(|e| add_ctx(e, &format!("nodes[{i}] (tag {tag})")))?;
         if node.tag != *tag {
             return Err(FeaError::bad_args(format!(
                 "snapshot: node record tag {tag} does not match payload tag {}",
@@ -913,7 +1197,8 @@ fn assemble_session(
                 "snapshot: element record type_name {name:?} (tag {tag}) does not match payload type {payload_type:?}"
             )));
         }
-        let el = element_from_state(sv, ndm, ndf)?;
+        let el = element_from_state(sv, ndm, ndf)
+            .map_err(|e| add_ctx(e, &format!("elements[{i}] (type {name} tag {tag})")))?;
         if el.tag() != *tag {
             return Err(FeaError::bad_args(format!(
                 "snapshot: element record tag {tag} does not match element tag {}",
@@ -939,10 +1224,14 @@ fn assemble_session(
             )));
         }
         sv.as_obj("diaphragm")?;
+        sv.check_known_keys(&format!("diaphragms[{i}]"), &["axis", "master", "slaves"])?;
         let axis = sv.req_usize("axis")?;
         let master = sv.req_i32("master")?;
         let slaves = sv.req_tag_vec("slaves")?;
-        session.domain.add_diaphragm(axis, master, &slaves)?;
+        session
+            .domain
+            .add_diaphragm(axis, master, &slaves)
+            .map_err(|e| add_ctx(e, &format!("diaphragms[{i}]")))?;
     }
 
     parts.pattern_states.sort_by_key(|(tag, _)| *tag);
@@ -952,7 +1241,7 @@ fn assemble_session(
                 "snapshot: pattern record tag {tag} must equal its index {i}"
             )));
         }
-        let pat = pattern_from_state(sv, ndf)?;
+        let pat = pattern_from_state(sv, ndf).map_err(|e| add_ctx(e, &format!("patterns[{i}]")))?;
         for l in &pat.loads {
             if !session.domain.nodes.contains_key(&l.node) {
                 return Err(FeaError::NotFound {
@@ -964,11 +1253,11 @@ fn assemble_session(
         session.patterns.push(pat);
     }
 
-    extras.as_obj("session extras")?;
-    session.rayleigh = rayleigh_from_state(extras.req_obj("rayleigh")?)?;
-    session.rayleigh_k0 = trip_option_from_state(extras.req("rayleighK0")?, "rayleighK0")?;
-    session.rayleigh_kc = trip_option_from_state(extras.req("rayleighKc")?, "rayleighKc")?;
-    session.trbdf2 = trbdf2_from_state(extras.req_obj("trbdf2")?)?;
+    let ndof = session.domain.num_dof();
+    session.rayleigh = rayleigh_from_state(extras.rayleigh).map_err(|e| add_ctx(e, "rayleigh"))?;
+    session.rayleigh_k0 = trip_option_from_state(extras.rayleigh_k0, "rayleighK0", ndof)?;
+    session.rayleigh_kc = trip_option_from_state(extras.rayleigh_kc, "rayleighKc", ndof)?;
+    session.trbdf2 = trbdf2_from_state(extras.trbdf2, ndof)?;
 
     session.time = time;
     session.next_elem_tag = next_elem_tag;
@@ -978,6 +1267,25 @@ fn assemble_session(
 
 fn session_from_state(v: &StateValue) -> Result<Session, FeaError> {
     v.as_obj("model")?;
+    v.check_known_keys(
+        "model snapshot",
+        &[
+            "version",
+            "ndm",
+            "ndf",
+            "time",
+            "nextElemTag",
+            "stamp",
+            "nodes",
+            "elements",
+            "diaphragms",
+            "patterns",
+            "rayleigh",
+            "rayleighK0",
+            "rayleighKc",
+            "trbdf2",
+        ],
+    )?;
     let version = v.req_i64("version")?;
     if version != MODEL_JSON_VERSION as i64 {
         return Err(FeaError::bad_args(format!(
@@ -1000,17 +1308,17 @@ fn session_from_state(v: &StateValue) -> Result<Session, FeaError> {
     for (i, nv) in v.req_arr("nodes")?.iter().enumerate() {
         let tag = nv
             .req_i32("tag")
-            .map_err(|e| FeaError::bad_args(format!("nodes[{i}]: {e}")))?;
+            .map_err(|e| add_ctx(e, &format!("nodes[{i}]")))?;
         node_states.push((tag, nv));
     }
     let mut element_states = Vec::new();
     for (i, ev) in v.req_arr("elements")?.iter().enumerate() {
         let ty = ev
             .req_str("type")
-            .map_err(|e| FeaError::bad_args(format!("elements[{i}]: {e}")))?;
+            .map_err(|e| add_ctx(e, &format!("elements[{i}]")))?;
         let tag = ev
             .req_i32("tag")
-            .map_err(|e| FeaError::bad_args(format!("elements[{i}]: {e}")))?;
+            .map_err(|e| add_ctx(e, &format!("elements[{i}]")))?;
         element_states.push((ty, tag, ev));
     }
     let mut diaphragm_states = Vec::new();
@@ -1021,6 +1329,12 @@ fn session_from_state(v: &StateValue) -> Result<Session, FeaError> {
     for (i, pv) in v.req_arr("patterns")?.iter().enumerate() {
         pattern_states.push((i as Tag, pv));
     }
+    let extras = SessionExtras {
+        rayleigh: v.req("rayleigh")?,
+        rayleigh_k0: v.req("rayleighK0")?,
+        rayleigh_kc: v.req("rayleighKc")?,
+        trbdf2: v.req("trbdf2")?,
+    };
     assemble_session(
         ndm,
         ndf,
@@ -1033,7 +1347,7 @@ fn session_from_state(v: &StateValue) -> Result<Session, FeaError> {
             diaphragm_states,
             pattern_states,
         },
-        v,
+        extras,
     )
 }
 
@@ -1083,6 +1397,7 @@ fn session_from_records(
     let extras = extras.ok_or_else(|| {
         FeaError::bad_args("binary snapshot: missing Session record (rayleigh/trbdf2 state)")
     })?;
+    let extras = session_extras_from_object(extras, "binary Session record")?;
     assemble_session(
         ndm,
         ndf,

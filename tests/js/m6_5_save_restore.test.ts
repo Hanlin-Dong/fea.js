@@ -12,6 +12,7 @@ import {
   ElasticIsotropic,
   ElasticMembranePlateSection,
   FiberSection,
+  ForceBeamColumn2D,
   FourNodeQuad,
   Lobatto,
   Model,
@@ -19,9 +20,13 @@ import {
   NewtonRaphson,
   RectPatch,
   ShellMITC4,
+  SSPbrick,
+  SSPquad,
   Steel01,
+  Steel02,
   StraightLayer,
   TRBDF2,
+  Tri31,
   Truss,
   registerUniaxialMaterial,
 } from "fea.js";
@@ -151,6 +156,122 @@ function findAscii(hay: Uint8Array, needle: string): number {
     return i;
   }
   return -1;
+}
+
+function buildElement(kind: string) {
+  if (kind === "FourNodeQuad" || kind === "SSPquad") {
+    const m = new Model({ ndm: 2, ndf: 2 });
+    const n1 = m.addNode(1, 0, 0),
+      n2 = m.addNode(2, 1, 0),
+      n3 = m.addNode(3, 1, 1),
+      n4 = m.addNode(4, 0, 1);
+    n1.fix("ux", "uy");
+    n2.fix("uy");
+    n4.fix("ux");
+    const mat = new ElasticIsotropic({ E: 1000, nu: 0.3 });
+    m.addElement(
+      kind === "FourNodeQuad"
+        ? new FourNodeQuad({ nodes: [n1, n2, n3, n4], thickness: 1, material: mat })
+        : new SSPquad({ nodes: [n1, n2, n3, n4], thickness: 1, material: mat }),
+    );
+    const p = m.plainPattern();
+    p.nodalLoad(n3, { fx: 1, fy: 0.5 });
+    m.analysis("static", { algorithm: newton() }).run(1);
+    return m;
+  }
+  if (kind === "Tri31") {
+    const m = new Model({ ndm: 2, ndf: 2 });
+    const n1 = m.addNode(1, 0, 0),
+      n2 = m.addNode(2, 1, 0),
+      n3 = m.addNode(3, 0, 1);
+    n1.fix("ux", "uy");
+    n2.fix("uy");
+    n3.fix("ux");
+    m.addElement(
+      new Tri31({
+        nodes: [n1, n2, n3],
+        thickness: 1,
+        type: "PlaneStrain",
+        material: new ElasticIsotropic({ E: 1000, nu: 0.25 }),
+      }),
+    );
+    const p = m.plainPattern();
+    p.nodalLoad(n2, { fy: 1 });
+    p.nodalLoad(n3, { fx: 1 });
+    m.analysis("static", { algorithm: newton() }).run(1);
+    return m;
+  }
+  if (kind === "Brick" || kind === "SSPbrick") {
+    const m = new Model({ ndm: 3, ndf: 3 });
+    const coords = [
+      [0, 0, 0],
+      [1, 0, 0],
+      [1, 1, 0],
+      [0, 1, 0],
+      [0, 0, 1],
+      [1, 0, 1],
+      [1, 1, 1],
+      [0, 1, 1],
+    ];
+    const ns = coords.map(([x, y, z], i) => m.addNode(i + 1, x, y, z));
+    for (let i = 0; i < 4; i++) ns[i].fix("ux", "uy", "uz");
+    const mat = new ElasticIsotropic({ E: 1000, nu: 0.3 });
+    m.addElement(
+      kind === "Brick" ? new Brick({ nodes: ns, material: mat }) : new SSPbrick({ nodes: ns, material: mat }),
+    );
+    const p = m.plainPattern();
+    p.nodalLoad(ns[7], { fx: 1, fy: -2, fz: 0.5 });
+    m.analysis("static", { algorithm: newton() }).run(1);
+    return m;
+  }
+  if (kind === "ShellMITC4") {
+    const m = new Model({ ndm: 3, ndf: 6 });
+    const n1 = m.addNode(1, 0, 0, 0),
+      n2 = m.addNode(2, 1, 0, 0),
+      n3 = m.addNode(3, 1, 1, 0),
+      n4 = m.addNode(4, 0, 1, 0);
+    n1.fix("all");
+    n4.fix("all");
+    m.addElement(
+      new ShellMITC4({
+        nodes: [n1, n2, n3, n4],
+        section: new ElasticMembranePlateSection({ E: 1000, nu: 0.3, h: 0.2 }),
+      }),
+    );
+    const p = m.plainPattern();
+    p.nodalLoad(n2, { fx: 0.1, fz: 0.2, mz: 0.05 });
+    m.analysis("static", { algorithm: newton() }).run(1);
+    return m;
+  }
+  if (kind === "DispBeamColumn2D" || kind === "ForceBeamColumn2D") {
+    const m = new Model({ ndm: 2, ndf: 3 });
+    const n1 = m.addNode(1, 0, 0),
+      n2 = m.addNode(2, 0, 3);
+    n1.fix("all");
+    m.addElement(
+      kind === "DispBeamColumn2D"
+        ? new DispBeamColumn2D({ i: n1, j: n2, section: section(), integration: new Lobatto({ points: 3 }) })
+        : new ForceBeamColumn2D({ i: n1, j: n2, section: section(), integration: new Lobatto({ points: 3 }) }),
+    );
+    const p = m.plainPattern();
+    p.nodalLoad(n2, { fx: 0.2, fy: -0.1, mz: 0.05 });
+    m.analysis("static", { algorithm: newton() }).run(1);
+    return m;
+  }
+  throw new Error("unknown element kind " + kind);
+}
+
+function buildSteel02Truss() {
+  const m = new Model({ ndm: 2, ndf: 2 });
+  const n1 = m.addNode(1, 0, 0),
+    n2 = m.addNode(2, 1, 0);
+  n1.fix("ux", "uy");
+  n2.fix("uy");
+  m.addElement(new Truss({ i: n1, j: n2, A: 1, material: new Steel02({ Fy: 10, E: 1000, b: 0.05 }) }));
+  const p = m.plainPattern();
+  p.nodalLoad(n2, { fx: 2 });
+  m.analysis("static", { algorithm: newton() }).run(1);
+  return m;
 }
 
 const CUSTOM_PROTO: Record<string, any> = {
@@ -515,14 +636,23 @@ describe("M6.5 · save / restore (JS)", () => {
     expect(r.toJSON()).toBe(json);
     const rb = Model.loadBinary(m.saveBinary());
     expect(rb.toJSON()).toBe(json);
-    // 冻结后继续一步：连续 vs 恢复
-    m.analysis("static", { algorithm: newton() }).run(1);
-    r.analysis("static", { algorithm: newton() }).run(1);
-    rb.analysis("static", { algorithm: newton() }).run(1);
+    // 冻结后继续一步：连续 vs 恢复（位移/反力/迭代/norms/单元力与应力）
+    const rc = m.analysis("static", { algorithm: newton() }).run(1);
+    const rr = r.analysis("static", { algorithm: newton() }).run(1);
+    const rrb = rb.analysis("static", { algorithm: newton() }).run(1);
+    expect(rr.iterations).toEqual(rc.iterations);
+    expect(rrb.iterations).toEqual(rc.iterations);
+    expect(maxDiff(rr.norms, rc.norms)).toBeLessThanOrEqual(1e-12);
+    expect(maxDiff(rrb.norms, rc.norms)).toBeLessThanOrEqual(1e-12);
     for (let tag = 1; tag <= 4; tag++) {
       expect(maxDiff(r.node(tag).disp(), m.node(tag).disp())).toBeLessThanOrEqual(1e-12);
       expect(maxDiff(rb.node(tag).disp(), m.node(tag).disp())).toBeLessThanOrEqual(1e-12);
     }
+    expect(maxDiff(r.reactions(), m.reactions())).toBeLessThanOrEqual(1e-12);
+    expect(maxDiff(rb.reactions(), m.reactions())).toBeLessThanOrEqual(1e-12);
+    expect(maxDiff(r.element(1).force(), m.element(1).force())).toBeLessThanOrEqual(1e-12);
+    expect(maxDiff(r.element(1).stress(), m.element(1).stress())).toBeLessThanOrEqual(1e-12);
+    expect(maxDiff(rb.element(1).stress(), m.element(1).stress())).toBeLessThanOrEqual(1e-12);
 
     // ShellMITC4 + ElasticMembranePlateSection + rigidDiaphragm
     const buildShell = () => {
@@ -558,13 +688,20 @@ describe("M6.5 · save / restore (JS)", () => {
     expect(shr.toJSON()).toBe(sjson);
     const shb = Model.loadBinary(sh.saveBinary());
     expect(shb.toJSON()).toBe(sjson);
-    sh.analysis("static", { algorithm: newton() }).run(1);
-    shr.analysis("static", { algorithm: newton() }).run(1);
-    shb.analysis("static", { algorithm: newton() }).run(1);
+    const shc = sh.analysis("static", { algorithm: newton() }).run(1);
+    const shrR = shr.analysis("static", { algorithm: newton() }).run(1);
+    const shbR = shb.analysis("static", { algorithm: newton() }).run(1);
+    expect(shrR.iterations).toEqual(shc.iterations);
+    expect(shbR.iterations).toEqual(shc.iterations);
+    expect(maxDiff(shrR.norms, shc.norms)).toBeLessThanOrEqual(1e-12);
+    expect(maxDiff(shbR.norms, shc.norms)).toBeLessThanOrEqual(1e-12);
+    expect(maxDiff(shr.reactions(), sh.reactions())).toBeLessThanOrEqual(1e-12);
+    expect(maxDiff(shb.reactions(), sh.reactions())).toBeLessThanOrEqual(1e-12);
     for (let tag = 1; tag <= 6; tag++) {
       expect(maxDiff(shr.node(tag).disp(), sh.node(tag).disp())).toBeLessThanOrEqual(1e-12);
       expect(maxDiff(shb.node(tag).disp(), sh.node(tag).disp())).toBeLessThanOrEqual(1e-12);
     }
+    expect(maxDiff(shr.element(1).stress(), sh.element(1).stress())).toBeLessThanOrEqual(1e-12);
 
     // Brick + ElasticIsotropic + surfaceLoad
     const bm = new Model({ ndm: 3, ndf: 3 });
@@ -588,8 +725,24 @@ describe("M6.5 · save / restore (JS)", () => {
     bm.analysis("static", { algorithm: newton() }).run(1);
     const bjson = bm.toJSON();
     expect(JSON.parse(bjson).elements[0].type).toBe("Brick");
-    expect(Model.fromJSON(bjson).toJSON()).toBe(bjson);
-    expect(Model.loadBinary(bm.saveBinary()).toJSON()).toBe(bjson);
+    const br = Model.fromJSON(bjson);
+    expect(br.toJSON()).toBe(bjson);
+    const bbr = Model.loadBinary(bm.saveBinary());
+    expect(bbr.toJSON()).toBe(bjson);
+    const bcRes = bm.analysis("static", { algorithm: newton() }).run(1);
+    const brRes = br.analysis("static", { algorithm: newton() }).run(1);
+    const bbRes = bbr.analysis("static", { algorithm: newton() }).run(1);
+    expect(brRes.iterations).toEqual(bcRes.iterations);
+    expect(bbRes.iterations).toEqual(bcRes.iterations);
+    expect(maxDiff(brRes.norms, bcRes.norms)).toBeLessThanOrEqual(1e-12);
+    expect(maxDiff(bbRes.norms, bcRes.norms)).toBeLessThanOrEqual(1e-12);
+    expect(maxDiff(br.reactions(), bm.reactions())).toBeLessThanOrEqual(1e-12);
+    expect(maxDiff(bbr.reactions(), bm.reactions())).toBeLessThanOrEqual(1e-12);
+    for (let tag = 1; tag <= 8; tag++) {
+      expect(maxDiff(br.node(tag).disp(), bm.node(tag).disp())).toBeLessThanOrEqual(1e-12);
+      expect(maxDiff(bbr.node(tag).disp(), bm.node(tag).disp())).toBeLessThanOrEqual(1e-12);
+    }
+    expect(maxDiff(br.element(1).stress(), bm.element(1).stress())).toBeLessThanOrEqual(1e-12);
   });
 
   it("empty model and single-node roundtrip; JSON structure stable", () => {
@@ -620,5 +773,306 @@ describe("M6.5 · save / restore (JS)", () => {
     expect(r1.toJSON()).toBe(j1);
     expect(Array.from(r1.node(7).coords())).toEqual([1.5, -2.5, 3.5]);
     expect(Model.loadBinary(one.saveBinary()).toJSON()).toBe(j1);
+  });
+
+  it("B1: malformed state arrays rejected in fromJSON as FeaError badArgs (8 element types)", () => {
+    type Mut = (s: any) => void;
+    const cases: Array<[string, Mut, string]> = [
+      ["FourNodeQuad", (s) => (s.elements[0].state.strain = []), "strain"],
+      ["FourNodeQuad", (s) => s.elements[0].state.resisting.pop(), "resisting"],
+      ["Tri31", (s) => (s.elements[0].state.resisting = []), "resisting"],
+      ["SSPquad", (s) => (s.elements[0].state.cResisting = []), "cResisting"],
+      ["Brick", (s) => (s.elements[0].state.stress = []), "stress"],
+      ["SSPbrick", (s) => (s.elements[0].state.cStrain = []), "cStrain"],
+      ["ShellMITC4", (s) => (s.elements[0].state.resisting = []), "resisting"],
+      ["DispBeamColumn2D", (s) => (s.elements[0].state.sectionDeformations = []), "sectionDeformations"],
+      ["DispBeamColumn2D", (s) => (s.elements[0].state.points = []), "points"],
+      ["ForceBeamColumn2D", (s) => (s.elements[0].state.sectionForces = []), "sectionForces"],
+      ["ForceBeamColumn2D", (s) => s.elements[0].state.cSectionDeformations.pop(), "cSectionDeformations"],
+    ];
+    for (const [kind, mutate, field] of cases) {
+      const m = buildElement(kind);
+      const json = m.toJSON();
+      expect(Model.fromJSON(json).toJSON(), `${kind} unmodified roundtrip`).toBe(json);
+      const parsed = JSON.parse(json);
+      mutate(parsed);
+      const err = expectFeaError(() => Model.fromJSON(JSON.stringify(parsed)), "badArgs");
+      expect(err.name, `${kind}: must be FeaError, not RuntimeError/unreachable`).toBe("FeaError");
+      expect(String(err.message), `${kind}/${field}`).toContain(field);
+      expect(String(err.message)).toContain("expected");
+    }
+    // 精确字段/长度消息（quad 4 GP × 3 = 12）
+    const q = buildElement("FourNodeQuad");
+    const qp = JSON.parse(q.toJSON());
+    qp.elements[0].state.strain = [];
+    const qe = expectFeaError(() => Model.fromJSON(qp), "badArgs");
+    expect(String(qe.message)).toContain("FourNodeQuad strain");
+    expect(String(qe.message)).toContain("expected 12 entries, got 0");
+  });
+
+  it("B1: rayleighK0/Kc bounds, node/pattern lengths, trbdf2 history validated at fromJSON", () => {
+    const buildSdof = () => {
+      const m = new Model({ ndm: 2, ndf: 2 });
+      const n1 = m.addNode(1, 0, 0),
+        n2 = m.addNode(2, 1, 0);
+      n1.fix("ux", "uy");
+      n2.fix("uy");
+      n2.mass({ ux: 1 });
+      m.addElement(new Truss({ i: n1, j: n2, A: 1, rho: 0.1, material: new Elastic({ E: 100 }) }));
+      const p = m.plainPattern(new ConstantSeries({ factor: 1 }));
+      p.nodalLoad(n2, { fx: 1 });
+      m.rayleigh({ alphaM: 0.1, betaK: 0.02, betaKinit: 0.01, betaKcomm: 0.005 });
+      return m;
+    };
+    const m = buildSdof();
+    m.analysis("transient", { dt: 0.1, integrator: new Newmark(), algorithm: newton() }).run(1);
+    const json = m.toJSON();
+    const base = JSON.parse(json);
+    expect(base.rayleighK0).not.toBeNull();
+    for (const key of ["rayleighK0", "rayleighKc"]) {
+      const parsed = JSON.parse(json);
+      parsed[key] = [[999, 999, 1]];
+      const err = expectFeaError(() => Model.fromJSON(JSON.stringify(parsed)), "badArgs");
+      expect(String(err.message)).toContain(key);
+      expect(String(err.message)).toContain("out of bounds");
+    }
+    {
+      const parsed = JSON.parse(json);
+      parsed.rayleighK0 = [[0, 0, 1], [0, 0, 2]];
+      const err = expectFeaError(() => Model.fromJSON(JSON.stringify(parsed)), "badArgs");
+      expect(String(err.message)).toContain("duplicate");
+    }
+
+    // 节点与模式荷载长度
+    const t = new Model({ ndm: 2, ndf: 2 });
+    const a = t.addNode(1, 0, 0),
+      b = t.addNode(2, 1, 0);
+    a.fix("ux", "uy");
+    b.fix("uy");
+    t.addElement(new Truss({ i: a, j: b, A: 1, material: new Elastic({ E: 100 }) }));
+    const p = t.plainPattern(new ConstantSeries({ factor: 1 }));
+    p.nodalLoad(b, { fx: 1 });
+    t.analysis("static", { algorithm: newton() }).run(1);
+    const tjson = t.toJSON();
+    {
+      const parsed = JSON.parse(tjson);
+      parsed.nodes[1].disp.pop();
+      const err = expectFeaError(() => Model.fromJSON(JSON.stringify(parsed)), "badArgs");
+      expect(String(err.message)).toContain("disp");
+      expect(String(err.message)).toContain("expected 2");
+    }
+    {
+      const parsed = JSON.parse(tjson);
+      parsed.nodes[0].coords.pop();
+      const err = expectFeaError(() => Model.fromJSON(JSON.stringify(parsed)), "badArgs");
+      expect(String(err.message)).toContain("coords");
+    }
+    {
+      const parsed = JSON.parse(tjson);
+      parsed.patterns[0].loads[0].values.pop();
+      const err = expectFeaError(() => Model.fromJSON(JSON.stringify(parsed)), "badArgs");
+      expect(String(err.message)).toContain("values");
+    }
+    {
+      const parsed = JSON.parse(tjson);
+      parsed.patterns[0].loads[0].node = 999;
+      const err = expectFeaError(() => Model.fromJSON(JSON.stringify(parsed)), "notFound");
+      expect(String(err.message)).toContain("999");
+    }
+
+    // TRBDF2 历史长度/奇偶
+    const tb = new Model({ ndm: 2, ndf: 2 });
+    const ta = tb.addNode(1, 0, 0),
+      tn = tb.addNode(2, 1, 0);
+    ta.fix("ux", "uy");
+    tn.fix("uy");
+    tn.mass({ ux: 1 });
+    tb.addElement(new Truss({ i: ta, j: tn, A: 1, rho: 0.1, material: new Elastic({ E: 100 }) }));
+    const tp = tb.plainPattern(new ConstantSeries({ factor: 1 }));
+    tp.nodalLoad(tn, { fx: 1 });
+    tb.analysis("transient", { dt: 0.1, integrator: new TRBDF2(), algorithm: newton() }).run(2);
+    const tj = tb.toJSON();
+    const tjp = JSON.parse(tj);
+    expect(tjp.trbdf2.valid).toBe(true);
+    expect(tjp.trbdf2.prevU.length).toBe(4);
+    {
+      const parsed = JSON.parse(tj);
+      parsed.trbdf2.prevU.pop();
+      parsed.trbdf2.prevV.pop();
+      const err = expectFeaError(() => Model.fromJSON(JSON.stringify(parsed)), "badArgs");
+      expect(String(err.message)).toContain("prevU");
+      expect(String(err.message)).toContain("ndof");
+    }
+    {
+      const parsed = JSON.parse(tj);
+      parsed.trbdf2.valid = false;
+      const err = expectFeaError(() => Model.fromJSON(JSON.stringify(parsed)), "badArgs");
+      expect(String(err.message)).toContain("valid=false");
+    }
+  });
+
+  it("M1/m1/m3: fiber point params, Steel02 dir, unknown JSON keys, loadBinary input types", () => {
+    // M1：3 积分点 Disp/ForceBeam 后续截面参数被篡改 → badArgs；状态不同允许
+    const elasticSection = () =>
+      new FiberSection({
+        patches: [
+          new RectPatch({
+            yI: -1,
+            zI: -1,
+            yJ: 1,
+            zJ: 1,
+            ny: 2,
+            nz: 1,
+            material: new Elastic({ E: 1000 }),
+          }),
+        ],
+      });
+    const buildBeam3 = (kind: string) => {
+      const m = new Model({ ndm: 2, ndf: 3 });
+      const n1 = m.addNode(1, 0, 0),
+        n2 = m.addNode(2, 0, 3);
+      n1.fix("all");
+      m.addElement(
+        kind === "DispBeamColumn2D"
+          ? new DispBeamColumn2D({
+              i: n1,
+              j: n2,
+              section: elasticSection(),
+              integration: new Lobatto({ points: 3 }),
+            })
+          : new ForceBeamColumn2D({
+              i: n1,
+              j: n2,
+              section: elasticSection(),
+              integration: new Lobatto({ points: 3 }),
+            }),
+      );
+      const p = m.plainPattern();
+      p.nodalLoad(n2, { fx: 0.2, fy: -0.1, mz: 0.05 });
+      m.analysis("static", { algorithm: newton() }).run(1);
+      return m;
+    };
+    for (const kind of ["DispBeamColumn2D", "ForceBeamColumn2D"]) {
+      const m = buildBeam3(kind);
+      const json = m.toJSON();
+      const parsed = JSON.parse(json);
+      expect(parsed.elements[0].sections.length).toBe(3);
+      expect(parsed.elements[0].sections[1].fibers[0].material.type).toBe("Elastic");
+      for (const [path, value] of [
+        ["yRel", 0.75],
+        ["area", 2.5],
+      ] as Array<[string, number]>) {
+        const p = JSON.parse(json);
+        p.elements[0].sections[1].fibers[0][path] = value;
+        const err = expectFeaError(() => Model.fromJSON(JSON.stringify(p)), "badArgs");
+        expect(String(err.message)).toContain("sections[1]");
+        expect(String(err.message)).toContain("fibers[0]." + path);
+      }
+      {
+        const p = JSON.parse(json);
+        p.elements[0].sections[1].fibers[0].material.E = 2000;
+        const err = expectFeaError(() => Model.fromJSON(JSON.stringify(p)), "badArgs");
+        expect(String(err.message)).toContain("fibers[0].material.E");
+      }
+      {
+        const p = JSON.parse(json);
+        p.elements[0].sections[1].fibers[0].material.state.commitStrain = 0.001234;
+        const rr = Model.fromJSON(JSON.stringify(p));
+        const out = JSON.parse(rr.toJSON());
+        expect(out.elements[0].sections[1].fibers[0].material.state.commitStrain).toBeCloseTo(0.001234, 15);
+      }
+      for (const [where, key, mutate] of [
+        ["top", "extra", (p: any) => (p.extra = 1)],
+        ["node", "extraNested", (p: any) => (p.nodes[0].extraNested = 1)],
+        ["element", "extraEl", (p: any) => (p.elements[0].extraEl = 1)],
+        ["fiber", "extraFiber", (p: any) => (p.elements[0].sections[0].fibers[0].extraFiber = 1)],
+        ["series", "extraSeries", (p: any) => (p.patterns[0].series.extraSeries = 1)],
+      ] as Array<[string, string, (p: any) => void]>) {
+        const p = JSON.parse(json);
+        mutate(p);
+        const err = expectFeaError(() => Model.fromJSON(JSON.stringify(p)), "badArgs");
+        expect(String(err.message), where).toContain(key);
+      }
+    }
+
+    // m1：Steel02 dir 越界（如 257）拒绝
+    const sm = buildSteel02Truss();
+    const sjson = sm.toJSON();
+    expect(Model.fromJSON(sjson).toJSON()).toBe(sjson);
+    for (const bad of [257, 2, -2]) {
+      const p = JSON.parse(sjson);
+      p.elements[0].material.state.trial.dir = bad;
+      const err = expectFeaError(() => Model.fromJSON(JSON.stringify(p)), "badArgs");
+      expect(String(err.message)).toContain("Steel02");
+      expect(String(err.message)).toContain("dir must be -1, 0 or 1");
+    }
+
+    // m3：顶层/节点未知键
+    const t = new Model({ ndm: 2, ndf: 2 });
+    const a = t.addNode(1, 0, 0),
+      b = t.addNode(2, 1, 0);
+    a.fix("ux", "uy");
+    b.fix("uy");
+    t.addElement(new Truss({ i: a, j: b, A: 1, material: new Elastic({ E: 100 }) }));
+    const p = t.plainPattern(new ConstantSeries({ factor: 1 }));
+    p.nodalLoad(b, { fx: 1 });
+    t.analysis("static", { algorithm: newton() }).run(1);
+    const tjson = t.toJSON();
+    for (const [key, mutate] of [
+      ["extra", (o: any) => (o.extra = 1)],
+      ["extraNested", (o: any) => (o.nodes[0].extraNested = 1)],
+    ] as Array<[string, (o: any) => void]>) {
+      const o = JSON.parse(tjson);
+      mutate(o);
+      const err = expectFeaError(() => Model.fromJSON(JSON.stringify(o)), "badArgs");
+      expect(String(err.message)).toContain(key);
+    }
+
+    // m2：loadBinary 接受 Uint8Array / Buffer / ArrayBuffer / DataView / subarray / 其他 TypedArray
+    const NodeBuffer = (globalThis as any).Buffer;
+    expect(NodeBuffer).toBeDefined();
+    const bytes = t.saveBinary();
+    expect(Model.loadBinary(bytes).toJSON()).toBe(tjson);
+    expect(Model.loadBinary(NodeBuffer.from(bytes)).toJSON()).toBe(tjson);
+    const ab = (bytes.buffer as ArrayBuffer).slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    expect(Model.loadBinary(ab).toJSON()).toBe(tjson);
+    const padded = new Uint8Array(bytes.length + 7);
+    padded.set(bytes, 3);
+    expect(Model.loadBinary(new DataView(padded.buffer, 3, bytes.length)).toJSON()).toBe(tjson);
+    expect(Model.loadBinary(padded.subarray(3, 3 + bytes.length)).toJSON()).toBe(tjson);
+    expect(Model.loadBinary(NodeBuffer.from(padded.buffer, 3, bytes.length)).toJSON()).toBe(tjson);
+    // Uint16Array（选一个二进制长度为偶数的快照；偏移 4 字节，验证 byteOffset/byteLength）
+    let evenJson = "";
+    let evenBytes: Uint8Array | null = null;
+    for (const nloads of [2, 3, 1, 4]) {
+      const em = new Model({ ndm: 2, ndf: 2 });
+      const ea = em.addNode(1, 0, 0),
+        ebNode = em.addNode(2, 1, 0);
+      ea.fix("ux", "uy");
+      ebNode.fix("uy");
+      em.addElement(new Truss({ i: ea, j: ebNode, A: 1, material: new Elastic({ E: 100 }) }));
+      const ep = em.plainPattern(new ConstantSeries({ factor: 1 }));
+      ep.nodalLoad(ebNode, { fx: 1 });
+      if (nloads >= 2) ep.nodalLoad(ebNode, { fy: 0.5 });
+      if (nloads >= 3) ep.nodalLoad(ea, { fx: 0.25 });
+      if (nloads >= 4) ep.nodalLoad(ebNode, { fx: -0.125 });
+      em.analysis("static", { algorithm: newton() }).run(1);
+      const eb = em.saveBinary();
+      if (eb.length % 2 === 0) {
+        evenJson = em.toJSON();
+        evenBytes = eb;
+        break;
+      }
+    }
+    expect(evenBytes, "need an even-length binary snapshot for Uint16Array view").not.toBeNull();
+    const eb = evenBytes!;
+    const eab = new ArrayBuffer(eb.length + 8);
+    new Uint8Array(eab, 4, eb.length).set(eb);
+    expect(Model.loadBinary(new Uint16Array(eab, 4, eb.length / 2)).toJSON()).toBe(evenJson);
+    // 非字节视图 / 非法类型拒绝
+    for (const bad of [Array.from(bytes), tjson, null, undefined, { length: 3 }] as any[]) {
+      const err = expectFeaError(() => Model.loadBinary(bad), "badArgs");
+      expect(String(err.message)).toContain("loadBinary");
+    }
   });
 });

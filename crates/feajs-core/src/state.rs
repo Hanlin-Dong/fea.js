@@ -204,6 +204,27 @@ impl StateValue {
         self.to_i32(what)
     }
 
+    /// 校验对象所有字段都在 `allowed` 白名单内（未知键 → `badArgs`，消息含路径 `what` 与键名）。
+    pub fn check_known_keys(&self, what: &str, allowed: &[&str]) -> Result<(), FeaError> {
+        match self {
+            StateValue::Obj(pairs) => {
+                for (key, _) in pairs {
+                    if !allowed.contains(&key.as_str()) {
+                        return Err(FeaError::bad_args(format!(
+                            "snapshot: {what}: unknown field {key:?} (supported: {})",
+                            allowed.join(", ")
+                        )));
+                    }
+                }
+                Ok(())
+            }
+            other => Err(FeaError::bad_args(format!(
+                "snapshot: {what} must be an object, got {}",
+                other.kind()
+            ))),
+        }
+    }
+
     pub fn req_str(&self, key: &str) -> Result<&str, FeaError> {
         self.req(key)?.as_str(key)
     }

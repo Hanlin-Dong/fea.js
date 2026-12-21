@@ -574,9 +574,22 @@ impl UniaxialMaterial for Concrete02 {
     }
 
     fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        snapshot.check_known_keys(
+            "Concrete02 snapshot",
+            &[
+                "type", "fpc", "epsc0", "fpcu", "epsU", "lambda", "ft", "Ets", "state",
+            ],
+        )?;
         let st = snapshot.req_obj("state")?;
+        st.check_known_keys("Concrete02 state", &["commit", "trial"])?;
         let c = st.req_obj("commit")?;
         let t = st.req_obj("trial")?;
+        let state_keys = [
+            "strain", "stress", "tangent", "epsC", "sigC", "epsP", "eSec", "e2", "epsK", "zoneT",
+            "tEps", "tSig", "dead",
+        ];
+        c.check_known_keys("Concrete02 commit state", &state_keys)?;
+        t.check_known_keys("Concrete02 trial state", &state_keys)?;
         self.c_strain = c.req_f64("strain")?;
         self.c_stress = c.req_f64("stress")?;
         self.c_tangent = c.req_f64("tangent")?;

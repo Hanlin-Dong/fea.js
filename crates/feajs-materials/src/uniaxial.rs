@@ -104,7 +104,9 @@ impl UniaxialMaterial for Elastic {
     }
 
     fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        snapshot.check_known_keys("Elastic snapshot", &["type", "E", "state"])?;
         let st = snapshot.req_obj("state")?;
+        st.check_known_keys("Elastic state", &["trialStrain", "commitStrain"])?;
         self.trial_strain = st.req_f64("trialStrain")?;
         self.commit_strain = st.req_f64("commitStrain")?;
         Ok(())

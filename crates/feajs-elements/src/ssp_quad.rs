@@ -24,7 +24,7 @@ use feajs_core::{
     ElemCtx, Element, FeaError, Matrix, NDMaterial, StateValue, StressForm, Tag, Vector,
 };
 
-use crate::state_util::{check_type, read_fixed, state_tags, stress_form_str};
+use crate::state_util::{check_type, read_fixed, read_vec_exact, state_tags, stress_form_str};
 
 const N_NODES: usize = 4;
 const N_COMP: usize = 3;
@@ -624,16 +624,40 @@ impl Element for SspQuad {
     }
 
     fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        snapshot.check_known_keys(
+            "SSPquad snapshot",
+            &[
+                "type",
+                "tag",
+                "nodes",
+                "thickness",
+                "form",
+                "material",
+                "state",
+            ],
+        )?;
         let mat = snapshot.req_obj("material")?;
         check_type(mat, self.material.type_name(), "SSPquad material")?;
         self.material.restore_state(mat)?;
         let st = snapshot.req_obj("state")?;
+        st.check_known_keys(
+            "SSPquad state",
+            &[
+                "strain",
+                "stress",
+                "resisting",
+                "cStrain",
+                "cStress",
+                "cResisting",
+            ],
+        )?;
+        let ndof = N_NODES * self.ndf;
         self.strain = read_fixed::<N_COMP>(st.req("strain")?, "SSPquad strain")?;
         self.stress = read_fixed::<N_COMP>(st.req("stress")?, "SSPquad stress")?;
-        self.resisting = st.req_f64_vec("resisting")?;
+        self.resisting = read_vec_exact(st.req("resisting")?, "SSPquad resisting", ndof)?;
         self.c_strain = read_fixed::<N_COMP>(st.req("cStrain")?, "SSPquad cStrain")?;
         self.c_stress = read_fixed::<N_COMP>(st.req("cStress")?, "SSPquad cStress")?;
-        self.c_resisting = st.req_f64_vec("cResisting")?;
+        self.c_resisting = read_vec_exact(st.req("cResisting")?, "SSPquad cResisting", ndof)?;
         Ok(())
     }
 }

@@ -54,6 +54,31 @@ Model_.prototype.addNode = function (tag, ...coords) {
   const arr = coords.length === 1 && (Array.isArray(coords[0]) || ArrayBuffer.isView(coords[0])) ? coords[0] : coords;
   return __addNode.call(this, tag, arr);
 };
+// facade: Model.loadBinary(bytes) 归一化 Uint8Array / ArrayBuffer / ArrayBufferView（尊重 byteOffset/byteLength）
+const __loadBinary = Model_.loadBinary;
+if (typeof __loadBinary === "function") {
+  Model_.loadBinary = function (bytes) {
+    let u8;
+    const tag = Object.prototype.toString.call(bytes);
+    if (bytes instanceof Uint8Array) {
+      u8 = bytes;
+    } else if (bytes instanceof ArrayBuffer || tag === "[object ArrayBuffer]") {
+      u8 = new Uint8Array(bytes);
+    } else if (ArrayBuffer.isView(bytes)) {
+      u8 = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    } else {
+      const e = new Error(
+        "Model.loadBinary: bytes must be a Uint8Array, ArrayBuffer or ArrayBufferView (got " +
+          (bytes === null ? "null" : typeof bytes) +
+          ")",
+      );
+      e.name = "FeaError";
+      e.code = "badArgs";
+      throw e;
+    }
+    return __loadBinary.call(this, u8.slice());
+  };
+}
 // facade: 纤维截面 / 零长度截面 的规格对象（纯数据容器；数值由 wasm addZeroLengthSection 校验）
 class RectPatch {
   constructor(opts) { Object.assign(this, opts); this.kind = "RectPatch"; }
@@ -921,7 +946,7 @@ export declare class Model {
   toJSON(): string;
   static fromJSON(json: string | object): Model;
   saveBinary(): Uint8Array;
-  static loadBinary(bytes: Uint8Array): Model;
+  static loadBinary(bytes: Uint8Array | ArrayBuffer | ArrayBufferView): Model;
   node(tag: number): Node;
   element(tag: number): ElementRef;
 }

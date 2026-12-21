@@ -6,6 +6,16 @@
 
 use feajs_core::{FeaError, StateValue, StressForm};
 
+/// 长度校验（不符 → `badArgs`，消息含字段名/期望/实际）。
+pub(crate) fn check_len(what: &str, got: usize, expected: usize) -> Result<(), FeaError> {
+    if got != expected {
+        return Err(FeaError::bad_args(format!(
+            "{what}: expected {expected} entries, got {got}"
+        )));
+    }
+    Ok(())
+}
+
 /// 读取长度 = `N` 的数值数组（长度不符 → `badArgs`）。
 pub(crate) fn read_fixed<const N: usize>(v: &StateValue, what: &str) -> Result<[f64; N], FeaError> {
     let values = v.to_f64_vec(what)?;
@@ -36,6 +46,17 @@ pub(crate) fn read_matrix<const R: usize, const C: usize>(
     Ok(out)
 }
 
+/// 读取动态长度 `expected` 的数值数组（长度不符 → `badArgs`）。
+pub(crate) fn read_vec_exact(
+    v: &StateValue,
+    what: &str,
+    expected: usize,
+) -> Result<Vec<f64>, FeaError> {
+    let values = v.to_f64_vec(what)?;
+    check_len(what, values.len(), expected)?;
+    Ok(values)
+}
+
 /// 读取 `Vec<[f64; 2]>`（积分点截面变形/力）。
 pub(crate) fn read_vec2(v: &StateValue, what: &str) -> Result<Vec<[f64; 2]>, FeaError> {
     let rows = v.as_arr(what)?;
@@ -44,6 +65,17 @@ pub(crate) fn read_vec2(v: &StateValue, what: &str) -> Result<Vec<[f64; 2]>, Fea
         out.push(read_fixed::<2>(row, &format!("{what}[{i}]"))?);
     }
     Ok(out)
+}
+
+/// 读取行数 = `expected_rows` 的 `Vec<[f64; 2]>`（行数不符 → `badArgs`）。
+pub(crate) fn read_vec2_exact(
+    v: &StateValue,
+    what: &str,
+    expected_rows: usize,
+) -> Result<Vec<[f64; 2]>, FeaError> {
+    let rows = read_vec2(v, what)?;
+    check_len(what, rows.len(), expected_rows)?;
+    Ok(rows)
 }
 
 /// 将 `Vec<[f64; 2]>` 写成嵌套数组。

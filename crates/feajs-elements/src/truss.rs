@@ -389,10 +389,35 @@ impl Element for Truss {
     }
 
     fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        snapshot.check_known_keys(
+            "Truss snapshot",
+            &[
+                "type",
+                "tag",
+                "i",
+                "j",
+                "A",
+                "rho",
+                "consistent",
+                "material",
+                "state",
+            ],
+        )?;
         let mat = snapshot.req_obj("material")?;
         check_type(mat, self.material.type_name(), "Truss material")?;
         self.material.restore_state(mat)?;
         let st = snapshot.req_obj("state")?;
+        st.check_known_keys(
+            "Truss state",
+            &[
+                "axial",
+                "elongation",
+                "length",
+                "dir",
+                "cAxial",
+                "cElongation",
+            ],
+        )?;
         self.axial = st.req_f64("axial")?;
         self.elongation = st.req_f64("elongation")?;
         self.length = st.req_f64("length")?;

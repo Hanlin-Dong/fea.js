@@ -610,7 +610,37 @@ impl Element for ElasticBeamColumn3D {
     }
 
     fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        snapshot.check_known_keys(
+            "ElasticBeamColumn3D snapshot",
+            &[
+                "type",
+                "tag",
+                "i",
+                "j",
+                "A",
+                "E",
+                "G",
+                "J",
+                "Iy",
+                "Iz",
+                "vecXZ",
+                "rho",
+                "consistent",
+                "state",
+            ],
+        )?;
         let st = snapshot.req_obj("state")?;
+        st.check_known_keys(
+            "ElasticBeamColumn3D state",
+            &[
+                "basicDeformation",
+                "basicForce",
+                "forceGlobal",
+                "cBasicDeformation",
+                "cBasicForce",
+                "cForceGlobal",
+            ],
+        )?;
         self.basic_deformation = read_fixed::<NDOF>(
             st.req("basicDeformation")?,
             "ElasticBeamColumn3D basicDeformation",

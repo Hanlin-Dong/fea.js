@@ -19,7 +19,7 @@ use feajs_core::{
     ElemCtx, Element, FeaError, Matrix, NDMaterial, StateValue, StressForm, Tag, Vector,
 };
 
-use crate::state_util::{check_type, state_tags, stress_form_str};
+use crate::state_util::{check_len, check_type, read_vec_exact, state_tags, stress_form_str};
 
 const N_NODES: usize = 4;
 const N_GP: usize = 4;
@@ -594,6 +594,18 @@ impl Element for FourNodeQuad {
     }
 
     fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        snapshot.check_known_keys(
+            "FourNodeQuad snapshot",
+            &[
+                "type",
+                "tag",
+                "nodes",
+                "thickness",
+                "form",
+                "materials",
+                "state",
+            ],
+        )?;
         let mats = snapshot.req_arr("materials")?;
         if mats.len() != self.materials.len() {
             return Err(FeaError::bad_args(format!(
@@ -607,12 +619,26 @@ impl Element for FourNodeQuad {
             m.restore_state(snap)?;
         }
         let st = snapshot.req_obj("state")?;
-        self.strain = st.req_f64_vec("strain")?;
-        self.stress = st.req_f64_vec("stress")?;
-        self.resisting = st.req_f64_vec("resisting")?;
-        self.c_strain = st.req_f64_vec("cStrain")?;
-        self.c_stress = st.req_f64_vec("cStress")?;
-        self.c_resisting = st.req_f64_vec("cResisting")?;
+        st.check_known_keys(
+            "FourNodeQuad state",
+            &[
+                "strain",
+                "stress",
+                "resisting",
+                "cStrain",
+                "cStress",
+                "cResisting",
+            ],
+        )?;
+        let n_gp_state = N_GP * 3;
+        let ndof = N_NODES * self.ndf;
+        self.strain = read_vec_exact(st.req("strain")?, "FourNodeQuad strain", n_gp_state)?;
+        self.stress = read_vec_exact(st.req("stress")?, "FourNodeQuad stress", n_gp_state)?;
+        self.resisting = read_vec_exact(st.req("resisting")?, "FourNodeQuad resisting", ndof)?;
+        self.c_strain = read_vec_exact(st.req("cStrain")?, "FourNodeQuad cStrain", n_gp_state)?;
+        self.c_stress = read_vec_exact(st.req("cStress")?, "FourNodeQuad cStress", n_gp_state)?;
+        self.c_resisting = read_vec_exact(st.req("cResisting")?, "FourNodeQuad cResisting", ndof)?;
+        check_len("FourNodeQuad resisting", self.resisting.len(), ndof)?;
         Ok(())
     }
 }

@@ -1,6 +1,6 @@
 # MILESTONE M6.5 — save / restore（模型 JSON + 二进制快照）
 
-> 日期：2026-12-21 · 状态：**M6.5 完成**（工作树改动，未 `git add/commit`；父代理验收后提交）。
+> 日期：2026-12-21 · 状态：**M6.5 完成**（已入库 `25c9c0e`；独立审查报告 `docs/reviews/codex-independent-review-M6.5-2026-12-21.md` 结论 1 Blocker / 1 Major / 4 Minor / 1 Nit；审查修订在当前工作树，未 `git add/commit`，待父代理提交）。
 > 规格：[`docs/specs/M6-5-save-restore.md`](specs/M6-5-save-restore.md) · 计划：[`docs/02-feajs-开发计划.md`](02-feajs-开发计划.md) §3.9 / §M6.5 ·
 > 进度：[`docs/00-开发路径.md`](00-开发路径.md) §3j · 用户文档：[`docs/guide/api-model.md`](guide/api-model.md) / [`site/guide/model.md`](../site/guide/model.md) ·
 > 示例：[`examples/save_restore_pushover.js`](../examples/save_restore_pushover.js)。
@@ -16,7 +16,7 @@
 | `feajs-api` | `model_io.rs`：`MODEL_JSON_VERSION=1`、`UNIAXIAL_TYPE_NAMES` / `ND_TYPE_NAMES` / `SECTION_TYPE_NAMES` / `ELEMENT_TYPE_NAMES` / `SERIES_TYPE_NAMES`、`uniaxial_from_state` / `nd_from_state` / `section_from_state` / `element_from_state`、`Session::{to_json_value,to_json_string,from_json_str,from_json_value,to_binary,from_binary,save_binary,load_binary}`；`recorders/envelopes/uniformExcitations` 非空 → `Unimplemented("cannot serialize …")`；`recorders`/`envelopes`/`uniformExcitation`/自定义对象拒绝 |
 | `feajs-wasm` | `Model.toJSON()`、`Model.fromJSON(string|object)`、`Model.saveBinary() → Uint8Array`、`Model.loadBinary(bytes)`；新增 `Model.node(tag)` / `Model.element(tag)`（恢复后取句柄；缺失 `notFound`） |
 | `packages/fea.js` | facade d.ts 补 `node(tag): Node`、`element(tag): ElementRef`（`toJSON/fromJSON/saveBinary/loadBinary` 已在 d.ts）；构建产物 release 双目标 |
-| 测试 | `crates/feajs-api/tests/m6_5_save_restore.rs`（17 tests）；`crates/feajs-io` 单测（JSON/快照 7）；`tests/js/m6_5_save_restore.test.ts`（6 tests） |
+| 测试 | `crates/feajs-api/tests/m6_5_save_restore.rs`（**24 tests**：原 17 + 审查修订 B1/M1/m1/m3/n1 回归 7）；`crates/feajs-io` 单测（JSON/快照 7）；`tests/js/m6_5_save_restore.test.ts`（**9 tests**：原 6 + B1/M1/m1/m2/m3 回归 3 + M4 `norms` 对比） |
 | 示例 | `examples/save_restore_pushover.js`（连续 10 步 vs 中断 5 步 → JSON / 二进制恢复再 5 步；`max diff = 0.000e+0`） |
 
 ## 2. 能力与支持矩阵
@@ -34,7 +34,7 @@
 | 二进制快照 `(type_name, tag, state_bytes)` + registry 反序列化 | 帧 + `type_name` 路由表 + 构造器/`restore_state`；`saveBinary/loadBinary` + 原生 `save_binary/load_binary` | ✅ 与 JSON 状态等价（`binary.toJSON() === json`；`fromJSON(json).saveBinary() === bin` 逐字节）；错误路径全部明确报错 |
 | 状态完整（committed + trial） | 节点/材料/截面/单元/模式/隔板/Rayleigh/TRBDF2 全量；trial 与 commit 同存 | ✅ Rust `trial/commit` 回滚测试；JS 6 场景续算一致 |
 | 不支持对象明确拒绝 | recorder/envelope/uniformExcitation/自定义材料/插件 → `unimplemented`（消息 `cannot serialize …` + 对象名/`type_name`） | ✅ Rust + JS 断言错误码与消息 |
-| 测试 a–e | pushover 中断（JSON/binary）、二进制格式校验、瞬态（Newmark+Rayleigh / TRBDF2）、M4 线性（Quad+eleLoad+loadConst / Shell+Diaphragm / Brick）、不支持项 + 空模型/单节点 | ✅ 17 Rust + 6 JS |
+| 测试 a–e | pushover 中断（JSON/binary）、二进制格式校验、瞬态（Newmark+Rayleigh / TRBDF2）、M4 线性（Quad+eleLoad+loadConst / Shell+Diaphragm / Brick）、不支持项 + 空模型/单节点 | ✅ 24 Rust + 9 JS（含 B1/M1 回归与 2+2 步续算） |
 
 ## 4. 实测数字（2026-12-21）
 
@@ -42,13 +42,13 @@
 |---|---|
 | `cargo fmt --all -- --check` | ✓ |
 | `cargo clippy --workspace --all-targets -- -D warnings` | ✓ |
-| `cargo test --workspace` | **359 passed / 0 failed / 2 ignored**（M6 基线 334 + 25：api 集成 +17 · io 单测 +7 · core `req_i64`/状态相关 +1；2 ignored = 既有 doctest + CLI 冒烟） |
-| `pnpm --filter fea.js build:release` | ✓（wasm raw **1,259,966 B**；Node zlib gzip-9 **437,481 B**） |
-| `pnpm --filter feajs-web check:budget` | ✓（raw ≤1,572,864；gzip ≤512,000；较 M6 基线 raw +203,161 B / gzip +64,916 B） |
-| `pnpm test` | **29 files / 182 tests passed**（M6 基线 28 / 176 + 1 file / 6 tests） |
+| `cargo test --workspace` | **366 passed / 0 failed / 2 ignored**（25c9c0e 359 + 审查修订 7；2 ignored = 既有 doctest + CLI 冒烟） |
+| `pnpm --filter fea.js build:release` | ✓（wasm raw **1,289,395 B**；Node zlib gzip-9 **446,118 B**；较 25c9c0e +29,429 / +8,637 B，来自恢复校验与错误上下文） |
+| `pnpm --filter feajs-web check:budget` | ✓（raw ≤1,572,864；gzip ≤512,000；较 M6 基线 raw +232,590 B / gzip +73,553 B——自写 JSON/快照解析与状态序列化代码；`serde_json` 仅 dev-dependency，不进 wasm 运行时） |
+| `pnpm test` | **29 files / 185 tests passed**（182 + 3 审查回归） |
 | `node examples/*.js` | **27/27**（新增 `save_restore_pushover.js`） |
-| `pnpm --filter feajs-web build` | ✓（wasm 1,259.96 kB / gzip 442.06 kB） |
-| `pnpm --filter feajs-web test:e2e` | **11 passed / 0 failed**（2.5 min，默认 msedge + SwiftShader；未改 demo，无回归） |
+| `pnpm --filter feajs-web build` | ✓（wasm 1,289.39 kB / gzip 450.62 kB；主 JS 3,393.27 kB / gzip 869.67 kB） |
+| `pnpm --filter feajs-web test:e2e` | **11 passed / 0 failed**（3.1 min，默认 msedge + SwiftShader；未改 demo，无回归） |
 | `pnpm docs:build` | ✓ |
 | `site/` 内部词检查 | `grep -rn "codex\|审查\|M[0-9]-" site --include=*.md` 空 |
 | goldens | 21（未改既有 golden / `tests/golden/M6_four_forms.json`） |
@@ -71,5 +71,4 @@
 - `eleLoad` 只保留折算后的等价节点荷载条目（不保留 `bodyForce`/`surfaceLoad` 原始规格），与 `PlainPattern.loads` 既有语义一致。
 - `Model.node(tag)` / `Model.element(tag)` 为 M6.5 新增便利方法（恢复后取句柄），d.ts 已声明。
 - 未提供 Node-only `saveBinary(path)`（可选；bytes API 已覆盖 Node/浏览器；原生 Rust 有 `save_binary/load_binary`）。
-- 未运行独立 codex 审查（按本切片范围）；父代理验收后按流程处理。
-- 未 `git add/commit/push/reset`；工作树改动留待父代理验收后提交。
+- 独立审查报告归档 `docs/reviews/codex-independent-review-M6.5-2026-12-21.md`（结论：正常路径数值一致，但畸形快照校验缺失 → **1 Blocker / 1 Major / 4 Minor / 1 Nit**；修复 B1 与 M1 后可通过）。本次修订已完成：**B1** 快照恢复阶段全部变长/定长 state 数组、积分点数组、`sectionDeformations/Forces` 行数、Rayleigh 稀疏索引上界/重复/负值、TRBDF2 历史长度、节点与 pattern 数组长度校验（`fromJSON`/`loadBinary` 即返回 `badArgs`，不再续算 trap）；**M1** `DispBeamColumn2D`/`ForceBeamColumn2D` 后续积分点 `sections[1..]` 几何/材料参数必须与 `sections[0]` 一致（否则 `badArgs`），state 独立恢复；**m1** `Steel02.dir ∈ {-1,0,1}`；**m2** `loadBinary` facade 归一化 `Uint8Array`/`ArrayBuffer`/`ArrayBufferView` 并更新 d.ts；**m3** 未知 JSON 字段路径化严格拒绝；**m4** 文档回填（含 wasm 体积来源与 `serde_json` 仅 dev-dependency 说明）；**n1** 12 单元 2+2 步续算与 JS M4 `norms`/反力/应力对比。未 `git add/commit/push/reset`（修订在工作树，待父代理提交）。

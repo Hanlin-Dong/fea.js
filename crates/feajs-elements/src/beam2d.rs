@@ -512,7 +512,37 @@ impl Element for ElasticBeamColumn2D {
     }
 
     fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        snapshot.check_known_keys(
+            "ElasticBeamColumn2D snapshot",
+            &[
+                "type",
+                "tag",
+                "i",
+                "j",
+                "A",
+                "E",
+                "I",
+                "pdelta",
+                "rho",
+                "consistent",
+                "state",
+            ],
+        )?;
         let st = snapshot.req_obj("state")?;
+        st.check_known_keys(
+            "ElasticBeamColumn2D state",
+            &[
+                "length",
+                "dirC",
+                "dirS",
+                "basicDeformation",
+                "basicForce",
+                "forceGlobal",
+                "cBasicDeformation",
+                "cBasicForce",
+                "cForceGlobal",
+            ],
+        )?;
         self.length = st.req_f64("length")?;
         self.dir_c = st.req_f64("dirC")?;
         self.dir_s = st.req_f64("dirS")?;

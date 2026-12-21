@@ -208,9 +208,22 @@ impl UniaxialMaterial for ElasticPP {
     }
 
     fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        snapshot.check_known_keys(
+            "ElasticPP snapshot",
+            &["type", "E", "epsyP", "epsyN", "eps0", "state"],
+        )?;
         let st = snapshot.req_obj("state")?;
+        st.check_known_keys("ElasticPP state", &["commit", "trial"])?;
         let c = st.req_obj("commit")?;
         let t = st.req_obj("trial")?;
+        c.check_known_keys(
+            "ElasticPP commit state",
+            &["strain", "stress", "tangent", "ep"],
+        )?;
+        t.check_known_keys(
+            "ElasticPP trial state",
+            &["strain", "stress", "tangent", "ep"],
+        )?;
         self.c_strain = c.req_f64("strain")?;
         self.c_stress = c.req_f64("stress")?;
         self.c_tangent = c.req_f64("tangent")?;

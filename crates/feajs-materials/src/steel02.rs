@@ -369,15 +369,35 @@ impl UniaxialMaterial for Steel02 {
     }
 
     fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        snapshot.check_known_keys(
+            "Steel02 snapshot",
+            &["type", "Fy", "E", "b", "R0", "cR1", "cR2", "state"],
+        )?;
         let st = snapshot.req_obj("state")?;
+        st.check_known_keys("Steel02 state", &["commit", "trial"])?;
         let c = st.req_obj("commit")?;
         let t = st.req_obj("trial")?;
+        let state_keys = [
+            "strain", "stress", "tangent", "epsR", "sigR", "dir", "r", "eps0", "sig0", "epsMax",
+            "epsMin",
+        ];
+        c.check_known_keys("Steel02 commit state", &state_keys)?;
+        t.check_known_keys("Steel02 trial state", &state_keys)?;
+        let dir_from_state = |v: &StateValue, what: &str| -> Result<i8, FeaError> {
+            let dir = v.req_i32("dir")?;
+            if !matches!(dir, -1..=1) {
+                return Err(FeaError::bad_args(format!(
+                    "Steel02 snapshot: {what} dir must be -1, 0 or 1, got {dir}"
+                )));
+            }
+            Ok(dir as i8)
+        };
         self.c_strain = c.req_f64("strain")?;
         self.c_stress = c.req_f64("stress")?;
         self.c_tangent = c.req_f64("tangent")?;
         self.c_eps_r = c.req_f64("epsR")?;
         self.c_sig_r = c.req_f64("sigR")?;
-        self.c_dir = c.req_i32("dir")? as i8;
+        self.c_dir = dir_from_state(c, "commit")?;
         self.c_r = c.req_f64("r")?;
         self.c_eps0 = c.req_f64("eps0")?;
         self.c_sig0 = c.req_f64("sig0")?;
@@ -388,7 +408,7 @@ impl UniaxialMaterial for Steel02 {
         self.t_tangent = t.req_f64("tangent")?;
         self.t_eps_r = t.req_f64("epsR")?;
         self.t_sig_r = t.req_f64("sigR")?;
-        self.t_dir = t.req_i32("dir")? as i8;
+        self.t_dir = dir_from_state(t, "trial")?;
         self.t_r = t.req_f64("r")?;
         self.t_eps0 = t.req_f64("eps0")?;
         self.t_sig0 = t.req_f64("sig0")?;

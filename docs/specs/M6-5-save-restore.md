@@ -1,6 +1,6 @@
 # M6.5 · save / restore（模型 JSON + 二进制快照）
 
-> 状态：**完成**（2026-12-21）—— 父代理验收后提交（工作树改动，未 `git add/commit`）。
+> 状态：**完成**（2026-12-21）—— 已入库 `25c9c0e`（M6.5 save / restore）；独立审查报告 `docs/reviews/codex-independent-review-M6.5-2026-12-21.md`（结论：1 Blocker / 1 Major / 4 Minor / 1 Nit，修订后可通过）；**审查修订**在当前工作树（未 `git add/commit`，待父代理提交）：B1 快照恢复阶段精确长度/索引校验（`fromJSON`/`loadBinary` 即报 `badArgs`）、M1 多积分点截面参数与 `sections[0]` 严格一致校验、m1 `Steel02.dir ∈ {-1,0,1}`、m2 `loadBinary` 归一化 `Uint8Array`/`ArrayBuffer`/`ArrayBufferView`、m3 未知 JSON 字段路径化拒绝、m4 文档回填、n1 多步续算测试加深。
 > 代码归属：`feajs-core`（`StateValue` + trait 默认 `snapshot/restore_state`）· `feajs-materials`（材料/截面状态）·
 > `feajs-elements`（12 单元状态）· `feajs-io`（自写 JSON 编解码 + 二进制帧）· `feajs-api::model_io`（registry 路由与 `Session` API）·
 > `feajs-wasm`（`Model.toJSON/fromJSON/saveBinary/loadBinary/node/element`）· `packages/fea.js`（facade + d.ts）。
@@ -77,6 +77,9 @@
 - **`patterns[i]`**：`PlainPattern`；`eleLoad` 已在添加时折算成等价节点荷载并入 `loads`（因此 `loads` 含节点荷载与 `eleLoad` 的全部条目，顺序为添加顺序）；`frozen: null | number` 保存 `loadConst()` 冻结的荷载因子。`series` 支持 `Linear` `Constant` `Path`(dt/values/factor/startTime/useLast) `Trig`(tStart/tEnd/period/factor/shift/zeroShift)。
 - **`elements[i]`**：`type` = 内置单元 `type_name`（见 §4）；参数键 + 子对象（`material`/`materials`/`section`/`sections`）+ `state`（trial 与 `c*` committed 字段）。
 - **错误**：JSON 语法/截断/非有限数/尾随字符 → `io`；`version` 非 1、未知 `type`、缺必需字段/长度不符/类型不符/重复 tag/记录与负载 `type`/`tag` 不一致/节点引用缺失 → `badArgs`（节点缺失在元素/荷载引用处可为 `notFound`）；无法序列化对象 → `unimplemented`。
+- **未知字段（严格拒绝）**：顶层与所有已知对象层级（`node` / `element` / `material` / `section` / `fiber` / `series` / `pattern` / `load` / `state` / `commit` / `trial` / `rayleigh` / `trbdf2` 等）只接受 schema 已列字段；任何未知键 → `badArgs`，消息含对象路径（如 `nodes[0] (tag 1)`、`elements[0] (type ...)`、`patterns[0]`）与键名，不静默忽略/丢弃。合法旧快照（全部已知字段）不受影响。
+- **快照状态校验（恢复入口即失败）**：`Model.fromJSON` / `Model.loadBinary` / `Session::from_json_str` / `from_binary` 重建阶段即校验：单元 state 变长/定长数组精确长度（`strain/stress/resisting/c*` 按 GP 数与 `ndof = n_nodes·ndf`）；梁单元 `points.len() == weights.len() == sections.len()` 且与积分规则逐值一致，`sectionDeformations/sectionForces/cSectionDeformations/cSectionForces` 行数 = 积分点数、每行 2 分量；`rayleighK0/rayleighKc` 稀疏三元组 `(row, col)` 均 `< ndof`、无重复、值有限；`trbdf2` 的 `valid/parity/dt/prevU/prevV` 组合合法（`prevU/prevV` 非空时长度 = `ndof`；`valid=false` 仅允许默认空状态）；节点 `coords`/`mass`/`fixed`/`disp`/… 长度，`loads[].values` 长度 = `ndf`。失败统一 `FeaError::badArgs`（消息含字段名/期望长度/实际长度与单元 tag/type 上下文），不会把畸形状态带入续算。
+- **多积分点截面/材料一致性**：`DispBeamColumn2D` / `ForceBeamColumn2D` 的 `sections[1..]` 纤维数量、每纤维 `yRel`/`area`、材料 `type` 与全部参数必须与 `sections[0]` 一致（不一致 → `badArgs`，消息含 `sections[i]` 与差异路径如 `fibers[0].material.E`）；各积分点 state 独立恢复（允许不同）。`FourNodeQuad`/`Brick` 的 `materials[1..]` GP 参数同理必须与 `materials[0]` 一致，状态独立恢复。
 
 ## 3. 二进制快照格式（`version = 1`）
 
@@ -239,20 +242,20 @@ interface Model {
   toJSON(): string;
   static fromJSON(json: string | object): Model;
   saveBinary(): Uint8Array;                 // 浏览器 / Node 通用 bytes
-  static loadBinary(bytes: Uint8Array): Model;
+  static loadBinary(bytes: Uint8Array | ArrayBuffer | ArrayBufferView): Model;
   node(tag: number): Node;                  // 恢复后的模型取句柄；缺失 → FeaError("notFound")
   element(tag: number): ElementRef;         // 缺失 → FeaError("notFound")
 }
 ```
 
-`Model.fromJSON` 接受 JSON 字符串或普通对象（内部 `JSON.stringify` 后走同一路径）；`fromJSON` 缺失/非法输入 → `badArgs`/`io`。`saveBinary()` 返回 `Uint8Array`（`wasm-bindgen` 复制），`loadBinary` 接受 `Uint8Array`/`ArrayBufferView`（`&[u8]`）。
+`Model.fromJSON` 接受 JSON 字符串或普通对象（内部 `JSON.stringify` 后走同一路径）；`fromJSON` 缺失/非法输入 → `badArgs`/`io`，未知字段 → `badArgs`。`saveBinary()` 返回 `Uint8Array`（`wasm-bindgen` 复制）；`Model.loadBinary(bytes)` 在 facade 统一归一化：`Uint8Array`（含 Node `Buffer`、带非零 `byteOffset`/`byteLength` 的 `subarray`）、`ArrayBuffer`、任意 `ArrayBufferView`（`DataView`、其他 TypedArray 按 `new Uint8Array(v.buffer, v.byteOffset, v.byteLength)` 原始字节视图，尊重 `byteOffset/byteLength`）；非以上类型（`number[]`、字符串、`null` 等）→ `FeaError("badArgs")`。归一化后的字节交给 wasm `loadBinary`（`&[u8]`）解码。
 
 ## 6. 错误码与语义
 
 | 场景 | 错误码 | 说明 |
 |---|---|---|
 | 非法 JSON / 截断 / 非有限数 / 二进制截断 / 坏校验和 / 记录负载非法 | `io` | 不 panic；消息含偏移或记录位置 |
-| 坏魔数 / 坏版本 / 非 0 flags / 未知 `type_name` / 缺字段 / 长度不符 / 重复 tag / `type`/`tag` 不一致 / 非法 `parity` 等 | `badArgs` | 消息含具体字段/类型/支持名单 |
+| 坏魔数 / 坏版本 / 非 0 flags / 未知 `type_name` / 缺字段 / 长度不符 / 重复 tag / `type`/`tag` 不一致 / 非法 `parity` / 未知 JSON 字段 / 状态数组长度或索引越界（Rayleigh）/ `sections`·`materials` 后续参数与原型不一致 / `Steel02.dir` 非 `-1,0,1` 等 | `badArgs` | 消息含具体字段/路径/类型/支持名单；在 `fromJSON`/`loadBinary` 重建阶段抛出 |
 | 引用不存在的节点（元素或荷载） | `notFound` | `{kind:"node", tag}`；`Model.node/element` 缺失 → `{kind:"node"|"element", tag}` |
 | `time` 非有限等非有限输入 | `nonFinite` | 编码/恢复数值守卫 |
 | recorder/envelope/uniformExcitation/自定义（插件/JS）对象 | `unimplemented` | 消息以 `cannot serialize` 开头并指出对象；不静默丢状态 |
@@ -272,13 +275,14 @@ interface Model {
 - **JSON 体积**：字段完整无压缩（可读/diff 优先）；大批量传输建议 `saveBinary()`（示例约 0.47× JSON）。
 - **原生文件 API**：`save_binary/load_binary` 只在原生 Rust 可用；浏览器/Node JS 使用 bytes（Node 可由用户自行 `fs.writeFileSync`）。
 
-## 8. 验证（2026-12-21 实测）
+## 8. 验证（2026-12-21 实测；审查修订后）
 
-- Rust 集成测试 `crates/feajs-api/tests/m6_5_save_restore.rs`：**17 tests**（pushover 中断续算 JSON/二进制 vs 连续 ≤1e-12；trial/commit 回滚；二进制坏魔数/版本/flags/截断/校验和/未知类型；瞬态 Newmark+Rayleigh 4 项 + TRBDF2 中断续算；M4 线性 FourNodeQuad + eleLoad(Linear)+loadConst、ShellMITC4+ElasticMembranePlateSection+rigidDiaphragm、Brick+ElasticIsotropic；12 单元 / 6 单轴 / 4 序列往返；不支持项；空模型/单节点；`save_binary/load_binary` 文件便捷方法）。
+- Rust 集成测试 `crates/feajs-api/tests/m6_5_save_restore.rs`：**24 tests**（原 17 + 审查修订 7：8 类单元畸形 state 数组在 `fromJSON` 阶段 `badArgs`、二进制畸形 state/Rayleigh 越界在 `from_binary` 阶段 `badArgs`、`rayleighK0/Kc` 越界/重复/负索引与 TRBDF2 历史/奇偶组合校验、节点/pattern 数组长度与荷载节点缺失、`DispBeamColumn2D`/`ForceBeamColumn2D` 3 积分点后续截面 `yRel/area/material.E` 篡改拒绝与 state 独立恢复、`Steel02.dir` 越界拒绝、顶层/节点/单元/material/state/fiber/section/series/pattern 未知字段拒绝；12 单元测试改为 2+2 步多步续算对比 ≤1e-12；既有 pushover/试态/时程/M4/不支持项全部保留）。
 - `feajs-io` 单测：**7**（JSON 解析/序列化/拒绝非法数字与非有限数 + 二进制头布局/往返/截断/坏校验/坏负载/坏计数）。
-- JS 测试 `tests/js/m6_5_save_restore.test.ts`：**6 tests**（JSON 中断续算 ≤1e-12、结构稳定与确定性、binary 逐字节往返 + 损坏错误路径 + 未知 type_name、JSON 错误路径 + recorder/envelope/uniformExcitation/自定义 JS 材料 `unimplemented`、Newmark+Rayleigh/TRBDF2 中断续算、M4 线性三单元 + 隔板 + loadConst、空模型/单节点）。
+- JS 测试 `tests/js/m6_5_save_restore.test.ts`：**9 tests**（原 6 + 3：8 类单元畸形 state 数组 `Model.fromJSON` 抛 `FeaError("badArgs")` 非 `RuntimeError`、Rayleigh 越界/重复与 TRBDF2 历史/节点/pattern 长度、M1 后续截面参数拒绝与 state 独立恢复、Steel02 `dir` 越界、未知 JSON 字段路径化拒绝、`loadBinary` 接受 `Uint8Array`/Node `Buffer`/`ArrayBuffer`/`DataView`/非零 `byteOffset` `subarray`/`Uint16Array` 且结果一致、`number[]`/字符串/`null` 拒绝；M4 分支补充 `norms`/迭代/反力/单元应力对比）。
 - 示例 `examples/save_restore_pushover.js`：连续 10 步 vs 中断 5 步后 JSON/二进制恢复再 5 步，**max diff JSON = 0.000e+0 / binary = 0.000e+0**（阈值 1e-12；步 6–10 迭代次数 `[3,4,4,4,4]` 逐位一致）；快照 @步 5：JSON 101,811 字符、binary 47,647 B（magic `"FEAJSNAP"`、version 1），`roundtrip exact` 三项均为 `true`。
-- 全量：`cargo test --workspace` **359 passed / 0 failed / 2 ignored**（基线 334 + 25）；`pnpm test` **29 files / 182 tests passed**（基线 28/176 + 1 file/6）；examples **27/27**；E2E **11 passed / 0 failed**；wasm release raw **1,259,966 B** / Node zlib gzip-9 **437,481 B**（预算 raw ≤1,572,864 / gzip ≤512,000 ✓；较 M6 基线 raw 1,056,805 B / gzip 372,565 B 增长 +203,161 B / +64,916 B —— 主要来自 JSON 编解码、快照路由与全部内置材料/单元状态序列化代码）。`cargo fmt --all -- --check` ✓、`cargo clippy --workspace --all-targets -- -D warnings` ✓、`pnpm docs:build` ✓、`site/` 内部词 grep 空。
+- 全量：`cargo fmt --all -- --check` ✓；`cargo clippy --workspace --all-targets -- -D warnings` ✓；`cargo test --workspace` **366 passed / 0 failed / 2 ignored**（25c9c0e 359 + 7）；`pnpm --filter fea.js build:release` ✓（wasm-web/node raw **1,289,395 B** / Node zlib gzip-9 **446,118 B**，预算 raw ≤1,572,864 / gzip ≤512,000 ✓）；`pnpm test` **29 files / 185 tests passed**（182 + 3）；`node examples/*.js` **27/27**；`pnpm --filter feajs-web build` + `test:e2e` **11 passed / 0 failed**；`pnpm docs:build` ✓、`site/` 内部词 grep 空。
+- **wasm 体积说明**：相对 25c9c0e 基线（raw 1,259,966 B / gzip 437,481 B）增长 **+29,429 B / +8,637 B**，来自恢复入口的严格校验与路径化错误上下文（长度/索引/参数一致性/未知字段白名单）；相对 M6 基线（raw 1,056,805 B / gzip 372,565 B）累计增长 +232,590 B / +73,553 B，来源是**自写 JSON/快照解析与状态序列化代码**（`feajs-io` + 各对象 `snapshot/restore_state` + `model_io` 路由）。`serde_json` 仅在 `feajs-api` / `feajs-materials` 作为 **dev-dependency**（测试用），不进入 wasm 运行时依赖（`feajs-io` 运行时仅依赖 `feajs-core`）。
 
 ## 9. 偏差与说明
 
@@ -286,4 +290,4 @@ interface Model {
 - **`recorders` 非空直接拒绝**：未提供「保存但不含 recorder」的静默丢弃路径（符合任务书「不静默丢弃」）；用户如需快照需在没有 recorder 的模型上保存，或后续版本再评估。
 - **未提供 Node-only `saveBinary(path)`**：任务书列为可选；bytes API 已实现并覆盖 Node 与浏览器，`Session::save_binary/load_binary` 在原生 Rust 可用。
 - **`Model.node/element` 为 M6.5 新增便利方法**：便于恢复后的模型取句柄；d.ts 已声明，wasm 缺失时 `notFound`。
-- **独立审查**：本切片未运行独立 codex 审查（按任务书范围仅要求实现、测试与文档）；父代理验收后可按流程补审查。
+- **独立审查与修订**：`25c9c0e` 已入库；独立审查报告归档于 `docs/reviews/codex-independent-review-M6.5-2026-12-21.md`（结论：1 Blocker / 1 Major / 4 Minor / 1 Nit，修复 B1 与 M1 后可通过）。本次修订在当前工作树完成 B1/M1/m1–m4/n1：B1 恢复入口精确长度/索引/参数校验（`badArgs`，含上下文）、M1 逐积分点截面参数严格核验、m1 `Steel02.dir`、m2 `loadBinary` 视图归一化与 d.ts、m3 未知字段严格拒绝、m4 文档回填、n1 多步测试；未 `git add/commit/push/reset`（待父代理提交）。

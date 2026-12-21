@@ -504,14 +504,14 @@ export PATH="$HOME/.cargo/bin:$PATH"; cd /d/OpenSeesRust
 
 cargo build -p my-damper -p bad-abi -p bad-short-abi -p bad-clone -p truss2
 cargo build -p my-damper -p truss2 -p bad-abi --target wasm32-unknown-unknown --release
-cargo test --workspace                                   # 359 passed / 0 failed / 2 ignored（M6.5 后）
+cargo test --workspace                                   # 366 passed / 0 failed / 2 ignored（M6.5 审查修订后）
 cargo test -p feajs-cli --test cli -- --ignored          # CLI 模板真实 cargo build 冒烟（1 passed）
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 env -u NODE_OPTIONS pnpm build:plugins                   # 复制插件产物到 apps/web/public 与 tests/assets
 env -u NODE_OPTIONS pnpm --filter fea.js build:release
-env -u NODE_OPTIONS pnpm --filter feajs-web check:budget # raw 1,259,966 B / gzip-9 437,481 B（M6.5 后）
-env -u NODE_OPTIONS pnpm test                            # 29 files / 182 tests
+env -u NODE_OPTIONS pnpm --filter feajs-web check:budget # raw 1,289,395 B / gzip-9 446,118 B（M6.5 修订后）
+env -u NODE_OPTIONS pnpm test                            # 29 files / 185 tests
 node examples/*.js                                       # 27/27
 env -u NODE_OPTIONS pnpm --filter feajs-web build
 env -u NODE_OPTIONS pnpm --filter feajs-web test:e2e     # 11 passed

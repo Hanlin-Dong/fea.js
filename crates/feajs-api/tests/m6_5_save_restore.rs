@@ -46,6 +46,17 @@ fn run_one_newton(m: &mut Session) -> RunStats {
     .expect("static step with NewtonRaphson")
 }
 
+/// 连续 2 步（默认 Linear 序列 → 荷载因子 1、2；用于多步中断-恢复-续算对比）。
+fn run_two_newton(m: &mut Session) -> RunStats {
+    m.run_with(
+        SolverKind::BandGeneral,
+        2,
+        Integrator::LoadControl { step: 1.0 },
+        newton(),
+    )
+    .expect("two static steps with NewtonRaphson")
+}
+
 fn max_abs_diff(a: &[f64], b: &[f64]) -> f64 {
     assert_eq!(a.len(), b.len(), "vector length mismatch");
     a.iter()
@@ -1135,7 +1146,7 @@ fn all_builtin_elements_roundtrip_and_continue() {
         .unwrap();
     let p = m.plain_pattern();
     m.nodal_load(p, 2, vec![1.0, 0.0]).unwrap();
-    results.push(("Truss", check_cycle(m, run_one_newton, "Truss")));
+    results.push(("Truss", check_cycle(m, run_two_newton, "Truss")));
 
     // 2) ElasticBeamColumn2D（pdelta + 质量）
     let mut m = Session::new(2, 3).unwrap();
@@ -1148,7 +1159,7 @@ fn all_builtin_elements_roundtrip_and_continue() {
     m.nodal_load(p, 2, vec![0.5, -1.0, 0.1]).unwrap();
     results.push((
         "ElasticBeamColumn2D",
-        check_cycle(m, run_one_newton, "ElasticBeamColumn2D"),
+        check_cycle(m, run_two_newton, "ElasticBeamColumn2D"),
     ));
 
     // 3) ElasticBeamColumn3D（质量）
@@ -1175,7 +1186,7 @@ fn all_builtin_elements_roundtrip_and_continue() {
         .unwrap();
     results.push((
         "ElasticBeamColumn3D",
-        check_cycle(m, run_one_newton, "ElasticBeamColumn3D"),
+        check_cycle(m, run_two_newton, "ElasticBeamColumn3D"),
     ));
 
     // 4) DispBeamColumn2D（纤维截面）
@@ -1199,7 +1210,7 @@ fn all_builtin_elements_roundtrip_and_continue() {
     m.nodal_load(p, 2, vec![0.2, -0.1, 0.05]).unwrap();
     results.push((
         "DispBeamColumn2D",
-        check_cycle(m, run_one_newton, "DispBeamColumn2D"),
+        check_cycle(m, run_two_newton, "DispBeamColumn2D"),
     ));
 
     // 5) ForceBeamColumn2D
@@ -1224,7 +1235,7 @@ fn all_builtin_elements_roundtrip_and_continue() {
     m.nodal_load(p, 2, vec![0.2, -0.1, 0.05]).unwrap();
     results.push((
         "ForceBeamColumn2D",
-        check_cycle(m, run_one_newton, "ForceBeamColumn2D"),
+        check_cycle(m, run_two_newton, "ForceBeamColumn2D"),
     ));
 
     // 6) ZeroLengthSection
@@ -1243,7 +1254,7 @@ fn all_builtin_elements_roundtrip_and_continue() {
     m.nodal_load(p, 2, vec![1.0, 0.0, 0.5]).unwrap();
     results.push((
         "ZeroLengthSection",
-        check_cycle(m, run_one_newton, "ZeroLengthSection"),
+        check_cycle(m, run_two_newton, "ZeroLengthSection"),
     ));
 
     // 7) FourNodeQuad
@@ -1268,7 +1279,7 @@ fn all_builtin_elements_roundtrip_and_continue() {
     m.nodal_load(p, 3, vec![1.0, 0.5]).unwrap();
     results.push((
         "FourNodeQuad",
-        check_cycle(m, run_one_newton, "FourNodeQuad"),
+        check_cycle(m, run_two_newton, "FourNodeQuad"),
     ));
 
     // 8) Tri31
@@ -1289,7 +1300,7 @@ fn all_builtin_elements_roundtrip_and_continue() {
     let p = m.plain_pattern();
     m.nodal_load(p, 2, vec![0.0, 1.0]).unwrap();
     m.nodal_load(p, 3, vec![1.0, 0.0]).unwrap();
-    results.push(("Tri31", check_cycle(m, run_one_newton, "Tri31")));
+    results.push(("Tri31", check_cycle(m, run_two_newton, "Tri31")));
 
     // 9) SSPquad
     let mut m = Session::new(2, 2).unwrap();
@@ -1311,7 +1322,7 @@ fn all_builtin_elements_roundtrip_and_continue() {
     .unwrap();
     let p = m.plain_pattern();
     m.nodal_load(p, 3, vec![1.0, 0.5]).unwrap();
-    results.push(("SSPquad", check_cycle(m, run_one_newton, "SSPquad")));
+    results.push(("SSPquad", check_cycle(m, run_two_newton, "SSPquad")));
 
     // 10) Brick & 11) SSPbrick 共用节点/约束
     let cube = [
@@ -1340,7 +1351,7 @@ fn all_builtin_elements_roundtrip_and_continue() {
         }
         let p = m.plain_pattern();
         m.nodal_load(p, 8, vec![1.0, -2.0, 0.5]).unwrap();
-        results.push((name, check_cycle(m, run_one_newton, name)));
+        results.push((name, check_cycle(m, run_two_newton, name)));
     }
 
     // 12) ShellMITC4（ElasticMembranePlateSection）
@@ -1366,7 +1377,7 @@ fn all_builtin_elements_roundtrip_and_continue() {
     let p = m.plain_pattern();
     m.nodal_load(p, 2, vec![0.1, 0.0, 0.2, 0.0, 0.0, 0.05])
         .unwrap();
-    results.push(("ShellMITC4", check_cycle(m, run_one_newton, "ShellMITC4")));
+    results.push(("ShellMITC4", check_cycle(m, run_two_newton, "ShellMITC4")));
 
     assert_eq!(results.len(), 12);
     for (name, d) in &results {
@@ -1554,4 +1565,604 @@ fn time_series_trait_object_snapshot_is_available() {
         .map(|s| Box::leak(s.into_boxed_str()) as &str)
         .collect();
     assert_eq!(names, vec!["Linear", "Constant", "Path", "Trig"]);
+}
+
+// ---------------------------------------------------------------------------
+// 8. 审查修订回归（B1 / M1 / m1 / m3 / n1）
+// ---------------------------------------------------------------------------
+
+use serde_json::{json, Value};
+
+fn mutate_json(m: &Session, f: impl FnOnce(&mut Value)) -> Value {
+    let mut v: Value = serde_json::from_str(&m.to_json_string().unwrap()).unwrap();
+    f(&mut v);
+    v
+}
+
+/// 变异后的快照必须在 `fromJSON` 阶段失败（不是续算 trap）：错误码 `code`，消息含全部 needles。
+fn mutate_and_reject(
+    m: &Session,
+    code: &str,
+    needles: &[&str],
+    f: impl FnOnce(&mut Value),
+) -> FeaError {
+    let v = mutate_json(m, f);
+    let text = serde_json::to_string(&v).unwrap();
+    let e = Session::from_json_str(&text).err().unwrap_or_else(|| {
+        panic!("fromJSON unexpectedly accepted malformed snapshot (needles {needles:?})")
+    });
+    assert_eq!(e.code(), code, "unexpected error: {e}");
+    for n in needles {
+        assert!(
+            e.to_string().contains(n),
+            "error {e:?} should contain {n:?} (needles {needles:?})"
+        );
+    }
+    e
+}
+
+/// 构建 8 类受影响单元之一的已求解（1 步）模型。
+fn build_element_case(kind: &str) -> Session {
+    let mut m = match kind {
+        "FourNodeQuad" | "SSPquad" => {
+            let mut m = Session::new(2, 2).unwrap();
+            for (i, c) in [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+                .into_iter()
+                .enumerate()
+            {
+                m.add_node((i + 1) as i32, &c).unwrap();
+            }
+            m.fix_node(1, &[0, 1]).unwrap();
+            m.fix_node(2, &[1]).unwrap();
+            m.fix_node(4, &[0]).unwrap();
+            let mat = Box::new(ElasticIsotropic::new(1000.0, 0.3).unwrap());
+            if kind == "FourNodeQuad" {
+                m.add_four_node_quad([1, 2, 3, 4], 1.0, StressForm::PlaneStress, mat)
+                    .unwrap();
+            } else {
+                m.add_ssp_quad([1, 2, 3, 4], 1.0, StressForm::PlaneStress, mat)
+                    .unwrap();
+            }
+            let p = m.plain_pattern();
+            m.nodal_load(p, 3, vec![1.0, 0.5]).unwrap();
+            m
+        }
+        "Tri31" => {
+            let mut m = Session::new(2, 2).unwrap();
+            for (i, c) in [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]].into_iter().enumerate() {
+                m.add_node((i + 1) as i32, &c).unwrap();
+            }
+            m.fix_node(1, &[0, 1]).unwrap();
+            m.fix_node(2, &[1]).unwrap();
+            m.fix_node(3, &[0]).unwrap();
+            m.add_tri31(
+                [1, 2, 3],
+                1.0,
+                StressForm::PlaneStrain,
+                Box::new(ElasticIsotropic::new(1000.0, 0.25).unwrap()),
+            )
+            .unwrap();
+            let p = m.plain_pattern();
+            m.nodal_load(p, 2, vec![0.0, 1.0]).unwrap();
+            m.nodal_load(p, 3, vec![1.0, 0.0]).unwrap();
+            m
+        }
+        "Brick" | "SSPbrick" => {
+            let cube = [
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 1.0],
+                [1.0, 1.0, 1.0],
+                [0.0, 1.0, 1.0],
+            ];
+            let mut m = Session::new(3, 3).unwrap();
+            for (i, c) in cube.into_iter().enumerate() {
+                m.add_node((i + 1) as i32, &c).unwrap();
+            }
+            for tag in 1..=4 {
+                m.fix_node(tag, &[0, 1, 2]).unwrap();
+            }
+            let mat = Box::new(ElasticIsotropic::new(1000.0, 0.3).unwrap());
+            if kind == "Brick" {
+                m.add_brick([1, 2, 3, 4, 5, 6, 7, 8], mat).unwrap();
+            } else {
+                m.add_ssp_brick([1, 2, 3, 4, 5, 6, 7, 8], mat).unwrap();
+            }
+            let p = m.plain_pattern();
+            m.nodal_load(p, 8, vec![1.0, -2.0, 0.5]).unwrap();
+            m
+        }
+        "ShellMITC4" => {
+            let mut m = Session::new(3, 6).unwrap();
+            for (i, c) in [
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                m.add_node((i + 1) as i32, &c).unwrap();
+            }
+            m.fix_node(1, &[0, 1, 2, 3, 4, 5]).unwrap();
+            m.fix_node(4, &[0, 1, 2, 3, 4, 5]).unwrap();
+            m.add_shell_mitc4(
+                [1, 2, 3, 4],
+                feajs_api::ElasticMembranePlateSection::new(1000.0, 0.3, 0.2).unwrap(),
+            )
+            .unwrap();
+            let p = m.plain_pattern();
+            m.nodal_load(p, 2, vec![0.1, 0.0, 0.2, 0.0, 0.0, 0.05])
+                .unwrap();
+            m
+        }
+        "DispBeamColumn2D" | "ForceBeamColumn2D" => {
+            let sec = FiberSection2D::new(vec![
+                (1.0, 0.0, 1.0, Box::new(Elastic::new(1000.0).unwrap())),
+                (-1.0, 0.0, 1.0, Box::new(Elastic::new(1000.0).unwrap())),
+            ])
+            .unwrap();
+            let mut m = Session::new(2, 3).unwrap();
+            m.add_node(1, &[0.0, 0.0]).unwrap();
+            m.add_node(2, &[0.0, 3.0]).unwrap();
+            m.fix_node(1, &[0, 1, 2]).unwrap();
+            if kind == "DispBeamColumn2D" {
+                m.add_disp_beam2d(
+                    1,
+                    2,
+                    Box::new(sec),
+                    feajs_api::IntegrationRule::Legendre { points: 3 },
+                )
+                .unwrap();
+            } else {
+                m.add_force_beam2d(
+                    1,
+                    2,
+                    Box::new(sec),
+                    feajs_api::IntegrationRule::Lobatto { points: 3 },
+                    false,
+                )
+                .unwrap();
+            }
+            let p = m.plain_pattern();
+            m.nodal_load(p, 2, vec![0.2, -0.1, 0.05]).unwrap();
+            m
+        }
+        other => panic!("unknown element case {other}"),
+    };
+    let _ = run_one_newton(&mut m);
+    m
+}
+
+#[test]
+fn malformed_state_snapshots_are_rejected_at_from_json() {
+    // 8 种受影响单元：state.* 变长/定长数组空或短一位 → fromJSON 阶段直接 badArgs
+    type JsonMut = Box<dyn Fn(&mut Value)>;
+    let cases: Vec<(&str, JsonMut)> = vec![
+        (
+            "FourNodeQuad",
+            Box::new(|v| v["elements"][0]["state"]["strain"] = json!([])),
+        ),
+        (
+            "FourNodeQuad",
+            Box::new(|v| {
+                v["elements"][0]["state"]["resisting"]
+                    .as_array_mut()
+                    .unwrap()
+                    .pop();
+            }),
+        ),
+        (
+            "Tri31",
+            Box::new(|v| v["elements"][0]["state"]["resisting"] = json!([])),
+        ),
+        (
+            "SSPquad",
+            Box::new(|v| v["elements"][0]["state"]["cResisting"] = json!([])),
+        ),
+        (
+            "Brick",
+            Box::new(|v| v["elements"][0]["state"]["stress"] = json!([])),
+        ),
+        (
+            "SSPbrick",
+            Box::new(|v| v["elements"][0]["state"]["cStrain"] = json!([])),
+        ),
+        (
+            "ShellMITC4",
+            Box::new(|v| v["elements"][0]["state"]["resisting"] = json!([])),
+        ),
+        (
+            "DispBeamColumn2D",
+            Box::new(|v| v["elements"][0]["state"]["points"] = json!([])),
+        ),
+        (
+            "DispBeamColumn2D",
+            Box::new(|v| v["elements"][0]["state"]["sectionDeformations"] = json!([])),
+        ),
+        (
+            "ForceBeamColumn2D",
+            Box::new(|v| v["elements"][0]["state"]["sectionForces"] = json!([])),
+        ),
+        (
+            "ForceBeamColumn2D",
+            Box::new(|v| {
+                v["elements"][0]["state"]["cSectionDeformations"]
+                    .as_array_mut()
+                    .unwrap()
+                    .pop();
+            }),
+        ),
+    ];
+    for (kind, f) in cases {
+        let m = build_element_case(kind);
+        mutate_and_reject(&m, "badArgs", &["elements[0]", kind, "expected"], f);
+    }
+    // 精确长度/字段名（四节点四边形：4 GP × 3 分量 = 12）
+    let quad = build_element_case("FourNodeQuad");
+    mutate_and_reject(
+        &quad,
+        "badArgs",
+        &["FourNodeQuad strain", "expected 12 entries, got 0"],
+        |v| v["elements"][0]["state"]["strain"] = json!([]),
+    );
+    // 空数组/短一位不仅在 fromJSON 失败，且失败模型不可用于续算（无 trap 路径）
+    let bad = mutate_json(&quad, |v| {
+        v["elements"][0]["state"]["strain"] = json!([]);
+    });
+    assert!(
+        Session::from_json_str(&serde_json::to_string(&bad).unwrap()).is_err(),
+        "fromJSON itself must fail"
+    );
+}
+
+/// 二进制快照同样在 `from_binary`/`loadBinary` 重建阶段应用同一校验（不只是 JSON 路径）。
+#[test]
+fn malformed_binary_state_is_rejected_at_load_binary() {
+    let quad = build_element_case("FourNodeQuad");
+    let bin = quad.to_binary().unwrap();
+    let (header, mut records) = feajs_io::decode_snapshot(&bin).unwrap();
+    let mut mutated = false;
+    for rec in records.iter_mut() {
+        if rec.type_name == "FourNodeQuad" {
+            if let feajs_api::StateValue::Obj(pairs) = &mut rec.state {
+                if let Some((_, feajs_api::StateValue::Obj(st))) =
+                    pairs.iter_mut().find(|(k, _)| k == "state")
+                {
+                    if let Some((_, v)) = st.iter_mut().find(|(k, _)| k == "strain") {
+                        *v = feajs_api::StateValue::Arr(Vec::new());
+                        mutated = true;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        mutated,
+        "FourNodeQuad strain field present in binary payload"
+    );
+    let bad = feajs_io::encode_snapshot(&header, &records).unwrap();
+    let e = Session::from_binary(&bad)
+        .err()
+        .expect("from_binary must reject malformed state payload");
+    assert_eq!(e.code(), "badArgs");
+    assert!(e.to_string().contains("FourNodeQuad strain"), "{e}");
+
+    // Session 记录的 rayleighK0 越界 → from_binary badArgs（同一校验路径）
+    let mut t = build_sdof([0.1, 0.02, 0.01, 0.005]);
+    let _ = trans_step(
+        &mut t,
+        0.1,
+        TransientIntegrator::Newmark(Newmark::default()),
+        newton(),
+    );
+    let bin = t.to_binary().unwrap();
+    let (header, mut records) = feajs_io::decode_snapshot(&bin).unwrap();
+    let mut mutated = false;
+    for rec in records.iter_mut() {
+        if rec.type_name == "Session" {
+            if let feajs_api::StateValue::Obj(pairs) = &mut rec.state {
+                if let Some((_, v)) = pairs.iter_mut().find(|(k, _)| k == "rayleighK0") {
+                    *v = feajs_api::StateValue::Arr(vec![feajs_api::StateValue::Arr(vec![
+                        feajs_api::StateValue::int(999),
+                        feajs_api::StateValue::int(999),
+                        feajs_api::StateValue::num(1.0),
+                    ])]);
+                    mutated = true;
+                }
+            }
+        }
+    }
+    assert!(mutated, "Session rayleighK0 present in binary payload");
+    let bad = feajs_io::encode_snapshot(&header, &records).unwrap();
+    let e = Session::from_binary(&bad)
+        .err()
+        .expect("from_binary must reject out-of-bounds rayleighK0");
+    assert_eq!(e.code(), "badArgs");
+    assert!(e.to_string().contains("rayleighK0"), "{e}");
+    assert!(e.to_string().contains("out of bounds"), "{e}");
+}
+
+#[test]
+fn rayleigh_cache_bounds_and_trbdf2_history_are_validated_on_restore() {
+    // Newmark + Rayleigh：K0/Kc 缓存稀疏索引以 ndof 为上界
+    let integ = TransientIntegrator::Newmark(Newmark::default());
+    let mut m = build_sdof([0.1, 0.02, 0.01, 0.005]);
+    let _ = trans_step(&mut m, 0.1, integ, newton());
+    assert!(m.rayleigh_k0.is_some());
+    // kc 在成功步后置 None（下一步前按最新状态重装配）；直接注入缓存以验证恢复边界
+    m.rayleigh_kc = Some(vec![(0, 0, 1.0)]);
+    mutate_and_reject(
+        &m,
+        "badArgs",
+        &["rayleighK0", "out of bounds", "ndof"],
+        |v| v["rayleighK0"] = json!([[999, 999, 1.0]]),
+    );
+    mutate_and_reject(&m, "badArgs", &["rayleighKc", "out of bounds"], |v| {
+        v["rayleighKc"] = json!([[0, 999, 1.0]])
+    });
+    mutate_and_reject(&m, "badArgs", &["rayleighK0", "duplicate"], |v| {
+        v["rayleighK0"] = json!([[0, 0, 1.0], [0, 0, 2.0]])
+    });
+    mutate_and_reject(&m, "badArgs", &["rayleighK0"], |v| {
+        v["rayleighK0"] = json!([[-1, 0, 1.0]])
+    });
+    mutate_and_reject(&m, "badArgs", &["rayleighK0", "triplet"], |v| {
+        v["rayleighK0"] = json!([[0, 0]])
+    });
+
+    // TRBDF2：prevU/prevV 长度与奇偶/valid 组合
+    let ti = TransientIntegrator::Trbdf2(Trbdf2);
+    let mut t = build_sdof([0.0; 4]);
+    for _ in 0..2 {
+        let _ = trans_step(&mut t, 0.1, ti, newton());
+    }
+    assert!(t.trbdf2.valid);
+    let tv = mutate_json(&t, |_| {});
+    assert_eq!(tv["trbdf2"]["valid"], true);
+    assert!(tv["trbdf2"]["prevU"].as_array().unwrap().len() == 4);
+    mutate_and_reject(&t, "badArgs", &["trbdf2", "prevU", "requires"], |v| {
+        v["trbdf2"]["parity"] = json!(1);
+        v["trbdf2"]["prevU"] = json!([]);
+        v["trbdf2"]["prevV"] = json!([]);
+    });
+    mutate_and_reject(&t, "badArgs", &["trbdf2", "length mismatch"], |v| {
+        v["trbdf2"]["prevU"].as_array_mut().unwrap().pop();
+    });
+    mutate_and_reject(
+        &t,
+        "badArgs",
+        &["trbdf2", "must have 4 entries (ndof)"],
+        |v| {
+            v["trbdf2"]["prevU"].as_array_mut().unwrap().pop();
+            v["trbdf2"]["prevV"].as_array_mut().unwrap().pop();
+        },
+    );
+    mutate_and_reject(&t, "badArgs", &["trbdf2", "valid=false"], |v| {
+        v["trbdf2"]["valid"] = json!(false);
+    });
+    mutate_and_reject(&t, "badArgs", &["trbdf2", "parity"], |v| {
+        v["trbdf2"]["parity"] = json!(2);
+    });
+}
+
+#[test]
+fn node_and_pattern_state_validation_on_restore() {
+    let s = tiny_truss();
+    mutate_and_reject(&s, "badArgs", &["nodes[1]", "disp", "expected 2"], |v| {
+        v["nodes"][1]["disp"].as_array_mut().unwrap().pop();
+    });
+    mutate_and_reject(&s, "badArgs", &["nodes[0]", "coords", "expected 2"], |v| {
+        v["nodes"][0]["coords"].as_array_mut().unwrap().pop();
+    });
+    mutate_and_reject(&s, "badArgs", &["nodes[1]", "fixed", "expected 2"], |v| {
+        v["nodes"][1]["fixed"].as_array_mut().unwrap().pop();
+    });
+    mutate_and_reject(&s, "badArgs", &["nodes[1]", "vel", "expected 2"], |v| {
+        v["nodes"][1]["vel"].as_array_mut().unwrap().pop();
+    });
+    mutate_and_reject(
+        &s,
+        "badArgs",
+        &["patterns[0]", "values", "expected 2"],
+        |v| {
+            v["patterns"][0]["loads"][0]["values"]
+                .as_array_mut()
+                .unwrap()
+                .pop();
+        },
+    );
+    // 荷载引用不存在的节点 → fromJSON 阶段 notFound
+    mutate_and_reject(&s, "notFound", &["node", "999"], |v| {
+        v["patterns"][0]["loads"][0]["node"] = json!(999);
+    });
+}
+
+#[test]
+fn fiber_section_integration_point_parameters_are_verified_on_restore() {
+    for kind in ["DispBeamColumn2D", "ForceBeamColumn2D"] {
+        let m = build_element_case(kind);
+        let json = m.to_json_string().unwrap();
+        let parsed: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["elements"][0]["sections"].as_array().unwrap().len(),
+            3,
+            "{kind}: 3 integration points"
+        );
+
+        // 未修改快照：逐字节往返一致、继续求解与连续路径一致
+        let mut r = Session::from_json_str(&json).unwrap();
+        assert_eq!(r.to_json_string().unwrap(), json, "{kind}: exact roundtrip");
+        let mut cont = build_element_case(kind);
+        let sc = run_one_newton(&mut cont);
+        let sr = run_one_newton(&mut r);
+        let ac = model_snap(&mut cont, sc);
+        let ar = model_snap(&mut r, sr);
+        let d = snap_max_diff(&ac, &ar);
+        assert!(d <= 1e-12, "{kind}: continue diff {d:e}");
+        assert_eq!(ac.iters, ar.iters, "{kind}: iterations differ");
+
+        // 后续积分点几何/材料参数被篡改 → fromJSON 必须拒绝（不得静默丢弃）
+        let prefix = format!("{kind} snapshot sections[1]");
+        mutate_and_reject(&m, "badArgs", &[&prefix, "fibers[0].yRel"], |v| {
+            v["elements"][0]["sections"][1]["fibers"][0]["yRel"] = json!(0.75)
+        });
+        mutate_and_reject(&m, "badArgs", &[&prefix, "fibers[0].area"], |v| {
+            v["elements"][0]["sections"][1]["fibers"][0]["area"] = json!(2.5)
+        });
+        mutate_and_reject(&m, "badArgs", &[&prefix, "fibers[0].material.E"], |v| {
+            v["elements"][0]["sections"][1]["fibers"][0]["material"]["E"] = json!(2000.0)
+        });
+        mutate_and_reject(&m, "badArgs", &[&prefix, "length"], |v| {
+            v["elements"][0]["sections"][1]["fibers"]
+                .as_array_mut()
+                .unwrap()
+                .pop();
+        });
+        // 状态不同是允许的（仅参数必须与原型一致）
+        let with_state = mutate_json(&m, |v| {
+            v["elements"][0]["sections"][1]["fibers"][0]["material"]["state"]["commitStrain"] =
+                json!(0.001234);
+        });
+        let rs = Session::from_json_str(&serde_json::to_string(&with_state).unwrap()).unwrap();
+        let out: Value = serde_json::from_str(&rs.to_json_string().unwrap()).unwrap();
+        assert_eq!(
+            out["elements"][0]["sections"][1]["fibers"][0]["material"]["state"]["commitStrain"],
+            json!(0.001234),
+            "{kind}: later section state restored independently"
+        );
+    }
+}
+
+#[test]
+fn steel02_direction_state_must_be_enum_value() {
+    let mut m = Session::new(2, 2).unwrap();
+    m.add_node(1, &[0.0, 0.0]).unwrap();
+    m.add_node(2, &[1.0, 0.0]).unwrap();
+    m.fix_node(1, &[0, 1]).unwrap();
+    m.fix_node(2, &[1]).unwrap();
+    m.add_truss(
+        1,
+        2,
+        1.0,
+        Box::new(Steel02::new(10.0, 1000.0, 0.05, 15.0, 0.925, 0.15).unwrap()),
+    )
+    .unwrap();
+    let p = m.plain_pattern();
+    m.nodal_load(p, 2, vec![2.0, 0.0]).unwrap();
+    let _ = run_one_newton(&mut m);
+    let json = m.to_json_string().unwrap();
+    assert_eq!(
+        Session::from_json_str(&json)
+            .unwrap()
+            .to_json_string()
+            .unwrap(),
+        json,
+        "valid Steel02 snapshot roundtrip"
+    );
+    for bad in [257i64, -2, 2, 128, -129] {
+        mutate_and_reject(
+            &m,
+            "badArgs",
+            &[
+                "Steel02",
+                "commit",
+                "dir must be -1, 0 or 1",
+                &bad.to_string(),
+            ],
+            |v| v["elements"][0]["material"]["state"]["commit"]["dir"] = json!(bad),
+        );
+        mutate_and_reject(
+            &m,
+            "badArgs",
+            &[
+                "Steel02",
+                "trial",
+                "dir must be -1, 0 or 1",
+                &bad.to_string(),
+            ],
+            |v| v["elements"][0]["material"]["state"]["trial"]["dir"] = json!(bad),
+        );
+    }
+    mutate_and_reject(&m, "badArgs", &["Steel02", "dir"], |v| {
+        v["elements"][0]["material"]["state"]["trial"]["dir"] = json!(1.5)
+    });
+}
+
+#[test]
+fn unknown_json_fields_are_rejected_with_paths() {
+    let s = tiny_truss();
+    mutate_and_reject(&s, "badArgs", &["model snapshot", "extra"], |v| {
+        v["extra"] = json!(1);
+    });
+    mutate_and_reject(&s, "badArgs", &["nodes[0] (tag 1)", "extraNested"], |v| {
+        v["nodes"][0]["extraNested"] = json!(true);
+    });
+    mutate_and_reject(&s, "badArgs", &["elements[0]", "extraEl"], |v| {
+        v["elements"][0]["extraEl"] = json!(1);
+    });
+    mutate_and_reject(&s, "badArgs", &["elements[0]", "extraState"], |v| {
+        v["elements"][0]["state"]["extraState"] = json!(1);
+    });
+    mutate_and_reject(&s, "badArgs", &["extraMat"], |v| {
+        v["elements"][0]["material"]["extraMat"] = json!(1);
+    });
+    // 材料嵌套 state（Steel02: state.trial）未知键
+    let mut sm = Session::new(2, 2).unwrap();
+    sm.add_node(1, &[0.0, 0.0]).unwrap();
+    sm.add_node(2, &[1.0, 0.0]).unwrap();
+    sm.fix_node(1, &[0, 1]).unwrap();
+    sm.fix_node(2, &[1]).unwrap();
+    sm.add_truss(
+        1,
+        2,
+        1.0,
+        Box::new(Steel02::new(10.0, 1000.0, 0.05, 15.0, 0.925, 0.15).unwrap()),
+    )
+    .unwrap();
+    let sp = sm.plain_pattern();
+    sm.nodal_load(sp, 2, vec![1.0, 0.0]).unwrap();
+    let _ = run_one_newton(&mut sm);
+    mutate_and_reject(&sm, "badArgs", &["extraTrial"], |v| {
+        v["elements"][0]["material"]["state"]["trial"]["extraTrial"] = json!(1);
+    });
+    mutate_and_reject(&s, "badArgs", &["patterns[0]", "extraPat"], |v| {
+        v["patterns"][0]["extraPat"] = json!(1);
+    });
+    mutate_and_reject(&s, "badArgs", &["extraSeries"], |v| {
+        v["patterns"][0]["series"]["extraSeries"] = json!(1);
+    });
+    mutate_and_reject(&s, "badArgs", &["extraLoad"], |v| {
+        v["patterns"][0]["loads"][0]["extraLoad"] = json!(1);
+    });
+    mutate_and_reject(&s, "badArgs", &["extraRay"], |v| {
+        v["rayleigh"]["extraRay"] = json!(1);
+    });
+    mutate_and_reject(&s, "badArgs", &["extraTrb"], |v| {
+        v["trbdf2"]["extraTrb"] = json!(1);
+    });
+    // 纤维 / 截面 / 壳截面
+    let beam = build_element_case("DispBeamColumn2D");
+    mutate_and_reject(&beam, "badArgs", &["extraFiber"], |v| {
+        v["elements"][0]["sections"][0]["fibers"][0]["extraFiber"] = json!(1);
+    });
+    mutate_and_reject(&beam, "badArgs", &["extraSec"], |v| {
+        v["elements"][0]["sections"][0]["extraSec"] = json!(1);
+    });
+    let sh = build_element_case("ShellMITC4");
+    mutate_and_reject(&sh, "badArgs", &["extraPlate"], |v| {
+        v["elements"][0]["section"]["extraPlate"] = json!(1);
+    });
+    // 合法旧快照（无未知字段）仍通过
+    assert_eq!(
+        Session::from_json_str(&s.to_json_string().unwrap())
+            .unwrap()
+            .to_json_string()
+            .unwrap(),
+        s.to_json_string().unwrap()
+    );
 }

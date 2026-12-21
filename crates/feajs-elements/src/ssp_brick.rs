@@ -33,7 +33,7 @@ use feajs_core::{
 };
 
 use crate::hex8::{self, N_NODES};
-use crate::state_util::{check_type, read_fixed, state_tags};
+use crate::state_util::{check_type, read_fixed, read_vec_exact, state_tags};
 
 const N_DOF: usize = 24;
 const N_COMP: usize = 6;
@@ -1164,16 +1164,32 @@ impl Element for SspBrick {
     }
 
     fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        snapshot.check_known_keys(
+            "SSPbrick snapshot",
+            &["type", "tag", "nodes", "material", "state"],
+        )?;
         let mat = snapshot.req_obj("material")?;
         check_type(mat, self.material.type_name(), "SSPbrick material")?;
         self.material.restore_state(mat)?;
         let st = snapshot.req_obj("state")?;
+        st.check_known_keys(
+            "SSPbrick state",
+            &[
+                "strain",
+                "stress",
+                "resisting",
+                "cStrain",
+                "cStress",
+                "cResisting",
+            ],
+        )?;
+        let ndof = N_NODES * self.ndf;
         self.strain = read_fixed::<N_COMP>(st.req("strain")?, "SSPbrick strain")?;
         self.stress = read_fixed::<N_COMP>(st.req("stress")?, "SSPbrick stress")?;
-        self.resisting = st.req_f64_vec("resisting")?;
+        self.resisting = read_vec_exact(st.req("resisting")?, "SSPbrick resisting", ndof)?;
         self.c_strain = read_fixed::<N_COMP>(st.req("cStrain")?, "SSPbrick cStrain")?;
         self.c_stress = read_fixed::<N_COMP>(st.req("cStress")?, "SSPbrick cStress")?;
-        self.c_resisting = st.req_f64_vec("cResisting")?;
+        self.c_resisting = read_vec_exact(st.req("cResisting")?, "SSPbrick cResisting", ndof)?;
         Ok(())
     }
 }
