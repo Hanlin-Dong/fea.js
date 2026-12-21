@@ -317,6 +317,16 @@ a.run(1);
   Concrete04 峰前卸载切线、构造/校验、`FiberSection` `{kind}` 路径、JSON+二进制快照续算 max diff 0）；完整公式/
   参数/差异见 [`../specs/M7-03-materials-boucwen-concrete04.md`](../specs/M7-03-materials-boucwen-concrete04.md)。
 
+## 16b. `modal_damping.js` · 模态阻尼 `modalDamping`（M7-08）
+
+- **2-DOF 串链**（`k=100, m=1`；`ω1 = 6.180339887499`、`ω2 = 16.180339887499`）：模态隔离（初态 `u = φ1`、`ζ = [0.05, 0.37]`）`max|u−u_exact| = 6.862320e-5`、`max|q2| = 1.649e-14`；模态 2 隔离 `1.219334e-3 / max|q1| = 6.534e-14`；`O(dt²)` 误差 `1.611247e-4 / 4.028279e-5 / 1.007095e-5`（比值 `4.000 / 4.000`）。
+- **与 Rayleigh 2 参数等价**（`αM = 0.613049516849971`、`βK = 1.304951685e-4`）：max`|Δ(u,v,a,R_free)|` Newmark `8.881784e-16`、HHT(0.9) `1.442402e-12`、TRBDF2 `1.044498e-12`、GA(ρ∞=0.8) `2.160050e-12`、GA(ρ∞=1.0) `8.881784e-16`。
+- **四积分器衰减**（`ζ = [0.06, 0.03]`，1000 步）：`6.151534e-5 / 7.727971e-5 / 1.230521e-4 / 6.496207e-5`，`iterations ≤ 2`、`norms ≤ 7.4e-17`；`run(1)` 循环 vs `run(8)` 逐位 `0`。
+- **GA 首步**：`a0 = [0.005645531, 0.029134662]`（`C v0 = [1.943545e-1, −1.291347e-1]`），与独立 2×2 参考 `4.337e-19 / 1.110e-16 / 1.421e-14`；去掉 `C v0` 项 `a1` 差 `9.742e-2`；**反力**：`max|R_free − (K u + M a + C v)| = 1.077e-14`、`max|C v| = 1.796368`、固定端 `R[0] = −46.3994`。
+- **互斥 / 拒绝**：`rayleigh` ↔ `modalDamping` 后设置者生效（逐位一致）；`clearModalDamping()` 回默认无阻尼；模态生效期间 `toJSON`/`saveBinary` → `unimplemented`（消息含 `modal damping`），清除后 `toJSON` 逐位恢复、`saveBinary` 往返一致；`ExplicitDifference` → `badArgs`（`run(0)`/`run(1)`）；12 类错误码。
+- **悬臂梁**（一致质量 12 自由 dof，`ω1 = 1.111898e-1`、`ω2 = 6.976037e-1`）：四积分器 modal vs Rayleigh ≤ `4.05e-14`；**Steel01** 屈服后重新 `modalDamping`（`ω = √10`）vs `αM = 2ζ√10` 差 `0.000e0`。
+- 验证：`tests/js/m7_modal_damping.test.ts` 10 tests + Rust `m7_modal_damping.rs` 13；完整公式/限制见 [`../specs/M7-08-modal-damping.md`](../specs/M7-08-modal-damping.md)。
+
 ## 17. 这些数字怎么来的
 
 - `oracle/cases/L1_*.py`、`oracle/cases/M7_materials_*.py` 用 OpenSeesPy 3.8.0 建同一个模型 → `oracle/gen.py` 写出 `tests/golden/*.json`（仅开发机，不入发布物）。

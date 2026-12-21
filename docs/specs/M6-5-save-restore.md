@@ -8,6 +8,8 @@
 > **M7-07 更新（2026-12-22）**：`recorders` / `envelopes` 从「明确不支持」移入**支持**——JSON 顶层与二进制 `Session` 记录保存
 > `recorders[{spec,times,values}]` 与 `envelopes[{spec,count,max,maxTime,min,minTime,absMax,absMaxTime}]`，恢复后续算与连续运行逐字节一致；
 > 旧快照缺这两个字段按空列表兼容；`uniformExcitation` 与自定义/插件对象仍 `unimplemented`。详见
+
+> **M7-08 更新（2026-12-22）**：会话启用 `modalDamping`（模态阻尼，`C = M Φ diag(2 ζ_i ω_i) Φᵀ M`）期间，`toJSON()` / `toBinary()` / `saveBinary()` 明确拒绝 → `unimplemented`（消息含 `modal damping`）；`clearModalDamping()` 后恢复；模态基（`Φ`/`ω`）不序列化、不新增快照字段（version 1 schema 不变）。
 > [`docs/specs/M7-07-recorders-snapshot.md`](M7-07-recorders-snapshot.md)。
 
 ## 1. 目标与非目标
@@ -216,6 +218,7 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 ### 4.7 明确拒绝（`unimplemented`，消息含 `cannot serialize` 与对象名/`type_name`）
 
 - `uniformExcitations` 非空（`uniformExcitation(...)`）。
+- **`modalDamping` 生效**（`m.modalDamping({...})` / `Session::set_modal_damping`；`Session.modal_damping.is_some()`）→ 消息 `cannot serialize session with modal damping: modalDamping is not supported by save/restore (call clearModalDamping() before snapshot, then re-apply modalDamping after restore)`；`clearModalDamping()` 后恢复。
 - 非内置单轴/ND 材料、单元、截面、时间序列（`registerUniaxialMaterial` 的 JS 类、`loadWasmPlugin` 的 WASM 插件材料/单元、原生 dylib 插件材料、任何自定义 `impl Element/Section2D/TimeSeries`）。
 - 恢复跨进程/跨引擎后，用户需先重新注册同名 JS/插件材料，再加载快照？**不支持**：含插件/JS 材料的模型无法做快照（无状态字节协议）；请改用内置材料或自行保存外部状态。
 
@@ -296,6 +299,7 @@ interface Model {
 | 引用不存在的节点（元素或荷载） | `notFound` | `{kind:"node", tag}`；`Model.node/element` 缺失 → `{kind:"node"|"element", tag}`；记录器规格引用缺失节点/元素在恢复时按畸形快照 `badArgs` |
 | `time` 非有限等非有限输入 | `nonFinite` | 编码/恢复数值守卫（含记录器 `times` 非有限） |
 | `uniformExcitation` / 自定义（插件/JS）对象 | `unimplemented` | 消息以 `cannot serialize` 开头并指出对象；不静默丢状态（`recorders`/`envelopes` 自 M7-07 支持） |
+| `modalDamping`（模态阻尼，M7-08） | `unimplemented`（仅启用期间；`clearModalDamping()` 后恢复） | 消息含 `modal damping`；模态基（`Φ`/`ω`、`c_trip`）不序列化；不新增字段（version 1）；`set + clear` 后 `toJSON()` 与设置前逐位一致 |
 
 **trial / commit 语义**：每个材料的 `state` 同时保存 committed 与 trial（或 `*Strain` 与 `commitStrain`）；元素保存 trial 基本量/全局量、截面力/变形与对应 `c*` committed 字段；节点保存 `disp/vel/accel`（trial）与 `*Commit`。恢复后 `revert_to_last_commit()` 回到保存时的 committed 状态、`revert_to_start()` 回到元素/材料记录的状态，继续求解从 trial/committed 正确推进；Rust 测试覆盖「trial 未提交步保存 → 恢复 → revert/继续」与连续路径一致，JS 测试覆盖已提交多步 pushover + 时程中断续算。
 
@@ -303,7 +307,7 @@ interface Model {
 
 ## 7. 限制与已知行为
 
-- **不支持**：`uniformExcitation`；插件（原生 dylib / WASM）与 JS class 自定义材料/单元；自定义 `impl` 对象（未覆盖 `snapshot`）；跨版本迁移（仅 version 1）。`recorders` / `envelopes` 自 M7-07 起支持（见 §4.8）。
+- **不支持**：`uniformExcitation`；`modalDamping` 生效期间（M7-08，`clearModalDamping()` 后恢复）；插件（原生 dylib / WASM）与 JS class 自定义材料/单元；自定义 `impl` 对象（未覆盖 `snapshot`）；跨版本迁移（仅 version 1）。`recorders` / `envelopes` 自 M7-07 起支持（见 §4.8）。
 - **`eleLoad`**：不保留原始 `bodyForce/surfaceLoad` 规格，只保留已折算的等价节点荷载条目（与 `PlainPattern.loads` 既有语义一致，继续求解与冻结行为完全一致）。
 - **`UniformExcitation`**：明确 `unimplemented`；需要地面运动时请重建模型或改用等效节点荷载。
 - **求解配置**：不保存；恢复后需重新调用 `analysis(...)`（`dt`、`integrator`、`algorithm`、`solver` 等）。`ArcLength` 方向状态 `arcLengthPrevDu` 例外：作为模型级跨步状态随快照保存（M7-01 修订）；`MinUnbalDispNorm` 自适应步长状态不保存。旧快照缺 `arcLengthPrevDu` 字段按 `null` 恢复（峰后恢复首步方向未知，可能回弹，见 §2）。

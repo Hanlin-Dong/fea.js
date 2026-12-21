@@ -874,6 +874,35 @@ impl Model {
             .map_err(to_js_err)
     }
 
+    /// `m.modalDamping({ ratios: [[modeIndex, zeta], ...] })` — 模态阻尼（M7-08）
+    ///
+    /// `C = M Φ diag(2 ζ_i ω_i) Φᵀ M`：`Φ` / `ω` 取自**调用时刻**当前切线 `K` 与质量 `M` 的前
+    /// `max_mode+1` 阶 M-归一自由 dof 振型（与 `m.eigen()` 同源，只读不改模型状态；之后材料屈服 /
+    /// 模型改动**不自动更新**，需重新调用）。`ratios` = 非空 `[modeIndex, zeta]` 对数组：
+    /// - `modeIndex` 0-based 模态序号（非负整数，`< 自由 dof 数`）；同一 mode 不得重复；
+    /// - `zeta` ∈ `[0, 1)`（`0` 允许无阻尼；`>= 1` → `badArgs`）；NaN/±Inf → `nonFinite`。
+    ///
+    /// 与 `m.rayleigh(...)` **互斥**（后设置者生效：调用本方法清空 Rayleigh 4 项与 `K_0`/`K_c` 缓存；
+    /// 调用 `m.rayleigh(...)` 清空模态阻尼）。仅 `Newmark` / `HHT` / `TRBDF2` / `GeneralizedAlpha` 支持
+    /// （`ExplicitDifference` → `badArgs`，`run(0)` 也校验）；启用期间 `toJSON()` / `saveBinary()` →
+    /// `unimplemented`（先 `m.clearModalDamping()`）。未知键 / `ratios` 缺失或非法 → `badArgs`；
+    /// `K` 非正定 / `M` 全零 / 特征值不足 / 无自由 dof → `badArgs`；`rigidDiaphragm` → `unimplemented`。
+    #[wasm_bindgen(js_name = modalDamping)]
+    pub fn modal_damping(&self, opts: JsValue) -> Result<(), JsValue> {
+        let ratios = parse_modal_damping_ratios(&opts).map_err(to_js_err)?;
+        self.inner
+            .borrow_mut()
+            .set_modal_damping(&ratios)
+            .map_err(to_js_err)
+    }
+
+    /// `m.clearModalDamping()` — 清除模态阻尼（M7-08）：回到默认（无阻尼 / 可再用 `m.rayleigh(...)`）；
+    /// 清除后快照 `toJSON()` / `saveBinary()` 恢复可用。
+    #[wasm_bindgen(js_name = clearModalDamping)]
+    pub fn clear_modal_damping(&self) {
+        self.inner.borrow_mut().clear_modal_damping();
+    }
+
     /// `m.uniformExcitation({ direction, series }) → void`（M3-03 地震动激励）
     ///
     /// `direction`：`1..=ndm`（1 = x 向平动 …）或平动 dof 名 `"ux"`/`"uy"`/`"uz"`；
@@ -5007,6 +5036,80 @@ pub(crate) fn single_dof(v: &JsValue, ndm: usize, ndf: usize) -> Result<usize, F
 // ---------------------------------------------------------------------------
 // 非线性算法对象（M2-02）：NewtonRaphson / ModifiedNewton
 // ---------------------------------------------------------------------------
+
+/// 解析 `m.modalDamping(opts)` 的选项对象（M7-08）：`{ ratios: [[modeIndex, zeta], ...] }`。
+///
+/// - 必须是普通对象（`null`/`undefined`/数组/原始值 → `badArgs`）；未知键 → `badArgs`（仅 `ratios`）；
+/// - `ratios` 必填（`null`/`undefined` 视同缺失 → `badArgs`）：非空 `Array`，每项为长度 2 的 `Array`
+///   `[modeIndex, zeta]`；
+/// - `modeIndex`：非负整数（`< 自由 dof 数` 由 Rust 校验）；非数/负数/小数 → `badArgs`；非有限 → `nonFinite`；
+/// - `zeta`：数（`0 <= zeta < 1` 与重复 mode 由 Rust 校验）；非数 → `badArgs`；非有限 → `nonFinite`。
+fn parse_modal_damping_ratios(v: &JsValue) -> Result<Vec<(usize, f64)>, FeaError> {
+    if v.is_null() || v.is_undefined() || !v.is_object() || js_sys::Array::is_array(v) {
+        return Err(FeaError::bad_args(
+            "modalDamping: options must be an object { ratios: [[modeIndex, zeta], ...] }",
+        ));
+    }
+    check_opts_keys(v, "modalDamping", &["ratios"])?;
+    let ratios_js = get_prop(v, "ratios").ok_or_else(|| {
+        FeaError::bad_args(
+            "modalDamping: missing option \"ratios\" (non-empty array of [modeIndex, zeta] pairs)",
+        )
+    })?;
+    if !js_sys::Array::is_array(&ratios_js) {
+        return Err(FeaError::bad_args(
+            "modalDamping: option \"ratios\" must be an array of [modeIndex, zeta] pairs",
+        ));
+    }
+    let arr = js_sys::Array::from(&ratios_js);
+    if arr.length() == 0 {
+        return Err(FeaError::bad_args(
+            "modalDamping: ratios must be non-empty (at least one [modeIndex, zeta] pair)",
+        ));
+    }
+    let mut out: Vec<(usize, f64)> = Vec::with_capacity(arr.length() as usize);
+    for (i, item) in arr.iter().enumerate() {
+        if !js_sys::Array::is_array(&item) {
+            return Err(FeaError::bad_args(format!(
+                "modalDamping: ratios[{i}] must be a [modeIndex, zeta] pair (array of length 2)"
+            )));
+        }
+        let pair = js_sys::Array::from(&item);
+        if pair.length() != 2 {
+            return Err(FeaError::bad_args(format!(
+                "modalDamping: ratios[{i}] must be a [modeIndex, zeta] pair (length 2, got {})",
+                pair.length()
+            )));
+        }
+        let mode_f = pair.get(0).as_f64().ok_or_else(|| {
+            FeaError::bad_args(format!(
+                "modalDamping: ratios[{i}][0] (mode index) must be a non-negative integer"
+            ))
+        })?;
+        if !mode_f.is_finite() {
+            return Err(FeaError::NonFinite(format!(
+                "modalDamping: ratios[{i}][0] (mode index) = {mode_f}"
+            )));
+        }
+        if mode_f.fract() != 0.0 || mode_f < 0.0 || mode_f > 1e15 {
+            return Err(FeaError::bad_args(format!(
+                "modalDamping: ratios[{i}][0] (mode index) must be a non-negative integer, got {mode_f}"
+            )));
+        }
+        let zeta = pair.get(1).as_f64().ok_or_else(|| {
+            FeaError::bad_args(format!(
+                "modalDamping: ratios[{i}][1] (zeta) must be a number"
+            ))
+        })?;
+        if !zeta.is_finite() {
+            return Err(FeaError::NonFinite(format!(
+                "modalDamping: ratios[{i}][1] (zeta) = {zeta}"
+            )));
+        }
+        out.push((mode_f as usize, zeta));
+    }
+    Ok(out)
+}
 
 /// 解析 `m.responseSpectrum(opts)` 的选项对象（M7-06）：
 /// `{ spectrum: [[T, Sa], ...], direction, numModes?, combine?: "SRSS"|"CQC", damping? }`。

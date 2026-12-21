@@ -6,10 +6,11 @@
 
 use feajs_analysis::{
     assemble_mass_matrix, assemble_tangent, run_arc_length_step, run_disp_ctrl_step,
-    run_min_unbal_step, run_newton_step, run_static_step, solve_eigen, solve_response_spectrum,
-    validate_arc_length_algorithm, validate_nonlinear_algorithm, Algorithm, DampingK, EigenResult,
-    Hht, Integrator, Newmark, Rayleigh, ResponseSpectrumOptions, ResponseSpectrumResult, RunStats,
-    TransientContext, TransientIntegrator, Trbdf2State,
+    run_min_unbal_step, run_newton_step, run_static_step, solve_eigen, solve_modal_damping,
+    solve_response_spectrum, validate_arc_length_algorithm, validate_nonlinear_algorithm,
+    Algorithm, DampingK, EigenResult, Hht, Integrator, ModalDamping, Newmark, Rayleigh,
+    ResponseSpectrumOptions, ResponseSpectrumResult, RunStats, TransientContext,
+    TransientIntegrator, Trbdf2State,
 };
 use feajs_core::{
     Domain, ElemCtx, Element, FeaError, FxHashMap, Linear, NDMaterial, Params, Registry, Section2D,
@@ -396,6 +397,11 @@ pub struct Session {
     /// Rayleigh `betaKcomm` 的 `K_c` 缓存（M3-05）：上一收敛步（或段首）切线；`None` = 步前装配。
     /// 每成功时程步后刷新；`set_rayleigh` / `set_rayleigh_full` 重置。
     pub rayleigh_kc: Option<Vec<(usize, usize, f64)>>,
+    /// 模态阻尼（M7-08）：`C = M Φ diag(2 ζ_i ω_i) Φᵀ M`（按振型阻尼比，`Φ`/`ω` 取自调用
+    /// `set_modal_damping` 时刻的切线 `K` 与质量 `M`；不自动更新）。`None` = 未启用（默认，走既有
+    /// Rayleigh 路径）。与 Rayleigh **互斥**：`set_modal_damping` 清空 Rayleigh，`set_rayleigh[_full]`
+    /// 清空模态阻尼（后设置者生效）；启用期间 `toJSON()` / `saveBinary()` 快照 → `unimplemented`。
+    pub modal_damping: Option<ModalDamping>,
     /// 实例级材料注册表（M6-01）：`new` 默认装入全部内置材料；可经 `registry_mut` 追加/替换。
     pub registry: Registry,
     /// ArcLength 跨步方向延续（M7-01）：上一步收敛的位移增量（自由 dof 缩减向量）。
@@ -428,6 +434,7 @@ impl Session {
             trbdf2: Trbdf2State::default(),
             rayleigh_k0: None,
             rayleigh_kc: None,
+            modal_damping: None,
             registry,
             arc_length_prev_du: None,
             min_unbal_state: None,
@@ -1532,6 +1539,8 @@ impl Session {
     /// 设置 Rayleigh 阻尼 4 项（M3-05）：`C = alphaM·M + betaK·K_t + betaKinit·K_0 + betaKcomm·K_c`。
     /// `K_t` = 当前切线刚度；`K_0` = 下一次时程运行段首切线（由 `run_transient_integrator*` 装配）；
     /// `K_c` = 段首 / 上一收敛步切线。4 项须有限且 `≥ 0`。
+    ///
+    /// M7-08：设置 Rayleigh 同时**清空模态阻尼**（`modal_damping = None`；二者互斥，后设置者生效）。
     pub fn set_rayleigh_full(
         &mut self,
         alpha_m: f64,
@@ -1544,7 +1553,40 @@ impl Session {
         // 新阻尼配置 → 开启新段：K_0 / K_c 在下一时程步前按当前已提交状态重新装配
         self.rayleigh_k0 = None;
         self.rayleigh_kc = None;
+        // 模态阻尼与 Rayleigh 互斥：后设置者生效
+        self.modal_damping = None;
         Ok(())
+    }
+
+    /// 设置模态阻尼（M7-08）：`C = M Φ diag(2 ζ_i ω_i) Φᵀ M`，`Φ` 为当前切线 `K` 与质量 `M` 的
+    /// 前 `max_mode+1` 阶 M-归一自由 dof 振型（与 [`Session::eigen`] 完全同源：只读克隆域装配，
+    /// 不 commit、不改 `time`/位移/`toJSON()`）；`ratios` = `(mode_index, zeta)` 对（mode 0-based）。
+    ///
+    /// 校验：`ratios` 非空；`0 <= ζ < 1` 且有限（范围 → `badArgs`，非有限 → `nonFinite`）；重复 mode
+    /// → `badArgs`；`mode < n_free`（否则 `badArgs`）；`K` 非正定 / `M` 全零 / 正特征值不足 / 无自由
+    /// dof → `badArgs`（`eigen` 同源）；`rigidDiaphragm` → `unimplemented`。
+    ///
+    /// 设置成功后**清空 Rayleigh**（`rayleigh = 默认 0`、`K_0`/`K_c` 缓存清空）——与 Rayleigh 互斥，
+    /// 后设置者生效。仅 `Newmark` / `HHT` / `TRBDF2` / `GeneralizedAlpha` 支持（`ExplicitDifference`
+    /// → `badArgs`）；启用期间快照 `toJSON()` / `saveBinary()` → `unimplemented`。
+    pub fn set_modal_damping(&mut self, ratios: &[(usize, f64)]) -> Result<(), FeaError> {
+        let md = solve_modal_damping(&self.domain, ratios)?;
+        self.modal_damping = Some(md);
+        // 模态阻尼与 Rayleigh 互斥：后设置者生效（清空 Rayleigh 4 项与 K_0/K_c 缓存）
+        self.rayleigh = Rayleigh::default();
+        self.rayleigh_k0 = None;
+        self.rayleigh_kc = None;
+        Ok(())
+    }
+
+    /// 清除模态阻尼（M7-08）：回到默认（无阻尼 / 可再用 `set_rayleigh[_full]`）。清除后快照恢复可用。
+    pub fn clear_modal_damping(&mut self) {
+        self.modal_damping = None;
+    }
+
+    /// 当前模态阻尼（只读视图；`None` = 未启用）。
+    pub fn modal_damping(&self) -> Option<&ModalDamping> {
+        self.modal_damping.as_ref()
     }
 
     /// 动力时程：连续 `steps` 步 Newmark（每步 `dt`），算法 `algorithm`。
@@ -1639,6 +1681,14 @@ impl Session {
             }
             TransientIntegrator::ExplicitDifference(_) => {}
         }
+        // M7-08：ExplicitDifference 不支持模态阻尼（`run(0)` 也校验 → `badArgs`）。
+        if self.modal_damping.is_some()
+            && matches!(integrator, TransientIntegrator::ExplicitDifference(_))
+        {
+            return Err(FeaError::bad_args(
+                "ExplicitDifference does not support modal damping (use Newmark / HHT / TRBDF2 / GeneralizedAlpha, or clearModalDamping)",
+            ));
+        }
         // M7-05 审查修订：`run(0)` 与 `run(n)` 一致先检查 rigidDiaphragm（三种积分器均 `unimplemented`）。
         if !self.domain.diaphragms.is_empty() {
             return Err(FeaError::Unimplemented(
@@ -1655,6 +1705,10 @@ impl Session {
             return Ok(());
         }
         let d = self.rayleigh;
+        // M7-08 模态阻尼：一次性克隆（`run(1)` 循环与 `run(n)` 等价；算子常量、无跨步缓存），
+        // 与 `self` 的可变借用（domain/time/trbdf2/recorders）解耦供闭包使用。
+        let modal = self.modal_damping.clone();
+        let md = modal.as_ref();
         // K_0 = 段首切线（betaKinit）；K_c = 上一收敛步切线（betaKcomm）——仅系数非 0 时装配。
         // 两者缓存在 `Session` 上：`a.run(1)` 循环与一次 `a.run(n)` 等价；`set_rayleigh*` 重置。
         // 流程：缺的缓存在「未推进任何步」的已提交状态上先补齐（同一状态只需一次装配）→ 取到局部
@@ -1724,7 +1778,17 @@ impl Session {
                             k0: k0.as_deref(),
                             kc: kc.as_deref(),
                         };
-                        ctx.run_newmark(&mut self.domain, &p_new, solver, dt, nm, d, dk, algorithm)?
+                        ctx.run_newmark(
+                            &mut self.domain,
+                            &p_new,
+                            solver,
+                            dt,
+                            nm,
+                            d,
+                            md,
+                            dk,
+                            algorithm,
+                        )?
                     }
                     TransientIntegrator::Hht(h) => {
                         let dk = DampingK {
@@ -1745,6 +1809,7 @@ impl Session {
                                 dt,
                                 nm,
                                 d,
+                                md,
                                 dk,
                                 algorithm,
                             )?
@@ -1766,6 +1831,7 @@ impl Session {
                                 dt,
                                 h,
                                 d,
+                                md,
                                 dk,
                                 algorithm,
                             )?
@@ -1781,7 +1847,16 @@ impl Session {
                             kc: kc.as_deref(),
                         };
                         let s = if self.trbdf2.parity == 0 {
-                            ctx.run_tr_trap(&mut self.domain, &p_new, solver, dt, d, dk, algorithm)?
+                            ctx.run_tr_trap(
+                                &mut self.domain,
+                                &p_new,
+                                solver,
+                                dt,
+                                d,
+                                md,
+                                dk,
+                                algorithm,
+                            )?
                         } else {
                             ctx.run_tr_bdf2(
                                 &mut self.domain,
@@ -1789,6 +1864,7 @@ impl Session {
                                 solver,
                                 dt,
                                 d,
+                                md,
                                 dk,
                                 &self.trbdf2.prev_u,
                                 &self.trbdf2.prev_v,
@@ -1821,6 +1897,7 @@ impl Session {
                             t_old,
                             ga,
                             d,
+                            md,
                             dk,
                             algorithm,
                         )?
@@ -1841,6 +1918,7 @@ impl Session {
                             &p_old,
                             dt,
                             d,
+                            md,
                             algorithm,
                         )?
                     }

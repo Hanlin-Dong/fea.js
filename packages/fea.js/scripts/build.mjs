@@ -941,6 +941,10 @@ export declare class Model {
   analysis(kind: "static", opts?: { solver?: SolverName; integrator?: LoadControl | DisplacementControl | ArcLength | MinUnbalDispNorm; algorithm?: Linear | NewtonRaphson | ModifiedNewton | NewtonLineSearch | Broyden | BFGS | KrylovNewton }): Analysis;
   analysis(kind: "transient", opts: { dt: number; solver?: SolverName; integrator?: Newmark | HHT | TRBDF2 | GeneralizedAlpha | ExplicitDifference; algorithm?: Linear | NewtonRaphson | ModifiedNewton }): Analysis;
   rayleigh(opts: { alphaM?: number; betaK?: number; betaKinit?: number; betaKcomm?: number }): void;
+  /** 模态阻尼（M7-08）：C = M Φ diag(2 ζ_i ω_i) Φᵀ M（Φ/ω 取自调用时刻切线 K 与质量 M 的 M-归一振型，不自动更新）。与 rayleigh 互斥（后设置者生效）；仅 Newmark/HHT/TRBDF2/GeneralizedAlpha；ExplicitDifference → FeaError("badArgs")；启用期间 toJSON()/saveBinary() → FeaError("unimplemented")。 */
+  modalDamping(opts: { ratios: [number, number][] }): void;
+  /** 清除模态阻尼（回到默认无阻尼；快照恢复可用）。 */
+  clearModalDamping(): void;
   /** 特征值 / 模态分析：自由 dof 上 K φ = λ M φ（当前切线刚度 K + 节点/单元质量 M；不修改模型状态）。 */
   eigen(numModes?: number | { numModes?: number }): EigenResult;
   /** 反应谱分析（基于 eigen 模态 + 设计反应谱 Sa(T) 分段线性插值 + SRSS/CQC 组合；不修改模型状态）。 */

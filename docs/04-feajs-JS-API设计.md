@@ -37,7 +37,7 @@ import { Model, Elastic, Truss } from "fea.js";
 
 | 类 | 构造 | 方法（v0.1） |
 |---|---|---|
-| `Model` | `new Model({ ndm: 1\|2\|3, ndf })` | `addNode(tag, ...coords) → Node` · `addElement(el) → el` · `rigidDiaphragm({ direction, master, nodes })`（静力）· `plainPattern(series?) → PlainPattern` · `addPattern(p)` · `analysis(type, cfg?) → Analysis` · `eigen(numModes?) → EigenResult` · `responseSpectrum(opts) → ResponseSpectrumResult` · `rayleigh(opts)` · `loadConst()` · `setTime(t)` · `reactions() → Float64Array` · `systemMatrix(opts?)` · `recorder(opts) → Recorder` · `toJSON() → string` · `Model.fromJSON(json) → Model` · `saveBinary() → Uint8Array` · `Model.loadBinary(bytes) → Model` · `node(tag) → Node` · `element(tag) → ElementRef` · `log()` · `dispose()` |
+| `Model` | `new Model({ ndm: 1\|2\|3, ndf })` | `addNode(tag, ...coords) → Node` · `addElement(el) → el` · `rigidDiaphragm({ direction, master, nodes })`（静力）· `plainPattern(series?) → PlainPattern` · `addPattern(p)` · `analysis(type, cfg?) → Analysis` · `eigen(numModes?) → EigenResult` · `responseSpectrum(opts) → ResponseSpectrumResult` · `rayleigh(opts)` · `modalDamping({ ratios: [[mode, zeta], ...] })` · `clearModalDamping()` · `loadConst()` · `setTime(t)` · `reactions() → Float64Array` · `systemMatrix(opts?)` · `recorder(opts) → Recorder` · `toJSON() → string` · `Model.fromJSON(json) → Model` · `saveBinary() → Uint8Array` · `Model.loadBinary(bytes) → Model` · `node(tag) → Node` · `element(tag) → ElementRef` · `log()` · `dispose()` |
 | `Analysis` | 由 `m.analysis()` 返回 | `run(n, {onStep}?) → Result` · `iterations() → number[]` · `testNorms() → number[]` · `time` · `loadFactor` |
 | `Result` | 由 `run()` 返回 | `{ ok: true, steps: n, iterations: number[], time: number }` |
 
@@ -233,6 +233,8 @@ const accel = new Float64Array(2000);                 // 一开始可以放解�
 const gm = new Path({ dt: 0.02, values: accel });
 m.addPattern(new UniformExcitation({ direction: "ux", series: gm }));
 m.rayleigh({ alphaM: 0.01, betaK: 0.001 });
+// 或按振型给阻尼比（与 rayleigh 互斥、后设置者生效）：
+// m.modalDamping({ ratios: [[0, 0.05], [1, 0.02]] });
 
 const a = m.analysis("transient", { integrator: new Newmark({ gamma: 0.5, beta: 0.25 }) });
 for (let i = 0; i < 500; i++) a.run(1);
@@ -283,6 +285,7 @@ console.log(n3.disp()[0], n3.accel()[0]);
 | `ops.eleForce(1)` | `el.force()` |
 | `ops.printA('-ret')` | `m.systemMatrix()` |
 | `ops.eigen(n)` | `m.eigen(n)` → `{ numModes, eigenvalues, frequencies, periods, modeShapes }`（当前切线 `K` + 质量 `M`；M-归一振型） |
+| `ops.modalDamping(...)`（概念对应） | `m.modalDamping({ ratios: [[mode, zeta], ...] })`（`C = M Φ diag(2 ζ_i ω_i) Φᵀ M`；`Φ`/`ω` 取自调用时刻切线 `K` + 质量 `M`，与 `eigen` 同源只读；`mode` 0-based、`0 ≤ ζ < 1`、重复 mode 拒绝；与 `rayleigh` 互斥、后设置者生效；`ExplicitDifference` → `badArgs`；模态生效期间快照 `toJSON()`/`saveBinary()` → `unimplemented`）；`m.clearModalDamping()` 清除 |
 | `ops.responseSpectrumAnalysis(...)`（概念对应） | `m.responseSpectrum({ spectrum: [[T,Sa],...], direction, numModes?, combine?: "SRSS"\|"CQC", damping? })` → `{ numModes, direction, combine, damping, totalMass, modes[], combined{ displacements, baseShear, massRatioSum, combine }, modeCorrelation }`（单方向 0-based `direction`；仅 SRSS/CQC 位移+基底剪力；clean-room 公式，不兼容 OpenSees 命令语法） |
 
 ---

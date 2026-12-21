@@ -24,6 +24,8 @@ const m = new Model({ ndm: 2, ndf: 2 });
 | `plainPattern(series?)` | `PlainPattern` | 新建一个 Plain 荷载模式；`series` 可选 `new LinearSeries({factor?})`（默认）/ `new ConstantSeries({factor?})` / `new Path({...})` / `new Trig({...})`；`PlainPattern` 有 `nodalLoad(node, opts)` 与 `eleLoad(el, opts)`（连续体体/边/面荷载，2D 用 `edge`、3D 用 `face`，二者同义互斥） |
 | `analysis(kind, opts?)` | `Analysis` | `kind`：`"static"`（`opts = { solver?, integrator?, algorithm? }`）或 `"transient"`（`opts = { dt, solver?, integrator?: Newmark | HHT | TRBDF2, algorithm? }`，M3-01/M3-05）；见 [api-analysis](api-analysis.md) |
 | `rayleigh(opts)` | `void` | Rayleigh 阻尼 `C = alphaM·M + betaK·K_t + betaKinit·K_0 + betaKcomm·K_c`（M3-01/M3-05；`K_t` 当前切线、`K_0` 段首切线、`K_c` 上一收敛步切线）。`{ alphaM?, betaK?, betaKinit?, betaKcomm? }` 均缺省 0、须 `≥ 0`（负 → `badArgs`，非有限 → `nonFinite`）；每次调用重置 `K_0`/`K_c`；未知键 → `badArgs` |
+| `modalDamping(opts)` | `void` | 模态阻尼（**M7-08**）：`{ ratios: [[modeIndex, zeta], ...] }` → `C_modal = M Φ diag(2 ζ_i ω_i) Φᵀ M`（自由 dof 子空间；`Φ`/`ω` 取自**调用时刻**切线 `K` 与质量 `M` 的前 `max_mode+1` 阶 M-归一振型，与 `eigen` 同源只读）。`ratios` 非空、`mode` 0-based 整数、重复 mode 拒绝、`0 ≤ ζ < 1`、`mode < n_free`；`K` 非 SPD / `M` 全零 / 无自由 dof → `badArgs`；`rigidDiaphragm` → `unimplemented`；未知键/非对象/非法 pair → `badArgs`，`ζ`/mode 非有限 → `nonFinite`。成功后**清空 Rayleigh 4 项与 `K_0`/`K_c`**（互斥、后设置者生效）；仅 `Newmark`/`HHT`/`TRBDF2`/`GeneralizedAlpha` 支持（`ExplicitDifference` → `badArgs`，`run(0)` 也校验）；启用期间 `toJSON()`/`saveBinary()` → `unimplemented`（消息含 `modal damping`）；`C_modal` 稠密 `O(n_free²)` → 小-中模型 |
+| `clearModalDamping()` | `void` | 清除模态阻尼，回到默认无阻尼（快照、显式积分器恢复可用） |
 | `uniformExcitation(opts)` | `void` | 地震动激励（M3-03）：`{ direction, series }`；`direction` = `1..ndm`（1 = x）或平动 dof 名 `"ux"`/`"uy"`/`"uz"`；`series` = `LinearSeries`/`ConstantSeries`/`Path`/`Trig`（其 `factor_at(t)` 即地面加速度 `a_g(t)`）；等效荷载 `P_eff(t) = −a_g(t)·(M·r_dir)`。可多次调用叠加；未知键/越界 → `badArgs` |
 | `loadConst(opts?)` | `void` | 冻结**调用时已存在**的 Plain / UniformExcitation 模式（M3-03）：`loadConst()` 按当前 `time` 冻结、`time` 不变；`loadConst({ time })` 冻结后把 `time` 设为它。之后这些模式荷载不随 `t` 变（`dP/dt = 0`），`time` 仍可推进；之后新增的模式不冻结 |
 | `setTime(t)` | `void` | 直接设 `time = t`（M3-03）；不改变已冻结的荷载 |
@@ -150,7 +152,7 @@ res.modeShapes[0];               // Float64Array(节点数 × ndf)，固定 dof 
   （无自由 dof）/ `numModes = 0` / 超过自由 dof 数 / `M` 全零 / `M` 奇异导致可用正特征值不足 → `badArgs`；
   `rigidDiaphragm` 非空 → `unimplemented`；`numModes` 非有限 → `nonFinite`；未知选项键 / 非整数 / 负值 → `badArgs`。
 - 限制：稠密 `O(n³)`（`n` = 自由 dof 数，`n ≤ 300` 可接受）；`M` 半正定（如集中质量梁转动 dof 无质量）时只返回
-  有效正特征值对应模态，请求过多 → `badArgs`；无 `rigidDiaphragm` 投影；`modalDamping`（后续 backlog）；
+  有效正特征值对应模态，请求过多 → `badArgs`；无 `rigidDiaphragm` 投影；按振型阻尼见上 `m.modalDamping`；
   反应谱分析见下节 `m.responseSpectrum(opts)`。
 
 ```js
@@ -218,7 +220,7 @@ res.modeCorrelation;             // number[][]：CQC 为 ρ 矩阵；SRSS 为单
   可用正特征值不足（集中质量模型请求模态过多，包括默认 `numModes=min(n_free,6)` 可能触发）→ `badArgs`、
   `rigidDiaphragm` → `unimplemented`；结果溢出为非有限 → `nonFinite`。
 - **限制**：仅线弹性当前切线 `K`（与 `eigen` 相同）；继承 `eigen` 限制（`K` SPD、稠密 `O(n³)`、无隔板投影、`M` 半正定/正特征值受限）；
-  仅单方向 / 单点影响向量（无双向/扭转组合、无多点激励）；CQC 仅单一等阻尼 ζ（`modalDamping` 后续）；
+  仅单方向 / 单点影响向量（无双向/扭转组合、无多点激励）；CQC 仅单一等阻尼 ζ；
   仅组合位移逐分量与基底剪力（不组合内力/层间位移）；无 OpenSees `responseSpectrumAnalysis` 对拍（按教材公式 clean-room）。
 
 ```js

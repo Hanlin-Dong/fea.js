@@ -35,6 +35,7 @@
 | `arc_length_pushover.js` | 弧长法 pushover：`ArcLength({ step })` 越过 Concrete01 软化峰值（`t` 先升后降）+ 位移控制对照 + `MinUnbalDispNorm` 自适应 `Δλ` |
 | `advanced_algorithms.js` | 收敛算法对照：Concrete01 软化下 `NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton` vs `NewtonRaphson`；BoucWen 大应变 `KrylovNewton` 9 次 < Newton 10 次（`maxIter=9` 回滚）；`ArcLength` 仅支持 `NewtonRaphson`/`ModifiedNewton`（2-DOF 约束误差 ≤`1e-12`） |
 | `modal_analysis.js` | 模态分析：`m.eigen(3)` 悬臂梁前 3 阶频率 / 振型（Euler–Bernoulli 对照、残差/正交性）+ 屈服前后切线频率变化 |
+| `modal_damping.js` | 模态阻尼 `m.modalDamping({ ratios })`：`C = M Φ diag(2 ζ_i ω_i) Φᵀ M`；2-DOF 解析隔离/衰减/O(dt²)、与 Rayleigh 等价（四积分器）、GA 首步 `a0` 与反力、互斥/快照拒绝/显式拒绝、悬臂梁一致质量、Steel01 屈服后重新定基 |
 
 ## 示例 A：`Steel01` 单杆拉伸 + Newton 迭代
 

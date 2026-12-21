@@ -247,7 +247,9 @@ const r = a.run(1);      // 1 步：t += dt
 | `new GeneralizedAlpha({ rhoInf?, alphaM?, alphaF?, gamma?, beta? })` | 广义-α（Chung–Hulbert 1993）。默认 `rhoInf = 1`（`alphaM = alphaF = 0.5, gamma = 0.5, beta = 0.25`，线性问题等价于 `Newmark(0.5, 0.25)`，非线性不等价）；`rhoInf ∈ [0, 1]` → `α_m = (2ρ−1)/(ρ+1)`、`α_f = ρ/(ρ+1)`、`γ = 1/2 − α_m + α_f`、`β = (1 − α_m + α_f)²/4`；或成对给 `alphaM ∈ [-1, 0.5]`、`alphaF ∈ [0, 0.5]`、`alphaM ≤ alphaF`（与 `rhoInf` 同给 → `badArgs`；getter `rhoInf` 反推 `(1+alphaM)/(2−alphaM)` 且校验一致；仅给 `gamma/beta` 时 `rhoInf=1`）；显式 `gamma/beta` 须满足 `γ ≥ 1/2 − α_m + α_f` 且 `β ≥ (γ + 1/2)²/4`。`rhoInf = 0` 高频耗散最强，`0.8` 常用折中；`null`/`undefined` 取默认，未知键 → `badArgs`；首步 `t=0` 的 `a_0` 只在有质量自由 dof 子空间求解（零质量自由 dof `a_0=0`，缩减奇异 → `badArgs`） |
 | `new ExplicitDifference()` | 中心差分显式（无选项，`null`/`undefined`/`{}` 可；未知键 → `badArgs`）。要求**对角/集中质量**（先合并同位置三元组，非对角 `|M_ij| > 1e-12·max|M_kk|` → `badArgs`，旋转集中质量舍入噪声容忍；自由 dof 质量 `> 0`）、**仅 `alphaM` 质量比例阻尼**（`betaK`/`betaKinit`/`betaKcomm` 非零 → `badArgs`）；条件稳定 `ω_max·dt < 2`（不自动调整 `dt`，`dt > 2/ω_max` 发散，`dt = 2/ω_max` 为中性稳定边界：`v0=0` 有界交替、`v0≠0` 有界线性漂移，超临界至非有限 → `nonFinite`） |
 | `n.mass({ ux?, uy?, … })` | 节点**对角质量**（未给的 dof = 0） |
-| `m.rayleigh({ alphaM?, betaK?, betaKinit?, betaKcomm? })` | `C = alphaM·M + betaK·K_t + betaKinit·K_0 + betaKcomm·K_c`（`K_t` 当前切线、`K_0` 段首切线、`K_c` 上一收敛步切线；4 项缺省 0、均须 `≥ 0`；调用即重置 `K_0`/`K_c` 开新段） |
+| `m.rayleigh({ alphaM?, betaK?, betaKinit?, betaKcomm? })` | `C = alphaM·M + betaK·K_t + betaKinit·K_0 + betaKcomm·K_c`（`K_t` 当前切线、`K_0` 段首切线、`K_c` 上一收敛步切线；4 项缺省 0、均须 `≥ 0`；调用即重置 `K_0`/`K_c` 开新段，并清空模态阻尼） |
+| `m.modalDamping({ ratios: [[mode, zeta], ...] })` | 按振型指定阻尼比：`C_modal = M Φ diag(2 ζ_i ω_i) Φᵀ M`（自由 dof；`Φ`/`ω` 取自调用时刻切线 `K` 与质量 `M` 的前 `max_mode+1` 阶 M-归一振型，与 `eigen` 同源、只读）。`ratios` 非空、`mode` 0-based 整数、重复 mode 拒绝、`0 ≤ ζ < 1`、`mode < 自由 dof 数`；`K` 非正定 / `M` 全零 / 无自由 dof → `badArgs`；与 `m.rayleigh` 互斥（后设置者生效，设置成功清空 Rayleigh 4 项与 `K_0`/`K_c`）；`rigidDiaphragm` → `unimplemented`；仅 `Newmark` / `HHT` / `TRBDF2` / `GeneralizedAlpha` 支持（`ExplicitDifference` → `badArgs`，`run(0)` 也校验）；启用期间 `toJSON()` / `saveBinary()` → `unimplemented`（消息含 `modal damping`）；`C_modal` 稠密（`O(n_free²)`）→ 小-中模型 |
+| `m.clearModalDamping()` | 清除模态阻尼，回到默认无阻尼（快照、显式积分器恢复可用） |
 | `n.vel()` / `n.accel()` | 速度 / 加速度（最近一次提交的值） |
 | `a.run(steps)` 的 `res.time` | 结束时刻（每步 `+ dt`） |
 
@@ -262,6 +264,7 @@ const r = a.run(1);      // 1 步：t += dt
 - GeneralizedAlpha：`M a_{n+1−α_m} + C v_{n+1−α_f} + f_int(u_{n+1−α_f}) = (1−α_f)P_{n+1} + α_f P_n`，`a_{n+1−α_m}=(1−α_m)a_{n+1}+α_m a_n`、`v_{n+1−α_f}=(1−α_f)v_{n+1}+α_f v_n`、`u_{n+1−α_f}=(1−α_f)u_{n+1}+α_f u_n`；Newmark 运动学（`γ, β`）；`K_eff = (1−α_m)/(βdt²)·M + (1−α_f)·[(1 + βK·γ/(βdt))K_t + (βKinit·K_0 + βKcomm·K_c)·γ/(βdt) + αM·γ/(βdt)·M]`（`K_t` 在 `u_{n+1−α_f}` 处；Rayleigh 4 项权重）；首步（`t = 0`）自动按 `t = 0` 平衡确定 `a_0 = M⁻¹(P_0 − C v_0 − f_int(u_0))`（仅在有质量自由 dof 子空间求解；零质量自由 dof `a_0=0`，缩减奇异 → `badArgs`）；反力按最终状态 `f_int + M a + C v − P_{n+1}`。`rhoInf = 0` 时 Ω = 2 谱半径约 `0.7071`；`rhoInf = 0.5` 时 Ω = 1 / 2 / 10 谱半径 `0.9893127860 / 0.9371323065 / 0.6825284215`；`rhoInf = 1` 无高频耗散。
 - ExplicitDifference：`a_n = M⁻¹(P_n − f_n) − αM v_n`、Taylor 起步 `u_{n−1} = u_n − dt·v_n + ½dt²·a_n`、`u_{n+1} = 2u_n − u_{n−1} + dt²·a_n`；`A_{n+1} = M⁻¹(P_{n+1} − f_{n+1})`、`v_{n+1} = (v_n + ½dt(a_n + A_{n+1}))/(1 + ½αM·dt)`、`a_{n+1} = A_{n+1} − αM v_{n+1}`。**外载时刻**：位移推进取 `P(t_n)`（首步含 `P(0)`；与其它瞬态积分器用 `P(t_{n+1})` 不同），速度/加速度用 `P(t_{n+1})`。`iterations = [1]`、`norms = [0]`；`Linear` / `NewtonRaphson` / `ModifiedNewton` 均可传但跳过迭代。质量/阻尼校验在 `run(0)` 即执行（非对角判定先合并三元组，阈值 `1e-12·max|M_kk|`）；条件稳定 `dt < 2/ω_max`，`dt > 2/ω_max` 指数发散、`dt = 2/ω_max` 为中性稳定边界（无阻尼特征根 `±i`，有界交替/线性漂移）；无跨步历史（`u_{n−1}` 每步由 Taylor 重建），快照恢复续算一致。
 - 单元质量已支持：`Truss`、`ElasticBeamColumn2D`、`ElasticBeamColumn3D`、`DispBeamColumn2D`、`ForceBeamColumn2D`（`rho` + `consistent`）；`ZeroLengthSection` 零长度单元无分布质量（惯性由节点质量与相邻单元质量提供）。
+- 模态阻尼：`C_modal = M Φ diag(2 ζ_i ω_i) Φᵀ M`（`ΦᵀMΦ = I` → `ΦᵀC_modalΦ = diag(2 ζ_i ω_i)`，对称半正定、秩 ≤ 指定模态数；固定 dof 行/列为 0）。切线 `K_eff` 并入 `w·a1·C_modal`（Newmark 族：`w = 1` / HHT `w = alpha`）、`k_h·C_modal`（TRBDF2 BDF2，`k_h = 3/(2dt)`）、`(1−α_f)·a1·C_modal`（GeneralizedAlpha）；残差/反力 `C v` 与 GA 首步 `a_0 = M⁻¹(P_0 − C v_0 − f_int(u_0))` 同样含 `C_modal` 项；所有 solver 种类可用。`ExplicitDifference` 不支持（`badArgs`，消息含 `ExplicitDifference does not support modal damping`）；`Φ`/`ω` 绑定**调用时刻**切线（材料屈服 / 单元改动后不自动更新，需重新调用 `m.modalDamping`）；模态生效期间快照 `toJSON()` / `saveBinary()` 拒绝（`unimplemented`，消息含 `modal damping`），`clearModalDamping()` 后恢复；与 `m.rayleigh` 互斥（后设置者生效）；`set + clear` 后 `toJSON()` 逐位一致。
 
 ## 地震动激励与时程序列
 
@@ -351,7 +354,7 @@ rs.modeCorrelation;        // number[][]：CQC 为 ρ 矩阵；SRSS 为单位阵
 - 基于 `m.eigen` 的模态（当前切线 `K` + 节点/单元质量 `M`，M-归一振型）：`Γ_i = φ_iᵀ M r`、`M_eff_i = Γ_i²`、`M_tot = rᵀ M r`（自由 dof 子空间）、`Sa_i = interp(T_i)`、`Sd_i = Sa_i/ω_i²`、`Sv_i = Sa_i/ω_i`、`u_i = Γ_i φ_i Sd_i`、`V_i = M_eff_i Sa_i`；然后 SRSS 或 CQC 组合（Der Kiureghian 1981，等阻尼 `ρ_ik = 8ζ²(1+r)r^{3/2}/((1−r²)²+4ζ²r(1+r)²)`，`r=ω_i/ω_k`）。
 - 不修改模型状态：`toJSON()` 调用前后逐位一致；可随时调用，之后继续 `analysis(...).run()`。
 - 错误：谱非法 / 未知键 / `direction` 越界 / `numModes` 越界 / `damping` 不在 `(0,1)` / 该方向无质量（`M_tot<=0`）→ `badArgs`；非有限 → `nonFinite`；`eigen` 侧错误透传（`K` 非正定 → `badArgs`、`M` 全零 / 正特征值不足 → `badArgs`、`rigidDiaphragm` → `unimplemented`）。
-- 限制：仅线弹性当前切线；单方向影响向量；等阻尼 CQC；仅组合位移与基底剪力；`modalDamping` 后续提供。详见 [`api-model`](model.md) 与示例 `examples/response_spectrum.js`。
+- 限制：仅线弹性当前切线；单方向影响向量；等阻尼 CQC；仅组合位移与基底剪力。详见 [`api-model`](model.md) 与示例 `examples/response_spectrum.js`。
 
 ## 错误速查
 
@@ -368,6 +371,12 @@ rs.modeCorrelation;        // number[][]：CQC 为 ρ 矩阵；SRSS 为单位阵
 | `m.rigidDiaphragm` 后 `analysis("transient").run(0)` / `run(1)` | `unimplemented`（`run(0)` 与 `run(1)` 一致；三种瞬态积分器均如此） |
 | `m.analysis("static", { integrator: new HHT() })` | `badArgs`（时程积分器不能用于静力） |
 | `m.rayleigh({ betaKinit: -1 })` | `badArgs` |
+| `m.modalDamping({ ratios: [] })` / 重复 mode / `ζ<0` / `ζ≥1` / `mode` 越界 / 未知键 / `ratios` 缺失 | `badArgs` |
+| `m.modalDamping({ ratios: [[0, NaN]] })` / `[[Infinity, 0.05]]` | `nonFinite` |
+| `m.modalDamping({ ratios: [[0, 0.05]] })`（`K` 非正定/机构、`M` 全零、无自由 dof） | `badArgs`（消息含 `not positive definite` 等） |
+| `m.modalDamping(...)` 含 `rigidDiaphragm` | `unimplemented`（消息含 `rigidDiaphragm`） |
+| modal 生效时 `analysis("transient", { integrator: new ExplicitDifference() }).run(0)` / `run(1)` | `badArgs`（消息含 `ExplicitDifference does not support modal damping`；`m.rayleigh(...)` 后恢复） |
+| modal 生效时 `m.toJSON()` / `m.saveBinary()` | `unimplemented`（消息含 `modal damping`；`m.clearModalDamping()` 后恢复） |
 | `m.analysis("static", { solver: "nope" })` | `badArgs` |
 | `m.analysis("static", { algorithm: { kind: "KrylovNewton" } })`（裸对象） | `unimplemented`（须用 `new KrylovNewton(...)`） |
 | `m.analysis("transient", { dt: 0.1, algorithm: new KrylovNewton() })` | `unimplemented`（四种新算法仅静力） |

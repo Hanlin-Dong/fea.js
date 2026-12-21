@@ -6,11 +6,13 @@
 mod algorithms;
 mod diaphragm;
 pub mod eigen;
+pub mod modal_damping;
 pub mod response_spectrum;
 pub mod static_analysis;
 pub mod transient;
 
 pub use eigen::{solve_eigen, EigenResult};
+pub use modal_damping::{solve_modal_damping, ModalDamping};
 pub use response_spectrum::{
     cqc_correlation, interpolate_spectrum, solve_response_spectrum, validate_spectrum,
     ResponseSpectrumCombined, ResponseSpectrumMode, ResponseSpectrumOptions,

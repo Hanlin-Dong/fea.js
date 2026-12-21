@@ -38,6 +38,7 @@
 | [`advanced_algorithms.js`](advanced_algorithms.js) | **M7-04** · 四种静力收敛算法：Concrete01 软化桁架 `LoadControl 0.5×8` 下 `NewtonRaphson` / `NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton` 迭代数与末态对照（与 Newton 差 ≤`1e-14`）；BoucWen `n=10` 单步 `P=970` 展示 `KrylovNewton` 9 次 < Newton 10 次（`maxIter=9` 时 Newton 失败并回滚、Krylov 成功）；`ArcLength` 仅支持 `NewtonRaphson`/`ModifiedNewton`：2-DOF Steel01 `Δs=0.1×8` 逐步约束误差 ≤`1e-12`、四种新算法 + `ArcLength` → `badArgs` | `tests/js/m7_algorithms.test.ts` | —（与 Newton 对照） |
 | [`transient_integrators.js`](transient_integrators.js) | **M7-05** · 时程积分器：SDOF 自由振动 `Newmark` / `GeneralizedAlpha(ρ∞=1, 0.8, 0)` / `ExplicitDifference` 解析误差、能量漂移与 `ρ∞=0` 高频耗散；阶跃受迫解析；2-DOF 链 + Rayleigh 4 项 `GA(ρ∞=1)` vs Newmark；显式稳定 `dt=0.05` / 超临界 `dt=0.3` 爆炸 / 一致质量、`betaK`、零质量 `badArgs` 拒绝（`16/16 checks`） | —（解析/交叉验证） | —（解析） |
 | [`recorders_snapshot.js`](recorders_snapshot.js) | **M7-07** · recorder 单元字段/分量与快照保留历史：2D 悬臂梁 `ElasticBeamColumn2D`（节点 disp/reaction、`axialForce`、`basicForce`/`basicDeformation` 分量 + Envelope）与 2D `FourNodeQuad`（`stress`/`strain` 分量 + Envelope）；连续 4 步 vs 第 2 步 `toJSON`/`saveBinary` 恢复续 2 步逐字节一致、记录与查询逐位一致、包络与历史一致（`35/35 checks`） | `tests/js/m7_recorders.test.ts` | —（与连续路径/查询对照） |
+| [`modal_damping.js`](modal_damping.js) | **M7-08** · `modalDamping({ ratios: [[mode, zeta], ...] })`（`C = M Φ diag(2 ζ_i ω_i) Φᵀ M`）：2-DOF 链解析（模态隔离 `max|q_其他|≈1e-14`、衰减包络、O(dt²) 误差比 4.000）+ 与 Rayleigh 2 参数等价（Newmark / HHT / TRBDF2 / GA(ρ∞=0.8/1)，max diff ≤2.2e-12）+ 四积分器衰减/iterations/norms + `run(1)` 循环 vs `run(n)`（差 0）+ GA 首步 `a0 = M⁻¹(P0 − C v0 − f_int(u0))` 与反力含 `C v` + 互斥/`clearModalDamping`/快照拒绝/Explicit 拒绝/错误码 + 悬臂梁一致质量 + Steel01 屈服后重新 `modalDamping`（新切线 `ω=√10`，与 `αM=2ζ√10` 等价）；`46/46 checks` | `tests/js/m7_modal_damping.test.ts` | —（解析 / Rayleigh 等价 / 独立参考） |
 
 ## 运行
 
@@ -79,6 +80,7 @@ node examples/materials_boucwen_concrete04.js
 node examples/advanced_algorithms.js
 node examples/transient_integrators.js
 node examples/recorders_snapshot.js
+node examples/modal_damping.js
 ```
 
 ## 预期输出
@@ -516,4 +518,96 @@ CQC : 顶层 ux = 0.0033301182  baseShear = 1.4927215949  massRatioSum = 1.00000
 OK: M7-06 responseSpectrum example complete (11/11 checks).
 ```
 
-共 **34** 个示例（全部 `node examples/*.js` 可跑；`save_restore_pushover.js` 退出码 0 且末行 `PASS`）。
+```text
+$ node examples/modal_damping.js
+1) 2-DOF 链解析：ω1 = 6.180339887, ω2 = 16.180339887；ζ1=0.05, ζ2=0.02
+  [ok] eigen 与解析频率一致 — λ=[38.196601, 261.803399]
+   模态隔离（初始 u=φ1，t=2.0）: max|u−u_exact|=6.862e-5, max|q2|=1.65e-14, |q1(T)|=0.519947 ≤ e^(−ζ1ω1T)=0.539003
+  [ok] 模态 1 隔离（模态 2 坐标≈0） — max|q2|=1.65e-14
+  [ok] 模态 1 衰减包络 — |q1(T)|=0.519947
+  [ok] 解析对照（Newmark，一致 a0，O(dt²)） — max|u−u_exact|=6.86e-5
+   模态 2 隔离: max|u−u_exact|=1.219e-3, max|q1|=6.53e-14
+  [ok] 模态 2 隔离（模态 1 坐标≈0） — max|q1|=6.53e-14
+  [ok] 模态 2 解析对照 — max|u−u_exact|=1.22e-3
+   dt=0.004/0.002/0.001 误差: 1.611e-4 / 4.028e-5 / 1.007e-5（比值 4.000 / 4.000）
+  [ok] O(dt²) 收敛（误差比 ≈4） — ratios=4.00/4.00
+
+2) 与 Rayleigh 2 参数等价（ζ_i = αM/(2ω_i) + βK·ω_i/2）：四隐式积分器
+   αM=0.613049516850, βK=1.304952e-4（ζ1=0.050000000000, ζ2=0.020000000000）
+   Newmark      modal vs Rayleigh max|Δ(u,v,a,R_free)|=8.882e-16
+  [ok] Newmark: 与等价 Rayleigh 一致（≤1e-9） — max diff=8.88e-16
+   HHT(0.9)     modal vs Rayleigh max|Δ(u,v,a,R_free)|=1.442e-12
+  [ok] HHT(0.9): 与等价 Rayleigh 一致（≤1e-9） — max diff=1.44e-12
+   TRBDF2       modal vs Rayleigh max|Δ(u,v,a,R_free)|=1.044e-12
+  [ok] TRBDF2: 与等价 Rayleigh 一致（≤1e-9） — max diff=1.04e-12
+   GA(ρ∞=0.8)   modal vs Rayleigh max|Δ(u,v,a,R_free)|=2.160e-12
+  [ok] GA(ρ∞=0.8): 与等价 Rayleigh 一致（≤1e-9） — max diff=2.16e-12
+   GA(ρ∞=1.0)   modal vs Rayleigh max|Δ(u,v,a,R_free)|=8.882e-16
+  [ok] GA(ρ∞=1.0): 与等价 Rayleigh 一致（≤1e-9） — max diff=8.88e-16
+
+3) 四隐式积分器衰减对照解析（ζ=[0.06,0.03]，dt=0.002，1000 步 t=2.0）
+   Newmark      max|u−u_exact|=6.152e-5, iterations max=2, norms max=6.13e-17, |q1(T)|=0.457530
+  [ok] Newmark: 衰减与解析一致 — max|u−u_exact|=6.15e-5
+  [ok] Newmark: iterations/norms 合理 — it=2, norm=6.1e-17
+   HHT(0.9)     max|u−u_exact|=7.728e-5, iterations max=2, norms max=7.43e-17, |q1(T)|=0.457529
+  [ok] HHT(0.9): 衰减与解析一致 — max|u−u_exact|=7.73e-5
+  [ok] HHT(0.9): iterations/norms 合理 — it=2, norm=7.4e-17
+   TRBDF2       max|u−u_exact|=1.231e-4, iterations max=2, norms max=6.78e-17, |q1(T)|=0.457522
+  [ok] TRBDF2: 衰减与解析一致 — max|u−u_exact|=1.23e-4
+  [ok] TRBDF2: iterations/norms 合理 — it=2, norm=6.8e-17
+   GA(ρ∞=0.8)   max|u−u_exact|=6.496e-5, iterations max=2, norms max=6.00e-17, |q1(T)|=0.457530
+  [ok] GA(ρ∞=0.8): 衰减与解析一致 — max|u−u_exact|=6.50e-5
+  [ok] GA(ρ∞=0.8): iterations/norms 合理 — it=2, norm=6.0e-17
+   Newmark      run(1)×8 vs run(8) max diff=0.0e+0
+  [ok] Newmark: run(1) 循环 == run(n) — diff=0
+   TRBDF2       run(1)×8 vs run(8) max diff=0.0e+0
+  [ok] TRBDF2: run(1) 循环 == run(n) — diff=0
+   GA(ρ∞=0.8)   run(1)×8 vs run(8) max diff=0.0e+0
+  [ok] GA(ρ∞=0.8): run(1) 循环 == run(n) — diff=0
+
+4) GA 首步 a0 含 C·v0（v0≠0）与反力含 C·v
+   a0=[0.005646, 0.029135]（C v0=[1.944e-1, -1.291e-1]）；模型 vs 独立参考 max|Δ|=1.421e-14；a0 含/不含 C v0 的 a1 差=9.742e-2
+  [ok] GA 首步 a0 含 C·v0（与独立参考 ≤1e-12） — dRef=1.42e-14
+  [ok] a0 的阻尼项真实生效（a1 差>1e-2） — Δa1=9.74e-2
+  [ok] GA 首步 modal vs 等价 Rayleigh（≤1e-9） — diff=1.42e-14
+   反力：max|R_free − (K u + M a + C v)|=1.08e-14, max|C v|=1.7964, 固定端 R[0]=-46.3994, 自由 dof R[2]=-2.48e-11, R[4]=1.25e-12
+  [ok] 反力含 C·v（自由 dof 平衡残差 ≤1e-8） — maxRes=1.08e-14
+  [ok] C·v 显著（>1e-3）且固定端反力非零 — max|C v|=1.7964, R0=-46.3994
+
+5) 互斥 / clearModalDamping / 快照拒绝 / Explicit 拒绝 / 错误码
+   互斥：rayleigh→modal vs 纯 modal max|Δu|=0.0e+0；modal→rayleigh vs 纯 rayleigh=0.0e+0；modal vs 无阻尼=1.152e-2
+  [ok] 互斥：后设置者生效（rayleigh→modal）
+  [ok] 互斥：后设置者生效（modal→rayleigh）
+  [ok] 模态阻尼真实改变响应
+  [ok] clearModalDamping → 无阻尼
+   快照拒绝: toJSON → unimplemented: cannot serialize session with modal damping: modalDamping…
+  [ok] 快照拒绝（toJSON/saveBinary → unimplemented，消息含 modal damping）
+  [ok] modalDamping 后 eigen 仍可用且不变
+  [ok] clearModalDamping 后 toJSON 与设置前逐位一致（模型只读）
+  [ok] 清除后 saveBinary 恢复可用并往返
+  [ok] 诊断：清除后二进制快照可用 — 1514 B
+   ExplicitDifference + modalDamping（run(0)/run(1)）: badArgs — bad arguments: ExplicitDifference does not support modal damping (…
+  [ok] ExplicitDifference 拒绝模态阻尼（run(0) 也校验）
+  [ok] set_rayleigh 后 ExplicitDifference 恢复可用
+   错误码: ratios 缺失→badArgs, 未知键→badArgs, 空 ratios→badArgs, 重复 mode→badArgs, mode 越界→badArgs, 非整数 mode→badArgs, ζ<0→badArgs, ζ=1→badArgs, ζ=NaN→nonFinite, ζ=Inf→nonFinite, null 选项→badArgs, 非数组 pair→badArgs
+  [ok] 错误码（12 类）全部符合预期
+
+6) 悬臂梁（一致质量，12 自由 dof）与 Steel01 屈服后重新 modalDamping（模态基绑定调用时刻切线）
+   悬臂梁 ω1=1.111898e-1, ω2=6.976037e-1（一致质量前 2 阶）
+   Newmark      悬臂梁 modal vs 等价 Rayleigh max diff=3.346e-14
+  [ok] Newmark: 悬臂梁（一致质量）modal vs Rayleigh ≤1e-9 — diff=3.35e-14
+   HHT          悬臂梁 modal vs 等价 Rayleigh max diff=3.368e-14
+  [ok] HHT: 悬臂梁（一致质量）modal vs Rayleigh ≤1e-9 — diff=3.37e-14
+   TRBDF2       悬臂梁 modal vs 等价 Rayleigh max diff=4.047e-14
+  [ok] TRBDF2: 悬臂梁（一致质量）modal vs Rayleigh ≤1e-9 — diff=4.05e-14
+   GA(ρ∞=0.8)   悬臂梁 modal vs 等价 Rayleigh max diff=2.989e-14
+  [ok] GA(ρ∞=0.8): 悬臂梁（一致质量）modal vs Rayleigh ≤1e-9 — diff=2.99e-14
+   Steel01 LoadControl(1.5): t=1.5, u=0.060000000（屈服后，切线 0.1E=10）
+  [ok] Steel01 屈服后 u=0.06 — u=0.06
+   屈服后重新 modalDamping vs Rayleigh(αM=2ζ√10=0.316227766) 20 步 max|Δu|=0.000e+0
+  [ok] 屈服后重新 modalDamping 用新切线（与 αM=2ζ√10 等价 ≤1e-9） — max|Δu|=0.00e+0
+
+OK: M7-08 modal damping example complete (46/46 checks).
+```
+
+共 **35** 个示例（全部 `node examples/*.js` 可跑；`save_restore_pushover.js` 退出码 0 且末行 `PASS`）。

@@ -44,6 +44,18 @@
 //! `v = k_h (u − u_p)`、`a = k_h (v − v_p)`、`K_eff = K_t + k_h² M + k_h C`；平衡
 //! `M a + C v + f_int(u) = P_{n+1}`。之后交替。失败步不推进奇偶 / 历史。
 //!
+//! ## 模态阻尼（M7-08）：`C_modal = M Φ diag(2 ζ_i ω_i) Φᵀ M`
+//! 除 Rayleigh 外，四种隐式积分器（`Newmark` / `HHT` / `TRBDF2` / `GeneralizedAlpha`）还接受
+//! 可选的 [`ModalDamping`]（`modal: Option<&ModalDamping>`；自由 dof 稠密算子的全 dof 三元组
+//! `c_trip`）。语义与 Rayleigh 同位置：
+//! - 阻尼力：`damping_matvec_into` = Rayleigh `C v` + `C_modal·v`（加权速度 `v` / `w·v_{n+1}+(1−w)·v_n`
+//!   / GA `v_{n+1−α_f}` / 反力 `v_{n+1}` / GA 首步 `v_0` 均同一入口 → 权重自动与质量/刚度一致）；
+//! - 切线：`K_eff` 并入 `c·C_modal`（Newmark 族 `w·a1`、TRBDF2 BDF2 `k_h`、GA `(1−α_f)·a1`）；
+//! - 残差 / 反力 / 首步 `a_0` / `run(1)` vs `run(n)` / 回滚语义与 Rayleigh 相同；
+//! - `C_modal` 为常量算子（不随迭代/状态变化，无新跨步状态）；
+//! - `ExplicitDifference` **不支持**模态阻尼 → `badArgs`（消息含 `ExplicitDifference does not
+//!   support modal damping`；`run(0)` 也校验）。
+//!
 //! 未知量取 `u_{n+1}`（节点 trial 位移初值 `u_n`）：
 //! - `Algorithm::Linear`：一步 Newton（线性问题精确）；`NewtonRaphson`：到 `‖Δu‖₂ < tol`；
 //!   `ModifiedNewton`：整步复用第一次迭代切线（含 C 的 K 部分）。
@@ -54,6 +66,7 @@
 use feajs_core::{Domain, FeaError, FxHashMap, Tag};
 use feajs_numerics::SolverKind;
 
+use crate::modal_damping::ModalDamping;
 use crate::static_analysis::{
     assemble_internal_force_map, assemble_mass_matrix, assemble_tangent,
     assemble_tangent_and_resisting_map, free_dof_map, Algorithm, RunStats,
@@ -584,12 +597,13 @@ impl TransientContext {
             dt,
             newmark,
             damping,
+            None,
             DampingK::default(),
             algorithm,
         )
     }
 
-    /// 一步 Newmark 时程（可带 `K_0`/`K_c` 阻尼项，M3-05）。
+    /// 一步 Newmark 时程（可带 `K_0`/`K_c` 阻尼项，M3-05；可带模态阻尼 `modal`，M7-08）。
     #[allow(clippy::too_many_arguments)]
     pub fn run_newmark(
         &mut self,
@@ -599,6 +613,7 @@ impl TransientContext {
         dt: f64,
         newmark: Newmark,
         damping: Rayleigh,
+        modal: Option<&ModalDamping>,
         dk: DampingK,
         algorithm: Algorithm,
     ) -> Result<RunStats, FeaError> {
@@ -614,13 +629,15 @@ impl TransientContext {
             newmark.beta,
             1.0,
             damping,
+            modal,
             dk,
             algorithm,
         );
         revert_on_err(domain, r)
     }
 
-    /// 一步 HHT-α 时程（M3-05）：`load_new = P(t_{n+1})`、`load_old = P(t_n)`；`f_n` 在步首装配。
+    /// 一步 HHT-α 时程（M3-05；模态阻尼 `modal`，M7-08）：`load_new = P(t_{n+1})`、`load_old = P(t_n)`；
+    /// `f_n` 在步首装配。
     #[allow(clippy::too_many_arguments)]
     pub fn run_hht(
         &mut self,
@@ -631,6 +648,7 @@ impl TransientContext {
         dt: f64,
         hht: Hht,
         damping: Rayleigh,
+        modal: Option<&ModalDamping>,
         dk: DampingK,
         algorithm: Algorithm,
     ) -> Result<RunStats, FeaError> {
@@ -668,6 +686,7 @@ impl TransientContext {
                 hht.beta(),
                 hht.alpha,
                 damping,
+                modal,
                 dk,
                 algorithm,
             )
@@ -689,11 +708,12 @@ impl TransientContext {
         t_old: f64,
         ga: GeneralizedAlpha,
         damping: Rayleigh,
+        modal: Option<&ModalDamping>,
         dk: DampingK,
         algorithm: Algorithm,
     ) -> Result<RunStats, FeaError> {
         let r = generalized_alpha_inner(
-            self, domain, load_new, load_old, solver, dt, t_old, ga, damping, dk, algorithm,
+            self, domain, load_new, load_old, solver, dt, t_old, ga, damping, modal, dk, algorithm,
         );
         revert_on_err(domain, r)
     }
@@ -779,6 +799,7 @@ impl TransientContext {
     /// 每步：`a_n = M⁻¹(P_n − f_int(u_n) − C v_n)`；Taylor `u_{n−1} = u_n − dt v_n + 0.5 dt² a_n`；
     /// `u_{n+1} = 2u_n − u_{n−1} + dt² a_n`；再以 `t_{n+1}` 平衡得 `v_{n+1}`、`a_{n+1}` 并写反力/提交。
     /// 条件稳定（无阻尼 `dt < 2/ω_max`），不自动调整 `dt`；`iterations = [1]`、`norms = [0]`。
+    /// `modal = Some(..)` → `badArgs`（`ExplicitDifference` 不支持模态阻尼；M7-08）。
     #[allow(clippy::too_many_arguments)]
     pub fn run_explicit_difference(
         &mut self,
@@ -787,13 +808,16 @@ impl TransientContext {
         load_old: &[f64],
         dt: f64,
         damping: Rayleigh,
+        modal: Option<&ModalDamping>,
         algorithm: Algorithm,
     ) -> Result<RunStats, FeaError> {
-        let r = explicit_difference_inner(self, domain, load_new, load_old, dt, damping, algorithm);
+        let r = explicit_difference_inner(
+            self, domain, load_new, load_old, dt, damping, modal, algorithm,
+        );
         revert_on_err(domain, r)
     }
 
-    /// TRBDF2 的**梯形步**（= Newmark(0.5, 0.25) 整步；M3-05）。
+    /// TRBDF2 的**梯形步**（= Newmark(0.5, 0.25) 整步；M3-05；模态阻尼 `modal`，M7-08）。
     #[allow(clippy::too_many_arguments)]
     pub fn run_tr_trap(
         &mut self,
@@ -802,6 +826,7 @@ impl TransientContext {
         solver: SolverKind,
         dt: f64,
         damping: Rayleigh,
+        modal: Option<&ModalDamping>,
         dk: DampingK,
         algorithm: Algorithm,
     ) -> Result<RunStats, FeaError> {
@@ -818,13 +843,14 @@ impl TransientContext {
             nm.beta,
             1.0,
             damping,
+            modal,
             dk,
             algorithm,
         );
         revert_on_err(domain, r)
     }
 
-    /// TRBDF2 的 **BDF2 步**（M3-05）：`prev_u` / `prev_v` = `n−1` 状态（全 dof）。
+    /// TRBDF2 的 **BDF2 步**（M3-05；模态阻尼 `modal`，M7-08）：`prev_u` / `prev_v` = `n−1` 状态（全 dof）。
     #[allow(clippy::too_many_arguments)]
     pub fn run_tr_bdf2(
         &mut self,
@@ -833,6 +859,7 @@ impl TransientContext {
         solver: SolverKind,
         dt: f64,
         damping: Rayleigh,
+        modal: Option<&ModalDamping>,
         dk: DampingK,
         prev_u: &[f64],
         prev_v: &[f64],
@@ -845,6 +872,7 @@ impl TransientContext {
             solver,
             dt,
             damping,
+            modal,
             dk,
             prev_u,
             prev_v,
@@ -1006,12 +1034,15 @@ fn matvec_into(n: usize, trip: &[(usize, usize, f64)], x: &[f64], y: &mut Vec<f6
     }
 }
 
-/// `C·x`（全 dof）= `αM·M x + βK·K_t x + βKinit·K_0 x + βKcomm·K_c x`，写入复用缓冲 `y`
-/// （`tmp` 为中间缓冲）。
+/// `C·x`（全 dof）= Rayleigh `αM·M x + βK·K_t x + βKinit·K_0 x + βKcomm·K_c x` + 模态阻尼
+/// `C_modal·x`（M7-08；`C_modal = M Φ diag(2ζω) Φᵀ M`，`modal.c_trip` 全 dof 三元组），写入复用
+/// 缓冲 `y`（`tmp` 为中间缓冲）。与 Rayleigh 与模态阻尼互斥（`Session` 保证，但这里二者独立
+/// 累加：`modal` 为 `None` 时逐位保持既有 Rayleigh 结果）。
 #[allow(clippy::too_many_arguments)]
 fn damping_matvec_into(
     ndof: usize,
     damping: Rayleigh,
+    modal: Option<&ModalDamping>,
     m_trip: &[(usize, usize, f64)],
     k_trip: &[(usize, usize, f64)],
     dk: DampingK,
@@ -1050,6 +1081,14 @@ fn damping_matvec_into(
             y[g] += damping.beta_k_comm * tmp[g];
         }
     }
+    if let Some(md) = modal {
+        if !md.c_trip.is_empty() {
+            matvec_into(ndof, md.c_trip.as_slice(), x, tmp);
+            for g in 0..ndof {
+                y[g] += tmp[g];
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1079,7 +1118,8 @@ fn solve_into(
 /// Newmark 族单步（Newmark / HHT / TRBDF2 的梯形步共用）。
 ///
 /// `w` = n+1 项权重（Newmark/TR：`1`；HHT：`alpha`）；`w != 1` 时必须给出 `load_old`（`P_n`）
-/// 与 `f_old`（`f_int(u_n)`）。`w = 1` 时二者忽略。
+/// 与 `f_old`（`f_int(u_n)`）。`w = 1` 时二者忽略。`modal` = 模态阻尼（M7-08；与 Rayleigh 互斥，
+/// 但残差/切线/反力按同位置累加：`C v` = Rayleigh + `C_modal v`，`K_eff` 并入 `w·a1·C_modal`）。
 #[allow(clippy::too_many_arguments)]
 fn newmark_family_inner(
     ctx: &mut TransientContext,
@@ -1093,6 +1133,7 @@ fn newmark_family_inner(
     beta: f64,
     w: f64,
     damping: Rayleigh,
+    modal: Option<&ModalDamping>,
     dk: DampingK,
     algorithm: Algorithm,
 ) -> Result<RunStats, FeaError> {
@@ -1226,6 +1267,7 @@ fn newmark_family_inner(
             damping_matvec_into(
                 ndof,
                 damping,
+                modal,
                 m_trip.as_slice(),
                 k_trip.as_slice(),
                 dk,
@@ -1241,6 +1283,7 @@ fn newmark_family_inner(
             damping_matvec_into(
                 ndof,
                 damping,
+                modal,
                 m_trip.as_slice(),
                 k_trip.as_slice(),
                 dk,
@@ -1267,13 +1310,13 @@ fn newmark_family_inner(
             }
         }
 
-        // K_eff = w·(1 + a1·βK)·K_t + w·a1·βKinit·K_0 + w·a1·βKcomm·K_c + (a0 + w·a1·αM)·M
+        // K_eff = w·(1 + a1·βK)·K_t + w·a1·βKinit·K_0 + w·a1·βKcomm·K_c + (a0 + w·a1·αM)·M + w·a1·C_modal
         let ck = w * (1.0 + a1 * bk);
         let ck0 = w * a1 * damping.beta_k_init;
         let ckc = w * a1 * damping.beta_k_comm;
         let cm = a0 + w * a1 * am;
         trip.clear();
-        trip.reserve(k_trip.len() + m_trip.len());
+        trip.reserve(k_trip.len() + m_trip.len() + modal.map_or(0, |md| md.c_trip.len()));
         push_scaled(trip, k_trip.as_slice(), ck, free_of.as_slice());
         if ck0 != 0.0 {
             if let Some(k0) = dk.k0 {
@@ -1286,6 +1329,10 @@ fn newmark_family_inner(
             }
         }
         push_scaled(trip, m_trip.as_slice(), cm, free_of.as_slice());
+        if let Some(md) = modal {
+            // 模态阻尼切线项：w·a1·C_modal（C_modal 为全 dof 索引三元组，自由 dof 条目）
+            push_scaled(trip, md.c_trip.as_slice(), w * a1, free_of.as_slice());
+        }
 
         solve_into(
             solver,
@@ -1338,9 +1385,13 @@ fn newmark_family_inner(
     }
     // 反力（最终状态的物理残差）：R = f_int + M a + C v − P_{n+1}。
     // 任何 K 项（βK / βKinit / βKcomm）非 0 时先装配切线（内部 update 刷新最终 u 下单元状态）。
-    // 反力里的 `C v` 项：`αM ≠ 0` 或任一 `βK* ≠ 0` 都需计入（旧 Newmark 语义：αM 项一直参与）
-    let need_damp =
-        am != 0.0 || bk != 0.0 || damping.beta_k_init != 0.0 || damping.beta_k_comm != 0.0;
+    // 反力里的 `C v` 项：`αM ≠ 0` 或任一 `βK* ≠ 0` 或模态阻尼（M7-08）都需计入（旧 Newmark 语义：
+    // αM 项一直参与）
+    let need_damp = am != 0.0
+        || bk != 0.0
+        || damping.beta_k_init != 0.0
+        || damping.beta_k_comm != 0.0
+        || modal.is_some();
     let k_final = if bk != 0.0 {
         Some(assemble_tangent(domain)?)
     } else {
@@ -1362,6 +1413,7 @@ fn newmark_family_inner(
         damping_matvec_into(
             ndof,
             damping,
+            modal,
             m_trip.as_slice(),
             kt,
             dk,
@@ -1394,6 +1446,7 @@ fn newmark_family_inner(
 }
 
 /// TRBDF2 的 BDF2 三步格式单步（见模块文档）：`prev_u` / `prev_v` = `n−1` 状态（全 dof）。
+/// `modal` = 模态阻尼（M7-08）：`C v`（残差/反力/首步 `a_0`）与 `K_eff` 的 `k_h·C_modal` 同 Rayleigh 位置。
 #[allow(clippy::too_many_arguments)]
 fn bdf2_inner(
     ctx: &mut TransientContext,
@@ -1402,6 +1455,7 @@ fn bdf2_inner(
     solver: SolverKind,
     dt: f64,
     damping: Rayleigh,
+    modal: Option<&ModalDamping>,
     dk: DampingK,
     prev_u: &[f64],
     prev_v: &[f64],
@@ -1520,6 +1574,7 @@ fn bdf2_inner(
         damping_matvec_into(
             ndof,
             damping,
+            modal,
             m_trip.as_slice(),
             k_trip.as_slice(),
             dk,
@@ -1534,13 +1589,13 @@ fn bdf2_inner(
                 rhs[f] = load_vector[g] - (ma[g] + cv[g] + f_int[g]);
             }
         }
-        // K_eff = (1 + k_h·βK)·K_t + k_h·βKinit·K_0 + k_h·βKcomm·K_c + (k_h² + k_h·αM)·M
+        // K_eff = (1 + k_h·βK)·K_t + k_h·βKinit·K_0 + k_h·βKcomm·K_c + (k_h² + k_h·αM)·M + k_h·C_modal
         let ck = 1.0 + k_h * bk;
         let ck0 = k_h * damping.beta_k_init;
         let ckc = k_h * damping.beta_k_comm;
         let cm = k_h * k_h + k_h * am;
         trip.clear();
-        trip.reserve(k_trip.len() + m_trip.len());
+        trip.reserve(k_trip.len() + m_trip.len() + modal.map_or(0, |md| md.c_trip.len()));
         push_scaled(trip, k_trip.as_slice(), ck, free_of.as_slice());
         if ck0 != 0.0 {
             if let Some(k0) = dk.k0 {
@@ -1553,6 +1608,10 @@ fn bdf2_inner(
             }
         }
         push_scaled(trip, m_trip.as_slice(), cm, free_of.as_slice());
+        if let Some(md) = modal {
+            // 模态阻尼切线项：k_h·C_modal（v = k_h(u − u_p)）
+            push_scaled(trip, md.c_trip.as_slice(), k_h, free_of.as_slice());
+        }
 
         solve_into(
             solver,
@@ -1598,9 +1657,13 @@ fn bdf2_inner(
         vel[g] = k_h * (u[g] - upred[g]);
         acc[g] = k_h * (vel[g] - vpred[g]);
     }
-    // 反力里的 `C v` 项：`αM ≠ 0` 或任一 `βK* ≠ 0` 都需计入（旧 Newmark 语义：αM 项一直参与）
-    let need_damp =
-        am != 0.0 || bk != 0.0 || damping.beta_k_init != 0.0 || damping.beta_k_comm != 0.0;
+    // 反力里的 `C v` 项：`αM ≠ 0` 或任一 `βK* ≠ 0` 或模态阻尼（M7-08）都需计入（旧 Newmark 语义：
+    // αM 项一直参与）
+    let need_damp = am != 0.0
+        || bk != 0.0
+        || damping.beta_k_init != 0.0
+        || damping.beta_k_comm != 0.0
+        || modal.is_some();
     let k_final = if bk != 0.0 {
         Some(assemble_tangent(domain)?)
     } else {
@@ -1622,6 +1685,7 @@ fn bdf2_inner(
         damping_matvec_into(
             ndof,
             damping,
+            modal,
             m_trip.as_slice(),
             kt,
             dk,
@@ -1658,9 +1722,10 @@ fn bdf2_inner(
 /// 方程：`M a_{n+1−αm} + C v_{n+1−αf} + f_int(u_{n+1−αf}) = (1−α_f)P_{n+1} + α_f P_n`，
 /// `a_{n+1−αm} = (1−α_m)a_{n+1} + α_m a_n`、`v_{n+1−αf} = (1−α_f)v_{n+1} + α_f v_n`、
 /// `u_{n+1−αf} = (1−α_f)u_{n+1} + α_f u_n`；Newmark 运动学（`γ, β` 来自参数集）。
-/// `K_eff = (1−α_m)/(βdt²)·M + (1−α_f)·γ/(βdt)·C + (1−α_f)·K_t`（`C` 含 Rayleigh 4 项，当前 `K_t` 取
-/// `u_{n+1−αf}` 处切线）。`t_old == 0` 首步按 t=0 平衡确定初始加速度 `a_0 = M⁻¹(P_0 − C v_0 − f_int(u_0))`。
-/// 收敛后以最终状态物理残差写反力 `R = f_int(u_{n+1}) + M a_{n+1} + C v_{n+1} − P_{n+1}` 并提交。
+/// `K_eff = (1−α_m)/(βdt²)·M + (1−α_f)·γ/(βdt)·C + (1−α_f)·K_t`（`C` 含 Rayleigh 4 项与模态阻尼
+/// `C_modal`（M7-08），当前 `K_t` 取 `u_{n+1−αf}` 处切线）。`t_old == 0` 首步按 t=0 平衡确定初始加速度
+/// `a_0 = M⁻¹(P_0 − C v_0 − f_int(u_0))`（含 `C_modal v_0`）。收敛后以最终状态物理残差写反力
+/// `R = f_int(u_{n+1}) + M a_{n+1} + C v_{n+1} − P_{n+1}` 并提交。
 #[allow(clippy::too_many_arguments)]
 fn generalized_alpha_inner(
     ctx: &mut TransientContext,
@@ -1672,6 +1737,7 @@ fn generalized_alpha_inner(
     t_old: f64,
     ga: GeneralizedAlpha,
     damping: Rayleigh,
+    modal: Option<&ModalDamping>,
     dk: DampingK,
     algorithm: Algorithm,
 ) -> Result<RunStats, FeaError> {
@@ -1764,6 +1830,7 @@ fn generalized_alpha_inner(
         damping_matvec_into(
             ndof,
             damping,
+            modal,
             m_trip.as_slice(),
             k_trip.as_slice(),
             dk,
@@ -1900,6 +1967,7 @@ fn generalized_alpha_inner(
         damping_matvec_into(
             ndof,
             damping,
+            modal,
             m_trip.as_slice(),
             k_trip.as_slice(),
             dk,
@@ -1918,13 +1986,13 @@ fn generalized_alpha_inner(
             }
         }
 
-        // K_eff = (1−α_m)·a0·M + (1−α_f)·[ (1 + a1·βK)K_t + a1·βKinit·K_0 + a1·βKcomm·K_c + a1·αM·M ]
+        // K_eff = (1−α_m)·a0·M + (1−α_f)·[ (1 + a1·βK)K_t + a1·βKinit·K_0 + a1·βKcomm·K_c + a1·αM·M + a1·C_modal ]
         let ck = wf * (1.0 + a1 * bkk);
         let ck0 = wf * a1 * damping.beta_k_init;
         let ckc = wf * a1 * damping.beta_k_comm;
         let cm = wm * a0 + wf * a1 * alm;
         trip.clear();
-        trip.reserve(k_trip.len() + m_trip.len());
+        trip.reserve(k_trip.len() + m_trip.len() + modal.map_or(0, |md| md.c_trip.len()));
         push_scaled(trip, k_trip.as_slice(), ck, free_of.as_slice());
         if ck0 != 0.0 {
             if let Some(k0) = dk.k0 {
@@ -1937,6 +2005,10 @@ fn generalized_alpha_inner(
             }
         }
         push_scaled(trip, m_trip.as_slice(), cm, free_of.as_slice());
+        if let Some(md) = modal {
+            // 模态阻尼切线项：(1−α_f)·a1·C_modal（v_{n+1−α_f} 的加权速度）
+            push_scaled(trip, md.c_trip.as_slice(), wf * a1, free_of.as_slice());
+        }
 
         solve_into(
             solver,
@@ -1986,8 +2058,11 @@ fn generalized_alpha_inner(
             n.disp[d] = u[i * ndf + d];
         }
     }
-    let need_damp =
-        alm != 0.0 || bkk != 0.0 || damping.beta_k_init != 0.0 || damping.beta_k_comm != 0.0;
+    let need_damp = alm != 0.0
+        || bkk != 0.0
+        || damping.beta_k_init != 0.0
+        || damping.beta_k_comm != 0.0
+        || modal.is_some();
     let k_final = if bkk != 0.0 {
         Some(assemble_tangent(domain)?)
     } else {
@@ -2009,6 +2084,7 @@ fn generalized_alpha_inner(
         damping_matvec_into(
             ndof,
             damping,
+            modal,
             m_trip.as_slice(),
             kt,
             dk,
@@ -2047,6 +2123,9 @@ fn generalized_alpha_inner(
 /// `A_{n+1} = M⁻¹(P_{n+1} − f_int(u_{n+1}))`、`v_{n+1} = (v_n + 0.5dt(a_n + A_{n+1}))/(1 + 0.5αM·dt)`、
 /// `a_{n+1} = A_{n+1} − αM v_{n+1}`。反力 `R = f_int + M a + C v − P_{n+1}`；`iterations=[1]`、`norms=[0]`。
 /// 无跨步历史：`u_{n−1}` 每次由 Taylor 重建（与携带历史代数等价），快照续算即时一致。
+/// `modal = Some(..)` → `badArgs`（M7-08：显式中心差分仅支持 Rayleigh `alphaM` 质量比例阻尼，
+/// 不支持模态阻尼 `C_modal`）。
+#[allow(clippy::too_many_arguments)]
 fn explicit_difference_inner(
     ctx: &mut TransientContext,
     domain: &mut Domain,
@@ -2054,8 +2133,14 @@ fn explicit_difference_inner(
     load_old: &[f64],
     dt: f64,
     damping: Rayleigh,
+    modal: Option<&ModalDamping>,
     algorithm: Algorithm,
 ) -> Result<RunStats, FeaError> {
+    if modal.is_some() {
+        return Err(FeaError::bad_args(
+            "ExplicitDifference does not support modal damping (use Newmark / HHT / TRBDF2 / GeneralizedAlpha, or clearModalDamping)",
+        ));
+    }
     let _ = validate_common(ctx, domain, load_new, dt, algorithm)?;
     let ndf = domain.ndf;
     let ndof = ctx.order.len() * ndf;
@@ -2434,6 +2519,7 @@ mod tests {
                 0.05,
                 h1,
                 Rayleigh::default(),
+                None,
                 dk,
                 Algorithm::Linear,
             )
@@ -2463,6 +2549,7 @@ mod tests {
             SolverKind::BandGeneral,
             dt,
             Rayleigh::default(),
+            None,
             dk,
             Algorithm::Linear,
         )
@@ -2480,6 +2567,7 @@ mod tests {
             SolverKind::BandGeneral,
             dt,
             Rayleigh::default(),
+            None,
             dk,
             &prev_u,
             &prev_v,
@@ -2537,6 +2625,7 @@ mod tests {
                 0.05,
                 Newmark::default(),
                 r1,
+                None,
                 DampingK::default(),
                 Algorithm::Linear,
             )
@@ -2548,6 +2637,7 @@ mod tests {
                 0.05,
                 Newmark::default(),
                 r2,
+                None,
                 dk,
                 Algorithm::Linear,
             )

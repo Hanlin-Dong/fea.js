@@ -1434,6 +1434,15 @@ fn check_serializable(s: &Session) -> Result<(), FeaError> {
             s.uniform_excitations.len()
         )));
     }
+    // M7-08：模态阻尼不随快照保存（模态基/频率绑定调用时刻切线 K 与质量 M，且 C_modal 为稠密算子；
+    // 恢复后若继续用旧基会与连续计算不一致）→ 明确拒绝（消息含 modal damping）。
+    if s.modal_damping.is_some() {
+        return Err(FeaError::Unimplemented(
+            "cannot serialize session with modal damping: modalDamping is not supported by save/restore \
+             (call clearModalDamping() before snapshot, then re-apply modalDamping after restore)"
+                .to_string(),
+        ));
+    }
     Ok(())
 }
 
