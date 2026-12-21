@@ -101,6 +101,8 @@ test("Example 1.1：2D 三杆桁架，节点 4 位移与动画帧计数", async 
   await expect(summary).toContainText("Example 1.1");
   await expect(summary).toContainText("0.530092");
   await expect(summary).toContainText("-0.177893");
+  // 第一帧由 viewer 动画循环异步渲染；status=ok 可能早于首帧，先等首帧再取基线（防偶发竞态）
+  await page.waitForFunction(() => window.__feajsDebug.framesRendered > 0, null, { timeout: 10_000 });
   const st = await state(page);
   expect(st.lastRun.ok).toBe(true);
   expect(st.lastRun.title).toContain("Example 1.1");

@@ -31,6 +31,8 @@
 | [`shell_wall_diaphragm.js`](shell_wall_diaphragm.js) | **M4-03** · 壳剪力墙 + `rigidDiaphragm`（direction=2，xz 平面）：顶层 3 节点刚性隔板，主从位移关系与反力平衡 | `tests/js/l4_shell_wall.test.ts` | `tests/golden/L4_shell.json` |
 | [`js_material_damper.js`](js_material_damper.js) | **M6-01** · `registerUniaxialMaterial`：JS class 自定义单轴材料 `MyDamper`（弹性-理想塑性）→ `Truss` 循环 5 步对照解析 + `FiberSection`/`DispBeamColumn2D` 悬臂 pushover 10 步 | `tests/js/m6_js_material.test.ts` | —（解析值） |
 | [`save_restore_pushover.js`](save_restore_pushover.js) | **M6.5** · save / restore：同一非线性纤维柱 pushover（`Concrete02`+`Steel01` 纤维截面 + `DispBeamColumn2D` Lobatto 5）连续 10 步 vs 第 5 步后 `toJSON/fromJSON` 与 `saveBinary/loadBinary` 恢复续 5 步；打印快照规模、往返一致性与 max diff | `tests/js/m6_5_save_restore.test.ts` | —（与连续路径对比） |
+| [`arc_length_pushover.js`](arc_length_pushover.js) | **M7-01** · `ArcLength`（位移范数 `‖Δu‖₂=Δs`）软化路径 pushover：Concrete01 受压软化桁架（L=10, A=2）15 步越过峰值 `t=8 @ u=-0.02`（采样峰值步 7 `t=7.961111`、末步 `7.027778`）+ 与 `DisplacementControl` 同 u 对照 `max |Δt| = 8.882e-16` + `MinUnbalDispNorm` 上升段 8 步自适应 Δλ | `tests/js/m7_integrators.test.ts` | —（解析平衡路径） |
+| [`modal_analysis.js`](modal_analysis.js) | **M7-02** · `eigen` 模态分析：2D 悬臂梁（8 单元 `ElasticBeamColumn2D` 一致质量）前 3 阶 `λ/ω/f/T` + Euler–Bernoulli 理论对照（一阶 ω 相对误差 2.08e-6）+ 振型摘要 + 残差 `9.43e-13` / `ΦᵀMΦ−I` `4.31e-15` + Steel01 屈服前后切线频率 λ 100→10 | `tests/js/m7_eigen.test.ts` | —（解析 / 理论） |
 
 ## 运行
 
@@ -66,6 +68,8 @@ node examples/example7_1_shell.js
 node examples/shell_wall_diaphragm.js
 node examples/js_material_damper.js
 node examples/save_restore_pushover.js
+node examples/arc_length_pushover.js
+node examples/modal_analysis.js
 ```
 
 ## 预期输出
@@ -323,4 +327,63 @@ step   ux      continuous uy    JSON/resume uy   binary/resume uy  iters(cont/js
 max diff vs continuous (steps 6..10): JSON=0.000e+0, binary=0.000e+0  (threshold 1e-12: PASS)
 ```
 
-共 **27** 个示例（全部 `node examples/*.js` 可跑；`save_restore_pushover.js` 退出码 0 且末行 `PASS`）。
+```text
+$ node examples/arc_length_pushover.js
+ArcLength pushover — Concrete01 softening truss (L=10, A=2, Δs=0.003)
+step       u           t        t_analytic   residual    iters
+   1 -3.000000e-3 2.220000000  2.220000000     0.00e+0   [1]
+   2 -6.000000e-3 4.080000000  4.080000000     0.00e+0   [1]
+   3 -9.000000e-3 5.580000000  5.580000000     0.00e+0   [1]
+   4 -1.200000e-2 6.720000000  6.720000000     0.00e+0   [1]
+   5 -1.500000e-2 7.500000000  7.500000000     0.00e+0   [1]
+   6 -1.800000e-2 7.920000000  7.920000000     0.00e+0   [1]
+   7 -2.100000e-2 7.961111111  7.961111111     0.00e+0   [1]
+   8 -2.400000e-2 7.844444444  7.844444444     0.00e+0   [1]
+   9 -2.700000e-2 7.727777778  7.727777778     0.00e+0   [1]
+  10 -3.000000e-2 7.611111111  7.611111111     0.00e+0   [1]
+  11 -3.300000e-2 7.494444444  7.494444444     0.00e+0   [1]
+  12 -3.600000e-2 7.377777778  7.377777778     0.00e+0   [1]
+  13 -3.900000e-2 7.261111111  7.261111111     0.00e+0   [1]
+  14 -4.200000e-2 7.144444444  7.144444444     0.00e+0   [1]
+  15 -4.500000e-2 7.027777778  7.027777778     0.00e+0   [1]
+peak sampled: step 7  t=7.961111111  u=-0.021000  (analytic peak t=8.0 @ u=-0.02; sampled near peak because Δs=0.003)
+final: t=7.027777778  u=-0.045000  (descending branch)
+a.time = 7.027777778, iterations per step = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+DisplacementControl (ux step -0.003) same 15 u points: max |Δt(ArcLength − DC)| = 8.882e-16
+
+MinUnbalDispNorm (dlambda1=0.5, Jd=5, maxLambda=0.6) — ascending branch
+step      Δλ         t      t_analytic   iters
+   1 0.500000000 0.500000000  0.500000000   [4]
+   2 0.600000000 1.100000000  1.100000000   [4]
+   3 0.600000000 1.700000000  1.700000000   [4]
+   4 0.600000000 2.300000000  2.300000000   [4]
+   5 0.600000000 2.900000000  2.900000000   [4]
+   6 0.600000000 3.500000000  3.500000000   [4]
+   7 0.600000000 4.100000000  4.100000000   [4]
+   8 0.600000000 4.700000000  4.700000000   [4]
+MinUnbalDispNorm final t = 4.700000000 (peak t=8.0 not crossed by design: load-control branch only)
+
+OK: ArcLength crosses the softening peak; MinUnbalDispNorm adapts Δλ.
+```
+
+```text
+$ node examples/modal_analysis.js
+2D cantilever beam — 8 ElasticBeamColumn2D elements (L=10, E=1000, A=1, I=0.01, rho=1, consistent mass)
+mode    eigenvalue λ      ω (rad/s)        f (Hz)        T (s)     ω_theory     rel.err
+   1      0.012362415    0.111186397   0.017695865   56.510378   0.111186165     2.08e-6
+   2      0.485596465    0.696847519   0.110906727    9.016586   0.696791804     8.00e-5
+   3      3.811178270    1.952223929   0.310706088    3.218476   1.951037228     6.08e-4
+mode 1: max |φ| at node 9.uy = 0.632458; tip [ux,uy,rz] = [0, 0.6325, 0.08706]
+mode 2: max |φ| at node 9.uy = 0.632556; tip [ux,uy,rz] = [0, 0.6326, 0.3024]
+mode 3: max |φ| at node 9.uy = 0.633207; tip [ux,uy,rz] = [0, 0.6332, 0.497]
+max relative residual ‖Kφ−λMφ‖ = 9.430e-13; max |ΦᵀMΦ − I| = 4.313e-15 (M-normalized)
+
+Nonlinear tangent eigen — 1-DOF Steel01 hardening bar (E=100, Fy=1, b=0.1, m=1)
+elastic:   λ=100.000000  ω=10.000000 rad/s
+post-yield (t=1.5, u=0.060000): λ=10.000000  ω=3.162278 rad/s  (tangent bE=10 → λ=10)
+state preserved after eigen: disp=0.060000, axial=1.500000
+
+OK: modal analysis + tangent-stiffness eigen complete.
+```
+
+共 **29** 个示例（全部 `node examples/*.js` 可跑；`save_restore_pushover.js` 退出码 0 且末行 `PASS`）。

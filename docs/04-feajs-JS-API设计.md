@@ -37,7 +37,7 @@ import { Model, Elastic, Truss } from "fea.js";
 
 | 类 | 构造 | 方法（v0.1） |
 |---|---|---|
-| `Model` | `new Model({ ndm: 1\|2\|3, ndf })` | `addNode(tag, ...coords) → Node` · `addElement(el) → el` · `rigidDiaphragm({ direction, master, nodes })`（静力）· `plainPattern(series?) → PlainPattern` · `addPattern(p)` · `analysis(type, cfg?) → Analysis` · `rayleigh(opts)` · `loadConst()` · `setTime(t)` · `reactions() → Float64Array` · `systemMatrix(opts?)` · `recorder(opts) → Recorder` · `toJSON() → string` · `Model.fromJSON(json) → Model` · `saveBinary() → Uint8Array` · `Model.loadBinary(bytes) → Model` · `node(tag) → Node` · `element(tag) → ElementRef` · `log()` · `dispose()` |
+| `Model` | `new Model({ ndm: 1\|2\|3, ndf })` | `addNode(tag, ...coords) → Node` · `addElement(el) → el` · `rigidDiaphragm({ direction, master, nodes })`（静力）· `plainPattern(series?) → PlainPattern` · `addPattern(p)` · `analysis(type, cfg?) → Analysis` · `eigen(numModes?) → EigenResult` · `rayleigh(opts)` · `loadConst()` · `setTime(t)` · `reactions() → Float64Array` · `systemMatrix(opts?)` · `recorder(opts) → Recorder` · `toJSON() → string` · `Model.fromJSON(json) → Model` · `saveBinary() → Uint8Array` · `Model.loadBinary(bytes) → Model` · `node(tag) → Node` · `element(tag) → ElementRef` · `log()` · `dispose()` |
 | `Analysis` | 由 `m.analysis()` 返回 | `run(n, {onStep}?) → Result` · `iterations() → number[]` · `testNorms() → number[]` · `time` · `loadFactor` |
 | `Result` | 由 `run()` 返回 | `{ ok: true, steps: n, iterations: number[], time: number }` |
 
@@ -118,6 +118,8 @@ s.setTrialStrain(0.002); s.stress(); s.tangent();
 |---|---|
 | `LoadControl` | `{ stepSize }` |
 | `DisplacementControl` | `{ node, dof: "ux" \| 1, step }` |
+| `ArcLength` | `{ step }`（位移范数柱面弧长 `‖Δu‖₂ = Δs`；需 `NewtonRaphson`/`ModifiedNewton`） |
+| `MinUnbalDispNorm` | `{ dlambda1, Jd?, minLambda?, maxLambda? }`（自适应荷载步；`Δλ_next = sign·clamp(|Δλ|·Jd/max(k,1))`） |
 | `Newmark` | `{ gamma, beta }` |
 | `HHT` | `{ alpha }` |
 | `TRBDF2` | `{}`（M3 可后置） |
@@ -129,7 +131,7 @@ s.setTrialStrain(0.002); s.stress(); s.tangent();
 
 ```ts
 {
-  integrator?: LoadControl | DisplacementControl | Newmark | HHT | TRBDF2,   // 默认: static→LoadControl(1), transient→Newmark(0.5,0.25)
+  integrator?: LoadControl | DisplacementControl | ArcLength | MinUnbalDispNorm | Newmark | HHT | TRBDF2,   // 默认: static→LoadControl(1), transient→Newmark(0.5,0.25)
   algorithm?:  Linear | NewtonRaphson | ModifiedNewton,                    // 默认: Linear
   solver?:     "bandGeneral" | "bandSPD" | "fullGeneral" | "profileSPD" | "sparseGeneral" | "sparseSYM" | "diagonal",  // 默认 bandGeneral
   numberer?:   "plain" | "rcm",                                            // 默认 rcm
@@ -272,6 +274,7 @@ console.log(n3.disp()[0], n3.accel()[0]);
 | `ops.reactions()` | `m.reactions()` |
 | `ops.eleForce(1)` | `el.force()` |
 | `ops.printA('-ret')` | `m.systemMatrix()` |
+| `ops.eigen(n)` | `m.eigen(n)` → `{ numModes, eigenvalues, frequencies, periods, modeShapes }`（当前切线 `K` + 质量 `M`；M-归一振型） |
 
 ---
 

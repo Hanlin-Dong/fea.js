@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! feajs-analysis — 分析编排（M1 线性静力 · M2 Newton/位移控制 · M3-01 Newmark 时程）。
+//! feajs-analysis — 分析编排（M1 线性静力 · M2 Newton/位移控制 · M3-01 Newmark 时程 · M7 弧长/自适应步/特征值）。
 
 #![forbid(unsafe_code)]
 
 mod diaphragm;
+pub mod eigen;
 pub mod static_analysis;
 pub mod transient;
 
+pub use eigen::{solve_eigen, EigenResult};
 pub use static_analysis::{
-    assemble_mass_matrix, assemble_tangent, run_disp_ctrl_step, run_newton_step, run_static_step,
-    Algorithm, Integrator, RunStats,
+    assemble_mass_matrix, assemble_tangent, run_arc_length_step, run_disp_ctrl_step,
+    run_min_unbal_step, run_newton_step, run_static_step, Algorithm, Integrator, RunStats,
 };
 pub use transient::{
     run_transient_step, DampingK, Hht, Newmark, Rayleigh, TransientContext, TransientIntegrator,

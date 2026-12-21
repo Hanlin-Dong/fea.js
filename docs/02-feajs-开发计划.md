@@ -745,6 +745,8 @@ feajs/                              # 仓库根（建议 D:/feajs）
 | 11 | `Corotational` 变换（4 个脚本用过）、`TwoNodeLink` 更多方向 | |
 | 12 | **GPU/WebGPU 后端**（M8：G0 spike → G1 `gpuCg` → G2 显式动力学 batch；6–8 周） | 大模型加速；见 05 文档 |
 
+> 状态（滚动）：本批已交付优先级 1–2（`ArcLength` / `MinUnbalDispNorm` 静力积分器与 `eigen` 特征值/模态分析；见 [`MILESTONE-M7.md`](MILESTONE-M7.md)、[`specs/M7-01-integrators.md`](specs/M7-01-integrators.md)、[`specs/M7-02-eigen-modal.md`](specs/M7-02-eigen-modal.md)）；优先级 3–12 尚未实现，保留为持续 backlog（上表不变）。
+
 ---
 
 ## 5. 测试与验收体系

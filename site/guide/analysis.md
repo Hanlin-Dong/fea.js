@@ -16,7 +16,7 @@ const res = a.run(1);   // { ok: true, steps: 1, iterations: [...], norms: [...]
 | `kind` | `"static"` \| `"transient"` | — | 静力 / 动力时程（`"transient"` 需 `dt`）；其他值 → `unimplemented` |
 | `opts.dt` | `number` | — | 动力时程必填：时间步（`> 0`）；静力不接受（→ `badArgs`） |
 | `opts.solver` | `SolverName` | `"bandGeneral"` | 线性解法器（见下表） |
-| `opts.integrator` | `LoadControl` \| `DisplacementControl` \| `Newmark` \| `HHT` \| `TRBDF2` | static：`new LoadControl({ stepSize: 1 })`；transient：`new Newmark()` | 荷载控制 / 位移控制 / 时程积分（Newmark、HHT-α、TRBDF2） |
+| `opts.integrator` | `LoadControl` \| `DisplacementControl` \| `ArcLength` \| `MinUnbalDispNorm` \| `Newmark` \| `HHT` \| `TRBDF2` | static：`new LoadControl({ stepSize: 1 })`；transient：`new Newmark()` | 荷载控制 / 位移控制 / 弧长法 / 自适应荷载步 / 时程积分（Newmark、HHT-α、TRBDF2） |
 | `opts.algorithm` | `Linear` \| `NewtonRaphson` \| `ModifiedNewton` | `new Linear()` | 一次线性求解或 Newton 迭代 |
 
 - **未知选项键**（不在 `solver` / `integrator` / `algorithm` / `numberer` / `constraints`，以及仅 transient 的 `dt` 之内）→ `FeaError("badArgs")`。
@@ -119,6 +119,57 @@ const r1 = a.run(1);   // 受控 dof 位移 += step；r1.time = 参考荷载因�
 - `run(1)` 返回的 `res.time` 就是当前的荷载因子 `t`（对线性参考荷载 = 该参考荷载的放大倍数）。
 - `dof` 为固定 dof → `badArgs`；`step` 为 0 → `badArgs`；算法不能用 `Linear`（`NewtonRaphson` / `ModifiedNewton`）。
 - 合适的 `step` 大小直接影响收敛：下降段建议用小步长。
+
+## `ArcLength`（弧长法）
+
+```js
+import { ArcLength, NewtonRaphson } from "fea.js";
+
+const a = m.analysis("static", {
+  integrator: new ArcLength({ step: 0.003 }),   // 位移范数约束 ‖Δu‖₂ = Δs
+  algorithm: new NewtonRaphson({ tol: 1e-10, maxIter: 30 }),
+});
+const r = a.run(1);   // r.time = 荷载因子（越过峰值后可下降）；r.norms[0] = 最终残差 ‖R‖₂
+```
+
+- 每步从当前收敛状态出发，自由 dof 位移增量满足 `‖Δu‖₂ = Δs`（**位移范数**柱面弧长，无额外荷载权重参数）。
+- 预测：解 `K q = dP/dt`，`Δu_pred = q·sign·Δs/‖q‖`（首步 `sign=+1`，之后延续上一步位移增量方向）；
+  校正：解 `K δu_r = R`、`K δu_q = dP/dt`，由约束二次方程求荷载因子增量 `δt`
+  （两实根中取与当前 `Δu` 同向的根），更新 `Δu`、`Δt`、`t`。
+- 收敛判据 `‖R_free‖₂ < tol`（`NormUnbalance`）；每步至少 1 次校正（线性弹性步 `iterations = [1]`）；
+  收敛后写反力并提交。
+- 需要非零 `dP/dt`（默认 `LinearSeries` 参考荷载；`ConstantSeries` / `loadConst` 冻结 / 无荷载 → `badArgs`）。
+- 算法须用 `NewtonRaphson` / `ModifiedNewton`（`new Linear()` + `ArcLength` → `badArgs`）；**不支持**
+  `rigidDiaphragm`（`unimplemented`）。
+- 失败（无实根 / 不收敛 / 奇异）→ 退回上一收敛步（位移 / 材料 / `time`）并抛 `FeaError`，可换 `maxIter`
+  或更小 `step` 继续。
+- 适合软化 / 极限点 pushover（`r.time` 先升后降）；精确极限点处若切线恰好奇异会报 `singular`，采样步长
+  避免恰好落在极值点即可。
+
+## `MinUnbalDispNorm`（自适应荷载步）
+
+```js
+import { MinUnbalDispNorm, NewtonRaphson } from "fea.js";
+
+const a = m.analysis("static", {
+  integrator: new MinUnbalDispNorm({ dlambda1: 0.05, Jd: 5, minLambda: 1e-8, maxLambda: 0.3 }),
+  algorithm: new NewtonRaphson({ tol: 1e-9, maxIter: 30 }),
+});
+a.run(15);   // 每步 t += Δλ；下一步 Δλ 按上一步迭代次数 k 自适应
+```
+
+| 选项 | 默认 | 说明 |
+|---|---|---|
+| `dlambda1` | — | 首步荷载增量（非 0 有限；负值允许 → 方向保持） |
+| `Jd` | `5` | 目标迭代次数（整数 `>= 1`） |
+| `minLambda` | `1e-8` | 增量绝对值下限（`> 0`） |
+| `maxLambda` | `1e6` | 增量绝对值上限（`>= minLambda`） |
+
+- 每步以 `t_new = t + Δλ` 施加 `P(t_new)`，按荷载控制式 Newton（或 `Linear` 一次求解）求平衡。
+- 成功步后：`Δλ_next = sign(Δλ) · clamp(|Δλ| · Jd / max(k, 1), minLambda, maxLambda)`，`k` = 该步迭代次数
+  （迭代多则缩步、少则增步；`Linear` 每步 `k = 1` → 按 ×`Jd` 增长到上限）。
+- 自适应状态跨 `run(1)` 调用持久；新建 `analysis(...)` 重新从 `dlambda1` 开始。
+- 支持 `rigidDiaphragm`；不收敛 / 奇异 → 回滚（位移 / 材料 / `time` 不变）并抛错；换更小 `dlambda1` 可继续。
 
 ## 算法 `algorithm`
 
@@ -260,6 +311,11 @@ const kvals = new Float64Array(kbuf, 8, nnz);
 | `m.analysis("static", { bogus: 1 })` | `badArgs`（未知选项） |
 | `m.analysis("static", { numberer: "rcm" })` / `{ constraints: "plain" }` | `unimplemented` |
 | `new LoadControl({ stepSize: 0 })` / `{ stepSize: NaN }` | `badArgs` / `nonFinite` |
+| `new ArcLength({ step: 0 })` / `{ step: NaN }` / 缺少 `step` | `badArgs` / `nonFinite` / `badArgs` |
+| `ArcLength` + `Linear` 算法 / 仅 `ConstantSeries` / 无荷载 | `badArgs` |
+| `ArcLength` + `rigidDiaphragm` | `unimplemented` |
+| `new MinUnbalDispNorm({})` / `dlambda1: 0` / `Jd: 0` 或小数 / `minLambda <= 0` / `minLambda > maxLambda` | `badArgs` |
+| `MinUnbalDispNorm` 参数为 `NaN`/`Inf` | `nonFinite` |
 | `a.run(1)`（约束不足） | `singular` |
 | `a.run(1)`（Newton / DC 不收敛） | `convergence`（并回滚到上一收敛步） |
 | `m.rigidDiaphragm` 非共面 / 重复从节点 / master 混入 slaves / 方向非法 | `badArgs`（非共面消息含 `plane`） |

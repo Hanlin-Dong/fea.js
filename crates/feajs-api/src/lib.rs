@@ -17,8 +17,8 @@ pub use session::{
 
 // 静力算法 / 积分器（M2-02 / M2-03）；动力时程（M3-01）
 pub use feajs_analysis::{
-    Algorithm, DampingK, Hht, Integrator, Newmark, Rayleigh, RunStats, TransientIntegrator, Trbdf2,
-    Trbdf2State,
+    Algorithm, DampingK, EigenResult, Hht, Integrator, Newmark, Rayleigh, RunStats,
+    TransientIntegrator, Trbdf2, Trbdf2State,
 };
 
 // 时间序列（M1 静力用）

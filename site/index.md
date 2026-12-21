@@ -23,7 +23,9 @@ features:
   - title: 2D / 3D 梁柱、桁架、连续体与壳
     details: Truss · ElasticBeamColumn2D / 3D · DispBeamColumn2D · ForceBeamColumn2D · PDelta2D · FourNodeQuad / Tri31 / SSPquad（2D）· Brick / SSPbrick（3D 实体）· ShellMITC4 + ElasticMembranePlateSection（壳）· rigidDiaphragm（静力刚性隔板）· ElasticIsotropic · eleLoad 体/边/面荷载 · stress()/strain()。
   - title: 静力非线性分析
-    details: LoadControl / DisplacementControl · Linear / NewtonRaphson / ModifiedNewton · 7 种线性解法器；失败自动回滚到上一收敛步。
+    details: LoadControl / DisplacementControl · ArcLength（弧长法越过软化极限点）· MinUnbalDispNorm（自适应荷载步）· Linear / NewtonRaphson / ModifiedNewton · 7 种线性解法器；失败自动回滚到上一收敛步。
+  - title: 特征值 / 模态分析
+    details: m.eigen(numModes?) 求自由 dof 上 K φ = λ M φ：当前切线刚度 K + 节点/单元质量 M，返回特征值 / 频率 / 周期 / M-归一振型（不修改模型状态）；可用于非线性切线频率变化。
   - title: 稳定错误模型
     details: 所有错误都是 FeaError（name + 稳定 code）：badArgs / nonFinite / singular / convergence / unimplemented …
   - title: 浏览器模拟器 v0.1

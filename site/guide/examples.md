@@ -32,6 +32,8 @@
 | `shell_wall_diaphragm.js` | 壳剪力墙 + `rigidDiaphragm`（direction=2，xz 平面）：顶层 3 节点刚性隔板，展示主从位移关系与反力平衡 |
 | `js_material_damper.js` | JS class 自定义单轴材料：`registerUniaxialMaterial("MyDamper", proto)` → `Truss` 循环对照解析 + 纤维悬臂梁 `DispBeamColumn2D` pushover |
 | `save_restore_pushover.js` | 模型快照与恢复：连续 10 步 pushover vs 第 5 步后 `toJSON/fromJSON` 与 `saveBinary/loadBinary` 恢复续 5 步（max diff 0） |
+| `arc_length_pushover.js` | 弧长法 pushover：`ArcLength({ step })` 越过 Concrete01 软化峰值（`t` 先升后降）+ 位移控制对照 + `MinUnbalDispNorm` 自适应 `Δλ` |
+| `modal_analysis.js` | 模态分析：`m.eigen(3)` 悬臂梁前 3 阶频率 / 振型（Euler–Bernoulli 对照、残差/正交性）+ 屈服前后切线频率变化 |
 
 ## 示例 A：`Steel01` 单杆拉伸 + Newton 迭代
 

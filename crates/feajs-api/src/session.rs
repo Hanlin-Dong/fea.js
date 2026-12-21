@@ -5,8 +5,9 @@
 //! `nodal_load` · `run_static` · 结果读取（位移 / 反力 / 轴力）。
 
 use feajs_analysis::{
-    assemble_mass_matrix, assemble_tangent, run_disp_ctrl_step, run_newton_step, run_static_step,
-    Algorithm, DampingK, Hht, Integrator, Newmark, Rayleigh, RunStats, TransientContext,
+    assemble_mass_matrix, assemble_tangent, run_arc_length_step, run_disp_ctrl_step,
+    run_min_unbal_step, run_newton_step, run_static_step, solve_eigen, Algorithm, DampingK,
+    EigenResult, Hht, Integrator, Newmark, Rayleigh, RunStats, TransientContext,
     TransientIntegrator, Trbdf2State,
 };
 use feajs_core::{
@@ -293,6 +294,12 @@ pub struct Session {
     pub rayleigh_kc: Option<Vec<(usize, usize, f64)>>,
     /// 实例级材料注册表（M6-01）：`new` 默认装入全部内置材料；可经 `registry_mut` 追加/替换。
     pub registry: Registry,
+    /// ArcLength 跨步方向延续（M7-01）：上一步收敛的位移增量（自由 dof 缩减向量）。
+    /// 非 ArcLength 运行会重置；失败步不覆盖（保留上一成功步方向）。
+    pub arc_length_prev_du: Option<Vec<f64>>,
+    /// MinUnbalDispNorm 跨 `run` 调用的自适应步长状态（M7-01）：
+    /// `(dlambda1, jd, min_lambda, max_lambda, next_dlambda)`；参数不匹配时以 `dlambda1` 重新开始。
+    pub min_unbal_state: Option<(f64, usize, f64, f64, f64)>,
     pub(crate) next_elem_tag: Tag,
 }
 
@@ -316,6 +323,8 @@ impl Session {
             rayleigh_k0: None,
             rayleigh_kc: None,
             registry,
+            arc_length_prev_du: None,
+            min_unbal_state: None,
             next_elem_tag: 1,
         })
     }
@@ -1148,6 +1157,9 @@ impl Session {
         algorithm: Algorithm,
         total: &mut RunStats,
     ) -> Result<(), FeaError> {
+        // 切换积分器：清除 ArcLength 方向延续 / MinUnbalDispNorm 自适应状态（M7-01）
+        self.arc_length_prev_du = None;
+        self.min_unbal_state = None;
         if !step_size.is_finite() {
             return Err(FeaError::NonFinite(format!(
                 "LoadControl: stepSize = {step_size}"
@@ -1622,7 +1634,8 @@ impl Session {
         res
     }
 
-    /// 连续 `steps` 步（`a.run(n)`）：`integrator`（LoadControl / DisplacementControl）× `algorithm`。
+    /// 连续 `steps` 步（`a.run(n)`）：`integrator`（LoadControl / DisplacementControl / ArcLength /
+    /// MinUnbalDispNorm）× `algorithm`（M7-01 新增后两者；见各积分器文档）。
     pub fn run_with(
         &mut self,
         solver: SolverKind,
@@ -1652,7 +1665,189 @@ impl Session {
             Integrator::DisplacementControl { node, dof, step } => {
                 self.run_displacement_control_into(solver, steps, node, dof, step, algorithm, total)
             }
+            Integrator::ArcLength { step } => {
+                // 切换积分器：清 MinUnbalDispNorm 自适应状态；ArcLength 保值方向延续
+                self.min_unbal_state = None;
+                self.run_arc_length_into(solver, steps, step, algorithm, total)
+            }
+            Integrator::MinUnbalDispNorm {
+                dlambda1,
+                jd,
+                min_lambda,
+                max_lambda,
+            } => {
+                // 切换积分器：清 ArcLength 方向延续；MinUnbalDispNorm 自适应状态按参数匹配延续
+                self.arc_length_prev_du = None;
+                self.run_min_unbal_into(
+                    solver, steps, dlambda1, jd, min_lambda, max_lambda, algorithm, total,
+                )
+            }
         }
+    }
+
+    /// 清除 MinUnbalDispNorm 自适应步长状态（M7-01）：新建 `analysis("static", { integrator:
+    /// new MinUnbalDispNorm(...) })` 时由 wasm 层调用 → 首步重新从 `dlambda1` 开始。
+    pub fn reset_min_unbal(&mut self) {
+        self.min_unbal_state = None;
+    }
+
+    /// 连续 `steps` 步 ArcLength（M7-01）：每步调用 `feajs_analysis::run_arc_length_step`；
+    /// 成功后 `self.time = t_new` 并记录上一步位移增量（自由 dof 缩减向量）用于方向延续；
+    /// 失败（无实根 / 不收敛 / 奇异）→ domain 已回滚，`self.time` 与方向状态不变。
+    pub fn run_arc_length_into(
+        &mut self,
+        solver: SolverKind,
+        steps: usize,
+        step: f64,
+        algorithm: Algorithm,
+        total: &mut RunStats,
+    ) -> Result<(), FeaError> {
+        let ndf = self.domain.ndf;
+        let order = self.domain.node_order();
+        let pos: FxHashMap<Tag, usize> = order.iter().enumerate().map(|(i, &tg)| (tg, i)).collect();
+        let terms = self.uniform_terms()?;
+        // 克隆 Plain 模式（与 DisplacementControl 相同）：闭包不借用 self → 循环内可 record_step
+        let patterns = self.patterns.clone();
+        let load_fn = |t: f64| -> Result<(Vec<f64>, Vec<f64>), FeaError> {
+            Ok(load_vectors(&patterns, &terms, ndf, &order, &pos, t))
+        };
+        let res = (|| -> Result<(), FeaError> {
+            for _ in 0..steps {
+                let prev = self.arc_length_prev_du.clone();
+                let (stats, t_new, du) = run_arc_length_step(
+                    &mut self.domain,
+                    &load_fn,
+                    self.time,
+                    step,
+                    solver,
+                    algorithm,
+                    prev.as_deref(),
+                )?;
+                total.steps += 1;
+                total.iterations.extend(stats.iterations.iter().copied());
+                total.norms.extend(stats.norms.iter().copied());
+                self.time = t_new;
+                self.arc_length_prev_du = Some(du);
+                self.record_step();
+            }
+            Ok(())
+        })();
+        total.time = self.time;
+        res
+    }
+
+    /// 连续 `steps` 步 MinUnbalDispNorm（M7-01）：每步以当前增量 `Δλ` 求解 `P(t + Δλ)` 的平衡
+    /// （`run_min_unbal_step`：Newton / ModifiedNewton 复用既有路径，支持刚性隔板；`Linear` 允许，
+    /// 每步 `k = 1`）；成功后 `t += Δλ`，并按
+    /// `Δλ_next = sign(Δλ) · clamp(|Δλ| · jd / max(k, 1), min_lambda, max_lambda)` 更新下一步增量。
+    /// 失败（不收敛 / 奇异）→ domain 已回滚，`self.time` 不变，自适应状态停在失败步的 `Δλ`。
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_min_unbal_into(
+        &mut self,
+        solver: SolverKind,
+        steps: usize,
+        dlambda1: f64,
+        jd: usize,
+        min_lambda: f64,
+        max_lambda: f64,
+        algorithm: Algorithm,
+        total: &mut RunStats,
+    ) -> Result<(), FeaError> {
+        // 参数校验（任意 steps 都校验）
+        if !dlambda1.is_finite() {
+            return Err(FeaError::NonFinite(format!(
+                "MinUnbalDispNorm: dlambda1 = {dlambda1}"
+            )));
+        }
+        if dlambda1 == 0.0 {
+            return Err(FeaError::bad_args(
+                "MinUnbalDispNorm: dlambda1 must be non-zero",
+            ));
+        }
+        if jd < 1 {
+            return Err(FeaError::bad_args(format!(
+                "MinUnbalDispNorm: jd must be >= 1, got {jd}"
+            )));
+        }
+        if !min_lambda.is_finite() {
+            return Err(FeaError::NonFinite(format!(
+                "MinUnbalDispNorm: minLambda = {min_lambda}"
+            )));
+        }
+        if !max_lambda.is_finite() {
+            return Err(FeaError::NonFinite(format!(
+                "MinUnbalDispNorm: maxLambda = {max_lambda}"
+            )));
+        }
+        if min_lambda <= 0.0 {
+            return Err(FeaError::bad_args(format!(
+                "MinUnbalDispNorm: minLambda must be > 0, got {min_lambda}"
+            )));
+        }
+        if max_lambda <= 0.0 {
+            return Err(FeaError::bad_args(format!(
+                "MinUnbalDispNorm: maxLambda must be > 0, got {max_lambda}"
+            )));
+        }
+        if min_lambda > max_lambda {
+            return Err(FeaError::bad_args(format!(
+                "MinUnbalDispNorm: minLambda ({min_lambda}) must be <= maxLambda ({max_lambda})"
+            )));
+        }
+        // 自适应状态：参数完全一致 → 延续 next_dlambda；否则从 dlambda1 开始
+        let same_params = |st: &Option<(f64, usize, f64, f64, f64)>| -> Option<f64> {
+            match st {
+                Some((a, j, mn, mx, next))
+                    if a.to_bits() == dlambda1.to_bits()
+                        && *j == jd
+                        && mn.to_bits() == min_lambda.to_bits()
+                        && mx.to_bits() == max_lambda.to_bits() =>
+                {
+                    Some(*next)
+                }
+                _ => None,
+            }
+        };
+        let mut dlambda = same_params(&self.min_unbal_state).unwrap_or(dlambda1);
+
+        let ndf = self.domain.ndf;
+        let order = self.domain.node_order();
+        let pos: FxHashMap<Tag, usize> = order.iter().enumerate().map(|(i, &tg)| (tg, i)).collect();
+        let terms = self.uniform_terms()?;
+        let patterns = self.patterns.clone();
+        let res = (|| -> Result<(), FeaError> {
+            for _ in 0..steps {
+                let t_new = self.time + dlambda;
+                let p = load_vectors(&patterns, &terms, ndf, &order, &pos, t_new).0;
+                let stats = run_min_unbal_step(&mut self.domain, &p, solver, algorithm)?;
+                total.steps += 1;
+                total.iterations.extend(stats.iterations.iter().copied());
+                total.norms.extend(stats.norms.iter().copied());
+                self.time = t_new;
+                let k = stats.iterations.last().copied().unwrap_or(1).max(1);
+                let mag = ((dlambda.abs() * jd as f64) / k as f64).clamp(min_lambda, max_lambda);
+                dlambda = if dlambda >= 0.0 { mag } else { -mag };
+                self.min_unbal_state = Some((dlambda1, jd, min_lambda, max_lambda, dlambda));
+                self.record_step();
+            }
+            Ok(())
+        })();
+        if res.is_err() {
+            // 失败：状态停在失败步的 Δλ（换参数的新 analysis 会重新从新 dlambda1 开始）
+            self.min_unbal_state = Some((dlambda1, jd, min_lambda, max_lambda, dlambda));
+        }
+        total.time = self.time;
+        res
+    }
+
+    /// 特征值 / 模态分析（M7-02）：自由 dof 上 `K φ = λ M φ`（`K` = 当前切线刚度，`M` = 节点
+    /// 对角质量 + 单元质量）；自写 Cholesky + 循环 Jacobi；振型 M-归一（`φᵀMφ = 1`）。
+    ///
+    /// 不 commit、不改 `time` / 位移；固定 dof 处振型分量为 0；`eigenvectors` 每个长度 = `ndof`
+    /// （节点 tag 升序 × ndf）。错误：`numModes` 0 / 超自由 dof 数 / 无自由 dof / K 非正定或奇异
+    /// （机构）/ M 全零或正特征值不足 → `badArgs`；`rigidDiaphragm` → `unimplemented`。
+    pub fn eigen(&mut self, num_modes: usize) -> Result<EigenResult, FeaError> {
+        solve_eigen(&mut self.domain, num_modes)
     }
 
     /// 位移控制（DisplacementControl）：每步受控 dof `+= step`；荷载因子/伪时间 `t` 由平衡解出。
@@ -1685,6 +1880,9 @@ impl Session {
         algorithm: Algorithm,
         total: &mut RunStats,
     ) -> Result<(), FeaError> {
+        // 切换积分器：清除 ArcLength 方向延续 / MinUnbalDispNorm 自适应状态（M7-01）
+        self.arc_length_prev_du = None;
+        self.min_unbal_state = None;
         let ndf = self.domain.ndf;
         let order = self.domain.node_order();
         let pos: FxHashMap<Tag, usize> = order.iter().enumerate().map(|(i, &tg)| (tg, i)).collect();

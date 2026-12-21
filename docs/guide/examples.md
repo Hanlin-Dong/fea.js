@@ -31,6 +31,8 @@ node examples/example7_1_shell.js
 node examples/shell_wall_diaphragm.js
 node examples/js_material_damper.js
 node examples/save_restore_pushover.js
+node examples/arc_length_pushover.js
+node examples/modal_analysis.js
 ```
 
 | 示例 | 内容 | 测试（读同一个 golden） | golden |
@@ -62,6 +64,8 @@ node examples/save_restore_pushover.js
 | [`shell_wall_diaphragm.js`](../../examples/shell_wall_diaphragm.js) | **M4-03** · 壳剪力墙 + `rigidDiaphragm`（direction=2，xz 平面）：顶层 3 节点刚性隔板、主从位移关系、反力平衡 | `tests/js/l4_shell_wall.test.ts` | `tests/golden/L4_shell.json` |
 | [`js_material_damper.js`](../../examples/js_material_damper.js) | **M6-01** · `registerUniaxialMaterial`：JS class 自定义单轴材料 `MyDamper`（弹性-理想塑性）→ `Truss` 循环 5 步 + 纤维悬臂 `DispBeamColumn2D` pushover 10 步 | `tests/js/m6_js_material.test.ts` | —（解析值） |
 | [`save_restore_pushover.js`](../../examples/save_restore_pushover.js) | **M6.5** · save / restore：非线性纤维柱 pushover（Concrete02 + Steel01）连续 10 步 vs 第 5 步后 `toJSON/fromJSON`、`saveBinary/loadBinary` 恢复续 5 步；打印快照规模/往返一致/max diff | `tests/js/m6_5_save_restore.test.ts` | —（与连续路径对比） |
+| [`arc_length_pushover.js`](../../examples/arc_length_pushover.js) | **M7-01** · `ArcLength`（`‖Δu‖₂=Δs`）Concrete01 受压软化桁架 15 步越过峰值（t 先升后降）+ 与 `DisplacementControl` 同 u 对照 + `MinUnbalDispNorm` 自适应 Δλ 上升段 | `tests/js/m7_integrators.test.ts` | —（解析平衡路径） |
+| [`modal_analysis.js`](../../examples/modal_analysis.js) | **M7-02** · `m.eigen(3)` 2D 悬臂梁前 3 阶（Euler–Bernoulli 理论对照）+ 残差/正交性 + Steel01 屈服前后切线频率 | `tests/js/m7_eigen.test.ts` | —（解析 / 理论） |
 
 ## 1. `example1_1.js` · 2D 三杆桁架
 
@@ -279,7 +283,26 @@ a.run(1);
 - 限制：`recorder` / `envelopeRecorder` / `uniformExcitation` 非空、插件/JS class 自定义对象 →
   `unimplemented`；求解配置（积分器/算法/步长）不保存，恢复后重新 `analysis(...)` 再 `run`。
 
-## 15. 这些数字怎么来的
+## 15. `arc_length_pushover.js` / `modal_analysis.js` · 弧长法、自适应荷载步与模态分析（M7 首批）
+
+- **`arc_length_pushover.js`**：
+  - `ArcLength({ step: 0.003 })` + `NewtonRaphson` 单杆 `Truss`（`Concrete01(fpc=-4, epsc0=-0.002, fpcu=-0.5, epsU=-0.02)`，
+    `L=10, A=2`）受压向位移 15 步。解析峰值 `t=8 @ u=-0.02`（软化段 `t` 从 `7.961111 @ u=-0.021` 降到
+    `7.027778 @ u=-0.045`）；采样峰值在步 7（`Δs=0.003` 不恰好落在极值点），每步 `iterations=[1]`、残差 `0`。
+  - 与 `DisplacementControl({ node, dof: "ux", step: -0.003 })` 同 15 个 `u` 点对照：`max |Δt| = 8.882e-16`。
+  - `MinUnbalDispNorm({ dlambda1: 0.5, Jd: 5, maxLambda: 0.6 })` 上升段 8 步：`Δλ` 从 `0.5` 增至上限 `0.6` 后保持，
+    每步 `k=4`。
+- **`modal_analysis.js`**：
+  - 2D 悬臂梁（8×`ElasticBeamColumn2D`，`L=10, E=1000, A=1, I=0.01, rho=1, consistent`）`m.eigen(3)`：
+    `λ = [0.012362415, 0.485596465, 3.811178270]`，`ω = [0.111186397, 0.696847519, 1.952223929]` rad/s，
+    与 Euler–Bernoulli 理论相对误差 `2.08e-6 / 8.00e-5 / 6.08e-4`（8 单元离散误差）。
+  - 残差 `max ‖Kφ−λMφ‖/‖Kφ‖ = 9.430e-13`；`max |ΦᵀMΦ − I| = 4.313e-15`（M-归一）。
+  - 1-DOF `Steel01` 硬化杆（`E=100, Fy=1, b=0.1, m=1`）：弹性 `λ=100, ω=10`；屈服后（`t=1.5, u=0.06`）切线
+    `bE=10` → `λ=10, ω=3.162278`；`eigen` 不改位移/轴力（`u=0.06, N=1.5`）。
+- 完整数值与限制见 [`../specs/M7-01-integrators.md`](../specs/M7-01-integrators.md)、
+  [`../specs/M7-02-eigen-modal.md`](../specs/M7-02-eigen-modal.md)。
+
+## 16. 这些数字怎么来的
 
 - `oracle/cases/L1_*.py` 用 OpenSeesPy 3.8.0 建同一个模型 → `oracle/gen.py` 写出 `tests/golden/*.json`（仅开发机，不入发布物）。
 - Rust 集成测试 `crates/feajs-api/tests/l1_*.rs` 与 JS 测试 `tests/js/l1_*.test.ts`（`pnpm test` / vitest）都读同一份 golden 做断言。

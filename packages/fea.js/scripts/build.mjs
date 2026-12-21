@@ -12,6 +12,7 @@
 // M5: 绑定复核 — node 入口补同构 `init()`（异步 no-op），d.ts 补 `init` 声明（浏览器入口加载 wasm）。
 // M6-03: WASM 插件运行时 `loadWasmPlugin(source, opts)`（uniaxial + element）、`addElement` 插件分派、
 //        d.ts `PluginElement` / `WasmPluginInfo`。
+// M7: `ArcLength` / `MinUnbalDispNorm` 静力积分器 + `Model.eigen()` 特征值/模态。
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -827,7 +828,7 @@ __registerFacadeClasses();
 export const init = async () => {};
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version, registerUniaxialMaterial } = wasm;
+export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, ArcLength, MinUnbalDispNorm, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version, registerUniaxialMaterial } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
 `,
 );
@@ -846,7 +847,7 @@ export async function init(...args) {
 }
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version, registerUniaxialMaterial } = wasm;
+export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, ArcLength, MinUnbalDispNorm, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version, registerUniaxialMaterial } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
 `,
 );
@@ -926,9 +927,11 @@ export declare class Model {
   addShellMITC4(el: ShellMITC4): ElementRef;
   rigidDiaphragm(opts: { direction: 1 | 2 | 3 | "x" | "y" | "z"; master: Node; nodes: Node[] }): void;
   plainPattern(series?: LinearSeries | ConstantSeries | Path | Trig): PlainPattern;
-  analysis(kind: "static", opts?: { solver?: SolverName; integrator?: LoadControl | DisplacementControl; algorithm?: Linear | NewtonRaphson | ModifiedNewton }): Analysis;
+  analysis(kind: "static", opts?: { solver?: SolverName; integrator?: LoadControl | DisplacementControl | ArcLength | MinUnbalDispNorm; algorithm?: Linear | NewtonRaphson | ModifiedNewton }): Analysis;
   analysis(kind: "transient", opts: { dt: number; solver?: SolverName; integrator?: Newmark | HHT | TRBDF2; algorithm?: Linear | NewtonRaphson | ModifiedNewton }): Analysis;
   rayleigh(opts: { alphaM?: number; betaK?: number; betaKinit?: number; betaKcomm?: number }): void;
+  /** 特征值 / 模态分析：自由 dof 上 K φ = λ M φ（当前切线刚度 K + 节点/单元质量 M；不修改模型状态）。 */
+  eigen(numModes?: number | { numModes?: number }): EigenResult;
   uniformExcitation(opts: { direction: number | "ux" | "uy" | "uz"; series: LinearSeries | ConstantSeries | Path | Trig }): void;
   loadConst(opts?: { time?: number }): void;
   setTime(t: number): void;
@@ -1166,6 +1169,26 @@ export declare class DisplacementControl {
   readonly dof: string | number;
   readonly step: number;
   readonly kind: "DisplacementControl";
+}
+export declare class ArcLength {
+  constructor(opts: { step: number });
+  readonly step: number;
+  readonly kind: "ArcLength";
+}
+export declare class MinUnbalDispNorm {
+  constructor(opts: { dlambda1: number; Jd?: number; minLambda?: number; maxLambda?: number });
+  readonly dlambda1: number;
+  readonly Jd: number;
+  readonly minLambda: number;
+  readonly maxLambda: number;
+  readonly kind: "MinUnbalDispNorm";
+}
+export interface EigenResult {
+  numModes: number;
+  eigenvalues: number[];
+  frequencies: number[];
+  periods: number[];
+  modeShapes: Float64Array[];
 }
 export declare class Newmark {
   constructor(opts?: { gamma?: number; beta?: number });

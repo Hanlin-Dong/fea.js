@@ -528,6 +528,7 @@ impl Model {
         let is_transient = kind == "transient";
         let mut solver = SolverKind::BandGeneral;
         let mut static_integrator: Option<Integrator> = None;
+        let mut reset_min_unbal = false;
         let mut saw_transient_integrator: Option<&'static str> = None;
         let mut transient_integrator = TransientIntegrator::default();
         let mut dt: Option<f64> = None;
@@ -599,6 +600,21 @@ impl Model {
                             self.inner.borrow().domain.node(node).map_err(to_js_err)?;
                             static_integrator =
                                 Some(Integrator::DisplacementControl { node, dof, step });
+                        }
+                        "ArcLength" => {
+                            let step = parse_arc_length_js(&integ).map_err(to_js_err)?;
+                            static_integrator = Some(Integrator::ArcLength { step });
+                        }
+                        "MinUnbalDispNorm" => {
+                            let (dlambda1, jd, min_lambda, max_lambda) =
+                                parse_min_unbal_js(&integ).map_err(to_js_err)?;
+                            static_integrator = Some(Integrator::MinUnbalDispNorm {
+                                dlambda1,
+                                jd,
+                                min_lambda,
+                                max_lambda,
+                            });
+                            reset_min_unbal = true;
                         }
                         "Newmark" => {
                             let g = opt_f64(&integ, "gamma").map_err(to_js_err)?.unwrap_or(0.5);
@@ -703,13 +719,17 @@ impl Model {
         } else {
             if let Some(kind) = saw_transient_integrator {
                 return Err(to_js_err(FeaError::bad_args(format!(
-                    "analysis: static requires LoadControl / DisplacementControl integrator (got {kind})"
+                    "analysis: static requires a static integrator (LoadControl / DisplacementControl / ArcLength / MinUnbalDispNorm), got {kind}"
                 ))));
             }
             AnalysisKind::Static {
                 integrator: static_integrator.unwrap_or(Integrator::LoadControl { step: 1.0 }),
             }
         };
+        if reset_min_unbal {
+            // 新 analysis 的 MinUnbalDispNorm 首步从 dlambda1 重新开始（M7-01）
+            self.inner.borrow_mut().reset_min_unbal();
+        }
         Ok(Analysis {
             model: Rc::clone(&self.inner),
             solver,
@@ -935,6 +955,42 @@ impl Model {
             &JsValue::from_str("colIndices"),
             &js_sys::Uint32Array::from(cols.as_slice()).into(),
         );
+        Ok(obj.into())
+    }
+
+    /// `m.eigen(numModes?) → { numModes, eigenvalues, frequencies, periods, modeShapes }`（M7-02）
+    ///
+    /// 自由 dof 上 `K φ = λ M φ`（`K` = 当前切线刚度，`M` = 节点对角质量 + 单元质量）；自写
+    /// Cholesky + 循环 Jacobi；振型 M-归一（`φᵀMφ = 1`，最大幅值分量取正号），固定 dof 处为 0。
+    /// `numModes`：正整数（缺省 1）或 `{ numModes?: number }`。返回：
+    /// - `eigenvalues`（λ，升序）、`frequencies`（ω = √λ rad/s）、`periods`（T = 2π/ω s）；
+    /// - `modeShapes`：`Float64Array[]`，每个长度 = `节点数 × ndf`（节点 tag 升序 × ndf）。
+    /// 不修改模型状态（不 commit、不改 time/位移）。K 非正定 / 奇异 / 无自由 dof / numModes 越界 /
+    /// M 全零或正特征值不足 → `badArgs`；`rigidDiaphragm` → `unimplemented`。
+    #[wasm_bindgen(js_name = eigen)]
+    pub fn eigen(&self, num_modes: Option<JsValue>) -> Result<JsValue, JsValue> {
+        let n = parse_eigen_modes(&num_modes).map_err(to_js_err)?;
+        let res = self.inner.borrow_mut().eigen(n).map_err(to_js_err)?;
+        let obj = js_sys::Object::new();
+        let set = |k: &str, v: JsValue| {
+            let _ = js_sys::Reflect::set(&obj, &JsValue::from_str(k), &v);
+        };
+        set("numModes", JsValue::from_f64(res.eigenvalues.len() as f64));
+        let arr_of = |xs: &[f64]| -> JsValue {
+            let a = js_sys::Array::new();
+            for v in xs {
+                a.push(&JsValue::from_f64(*v));
+            }
+            a.into()
+        };
+        set("eigenvalues", arr_of(&res.eigenvalues));
+        set("frequencies", arr_of(&res.frequencies));
+        set("periods", arr_of(&res.periods));
+        let shapes = js_sys::Array::new();
+        for shape in &res.eigenvectors {
+            shapes.push(&js_sys::Float64Array::from(shape.as_slice()).into());
+        }
+        set("modeShapes", shapes.into());
         Ok(obj.into())
     }
 
@@ -3847,6 +3903,213 @@ fn parse_disp_ctl(integ: &JsValue, ndm: usize, ndf: usize) -> Result<(i32, usize
 }
 
 // ---------------------------------------------------------------------------
+// ArcLength / MinUnbalDispNorm（M7-01）
+// ---------------------------------------------------------------------------
+
+/// `new ArcLength({ step })` — 柱面弧长法积分器（位移范数约束 `‖Δu‖₂ = Δs`，M7-01）。
+///
+/// 仅选项 `step`（弧长半径 `Δs`，有限且 `> 0`）；`kind = "ArcLength"`。
+/// 与 `analysis("static", { integrator: new ArcLength({ step }), algorithm: new NewtonRaphson(...) })`
+/// 配合；`Linear` 算法 / 仅 Constant（`dP/dt = 0`）/ `rigidDiaphragm` → 明确错误。
+#[wasm_bindgen]
+pub struct ArcLength {
+    step: f64,
+}
+
+#[wasm_bindgen]
+impl ArcLength {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<ArcLength, JsValue> {
+        if opts.is_undefined() || opts.is_null() {
+            return Err(to_js_err(FeaError::bad_args(
+                "ArcLength: options object required (e.g. { step: 0.01 })",
+            )));
+        }
+        check_opts_keys(&opts, "ArcLength", &["step"]).map_err(to_js_err)?;
+        let step_js = get_prop(&opts, "step").ok_or_else(|| {
+            to_js_err(FeaError::bad_args("ArcLength: option \"step\" is required"))
+        })?;
+        let step = step_js.as_f64().ok_or_else(|| {
+            to_js_err(FeaError::bad_args(
+                "ArcLength: step must be a finite number",
+            ))
+        })?;
+        if !step.is_finite() {
+            return Err(to_js_err(FeaError::NonFinite(format!(
+                "ArcLength: step = {step}"
+            ))));
+        }
+        if step <= 0.0 {
+            return Err(to_js_err(FeaError::bad_args(format!(
+                "ArcLength: step must be > 0, got {step}"
+            ))));
+        }
+        Ok(ArcLength { step })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn step(&self) -> f64 {
+        self.step
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "ArcLength".to_string()
+    }
+}
+
+/// `new MinUnbalDispNorm({ dlambda1, Jd?, minLambda?, maxLambda? })` — 自适应荷载步积分器（M7-01）。
+///
+/// `dlambda1` 首步荷载增量（非 0 有限；负值允许，方向保持）；`Jd` 目标迭代次数（整数 `>= 1`，默认 5）；
+/// `minLambda`（默认 `1e-8`）/ `maxLambda`（默认 `1e6`）步长绝对值上下限（`0 < minLambda <= maxLambda`）。
+/// 收敛后下一步 `Δλ_next = sign(Δλ)·clamp(|Δλ|·Jd/max(k,1), minLambda, maxLambda)`。
+#[wasm_bindgen]
+pub struct MinUnbalDispNorm {
+    dlambda1: f64,
+    jd: usize,
+    min_lambda: f64,
+    max_lambda: f64,
+}
+
+#[wasm_bindgen]
+impl MinUnbalDispNorm {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<MinUnbalDispNorm, JsValue> {
+        if opts.is_undefined() || opts.is_null() {
+            return Err(to_js_err(FeaError::bad_args(
+                "MinUnbalDispNorm: options object required (e.g. { dlambda1: 0.1 })",
+            )));
+        }
+        check_opts_keys(
+            &opts,
+            "MinUnbalDispNorm",
+            &["dlambda1", "Jd", "minLambda", "maxLambda"],
+        )
+        .map_err(to_js_err)?;
+        let (dlambda1, jd, min_lambda, max_lambda) =
+            parse_min_unbal_js(&opts).map_err(to_js_err)?;
+        Ok(MinUnbalDispNorm {
+            dlambda1,
+            jd,
+            min_lambda,
+            max_lambda,
+        })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn dlambda1(&self) -> f64 {
+        self.dlambda1
+    }
+
+    #[wasm_bindgen(getter, js_name = Jd)]
+    pub fn jd(&self) -> f64 {
+        self.jd as f64
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn minLambda(&self) -> f64 {
+        self.min_lambda
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn maxLambda(&self) -> f64 {
+        self.max_lambda
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "MinUnbalDispNorm".to_string()
+    }
+}
+
+/// 从 `ArcLength` 对象读 `step`（有限且 `> 0`）。
+fn parse_arc_length_js(integ: &JsValue) -> Result<f64, FeaError> {
+    let step = get_prop(integ, "step")
+        .and_then(|v| v.as_f64())
+        .ok_or_else(|| FeaError::bad_args("ArcLength: missing numeric step"))?;
+    if !step.is_finite() {
+        return Err(FeaError::NonFinite(format!("ArcLength: step = {step}")));
+    }
+    if step <= 0.0 {
+        return Err(FeaError::bad_args(format!(
+            "ArcLength: step must be > 0, got {step}"
+        )));
+    }
+    Ok(step)
+}
+
+/// 从 `MinUnbalDispNorm` 对象读 `(dlambda1, Jd, minLambda, maxLambda)`（校验同构造器）。
+fn parse_min_unbal_js(integ: &JsValue) -> Result<(f64, usize, f64, f64), FeaError> {
+    let dlambda1 = match get_prop(integ, "dlambda1") {
+        None => {
+            return Err(FeaError::bad_args(
+                "MinUnbalDispNorm: option \"dlambda1\" is required",
+            ))
+        }
+        Some(v) => {
+            let f = v.as_f64().ok_or_else(|| {
+                FeaError::bad_args("MinUnbalDispNorm: dlambda1 must be a finite number")
+            })?;
+            if !f.is_finite() {
+                return Err(FeaError::NonFinite(format!(
+                    "MinUnbalDispNorm: dlambda1 = {f}"
+                )));
+            }
+            f
+        }
+    };
+    if dlambda1 == 0.0 {
+        return Err(FeaError::bad_args(
+            "MinUnbalDispNorm: dlambda1 must be non-zero",
+        ));
+    }
+    let opt_num = |key: &str| -> Result<Option<f64>, FeaError> {
+        match get_prop(integ, key) {
+            None => Ok(None),
+            Some(v) if v.is_undefined() || v.is_null() => Ok(None),
+            Some(v) => {
+                let f = v.as_f64().ok_or_else(|| {
+                    FeaError::bad_args(format!("MinUnbalDispNorm: {key} must be a finite number"))
+                })?;
+                if !f.is_finite() {
+                    return Err(FeaError::NonFinite(format!(
+                        "MinUnbalDispNorm: {key} = {f}"
+                    )));
+                }
+                Ok(Some(f))
+            }
+        }
+    };
+    let jd_f = opt_num("Jd")?.unwrap_or(5.0);
+    if jd_f.fract() != 0.0 || jd_f < 1.0 || jd_f > 1e15 {
+        return Err(FeaError::bad_args(format!(
+            "MinUnbalDispNorm: Jd must be an integer >= 1, got {jd_f}"
+        )));
+    }
+    let jd = jd_f as usize;
+    let min_lambda = opt_num("minLambda")?.unwrap_or(1e-8);
+    let max_lambda = opt_num("maxLambda")?.unwrap_or(1e6);
+    if min_lambda <= 0.0 {
+        return Err(FeaError::bad_args(format!(
+            "MinUnbalDispNorm: minLambda must be > 0, got {min_lambda}"
+        )));
+    }
+    if max_lambda <= 0.0 {
+        return Err(FeaError::bad_args(format!(
+            "MinUnbalDispNorm: maxLambda must be > 0, got {max_lambda}"
+        )));
+    }
+    if min_lambda > max_lambda {
+        return Err(FeaError::bad_args(format!(
+            "MinUnbalDispNorm: minLambda ({min_lambda}) must be <= maxLambda ({max_lambda})"
+        )));
+    }
+    Ok((dlambda1, jd, min_lambda, max_lambda))
+}
+
+// ---------------------------------------------------------------------------
 // TimeSeries（静态 M1 只用于 LoadControl 的 t 缩放）
 // ---------------------------------------------------------------------------
 
@@ -4152,6 +4415,56 @@ pub(crate) fn single_dof(v: &JsValue, ndm: usize, ndf: usize) -> Result<usize, F
 // ---------------------------------------------------------------------------
 // 非线性算法对象（M2-02）：NewtonRaphson / ModifiedNewton
 // ---------------------------------------------------------------------------
+
+/// 解析 `m.eigen(numModes?)` 的入参（M7-02）：缺省 / `undefined` / `null` → `1`；正整数字面量，
+/// 或 `{ numModes?: number }`（未知键 → `badArgs`）；非有限 → `nonFinite`；0 / 负数 / 小数 /
+/// 非数类型 → `badArgs`。
+fn parse_eigen_modes(v: &Option<JsValue>) -> Result<usize, FeaError> {
+    let parse_num = |x: &JsValue| -> Result<usize, FeaError> {
+        let f = x
+            .as_f64()
+            .ok_or_else(|| FeaError::bad_args("eigen: numModes must be a positive integer"))?;
+        if !f.is_finite() {
+            return Err(FeaError::NonFinite(format!("eigen: numModes = {f}")));
+        }
+        if f.fract() != 0.0 || f < 1.0 || f > 1e15 {
+            return Err(FeaError::bad_args(format!(
+                "eigen: numModes must be a positive integer, got {f}"
+            )));
+        }
+        Ok(f as usize)
+    };
+    let Some(v) = v else {
+        return Ok(1);
+    };
+    if v.is_undefined() || v.is_null() {
+        return Ok(1);
+    }
+    if let Some(f) = v.as_f64() {
+        return parse_num(&JsValue::from_f64(f));
+    }
+    if v.is_object() && !js_sys::Array::is_array(v) {
+        let obj: &js_sys::Object = v.unchecked_ref();
+        for k in js_sys::Object::keys(obj).iter() {
+            if let Some(key) = k.as_string() {
+                if key != "numModes" {
+                    return Err(FeaError::bad_args(format!(
+                        "eigen: unknown option {key:?} (supported: numModes)"
+                    )));
+                }
+            }
+        }
+        match get_prop(v, "numModes") {
+            None => Ok(1),
+            Some(x) if x.is_undefined() || x.is_null() => Ok(1),
+            Some(x) => parse_num(&x),
+        }
+    } else {
+        Err(FeaError::bad_args(
+            "eigen: numModes must be a positive integer or { numModes }",
+        ))
+    }
+}
 
 /// 解析 `{ tol?, maxIter? }`：默认 `tol = 1e-10`、`maxIter = 30`。
 fn parse_algo_opts(opts: Option<JsValue>, what: &str) -> Result<(f64, usize), JsValue> {

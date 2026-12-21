@@ -737,7 +737,7 @@ fn run_newton_step_with_diaphragm(
     })
 }
 
-/// 静力积分器（M2-03）。
+/// 静力积分器（M2-03 / M7-01）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Integrator {
     /// 荷载控制：每步 `t += step`；荷载 = `P(t)`。
@@ -754,6 +754,24 @@ pub enum Integrator {
         dof: usize,
         /// 每步位移增量（非 0、有限）。
         step: f64,
+    },
+    /// 柱面弧长法（M7-01）：位移范数约束 `‖Δu‖₂ = Δs`（Crisfield 1981 柱面弧长，自写）。
+    /// 参数仅 `step = Δs > 0`（有限）；需非零 `dP/dt`（非冻结 `LinearSeries` 等）。
+    ArcLength {
+        /// 弧长半径（每步位移增量 2-范数；有限且 `> 0`）。
+        step: f64,
+    },
+    /// 自适应荷载控制（M7-01）：每步荷载增量 `Δλ` 按上一成功步迭代次数 `k` 调整：
+    /// `Δλ_next = sign(Δλ) · clamp(|Δλ| · jd / max(k, 1), min_lambda, max_lambda)`。
+    MinUnbalDispNorm {
+        /// 首步荷载增量（非 0、有限；符号即荷载方向）。
+        dlambda1: f64,
+        /// 目标迭代次数（`>= 1`）。
+        jd: usize,
+        /// 步长绝对值下限（`> 0`，有限）。
+        min_lambda: f64,
+        /// 步长绝对值上限（`>= min_lambda`，有限）。
+        max_lambda: f64,
     },
 }
 
@@ -975,6 +993,339 @@ where
         },
         t,
     ))
+}
+
+fn vec_dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
+}
+
+fn vec_norm(a: &[f64]) -> f64 {
+    vec_dot(a, a).sqrt()
+}
+
+/// 弧长约束二次方程 `a δt² + b δt + c = 0` 的根选择（M7-01）。
+///
+/// 两实根 `δt1/δt2` 中取使新增量 `w = v + δu_q·δt` 与当前增量 `du` 内积更大者
+/// （位移范数柱面弧长：保持沿当前加载方向前进；1-DOF 下唯一对应 `w = ±Δs` 中与 `du` 同向的根）；
+/// 两方向几乎相同（重根 / `δu_q ⊥ du`）时取 `|δt|` 更小者。
+fn arc_select_root(v: &[f64], du_q: &[f64], du: &[f64], dt1: f64, dt2: f64) -> f64 {
+    let score = |dt: f64| -> f64 {
+        (0..v.len())
+            .map(|k| (v[k] + du_q[k] * dt) * du[k])
+            .sum::<f64>()
+    };
+    let s1 = score(dt1);
+    let s2 = score(dt2);
+    let scale = s1.abs().max(s2.abs()).max(1e-300);
+    if (s1 - s2).abs() <= 1e-13 * scale {
+        if dt1.abs() <= dt2.abs() {
+            dt1
+        } else {
+            dt2
+        }
+    } else if s1 > s2 {
+        dt1
+    } else {
+        dt2
+    }
+}
+
+/// 一步柱面弧长法（`ArcLength`；位移范数约束 `‖Δu‖₂ = Δs`，M7-01）。
+///
+/// 算法（Crisfield 1981 柱面弧长标准形式，自写）：
+/// 1. 从 committed `(u0, t0)` 出发：`K_t = K(u0)`（ModifiedNewton 整步复用该切线）；
+///    `R0 = P(t0) − f_int(u0)`、`q = K⁻¹ dP/dt`、`r = K⁻¹ R0`（自由 dof）。
+/// 2. 预测：`‖q‖ > 0`（`dP/dt` 在自由 dof 上全零 → `badArgs`）；符号 `sign = +1`（首步）或
+///    `sign(q·Δu_prev)`（延续上一步收敛的位移增量方向）；`Δt_pred = sign·Δs/‖q‖`、
+///    `Δu_pred = q·Δt_pred`（满足 `‖Δu_pred‖ = Δs`）。
+/// 3. 校正（每迭代）：在当前 trial 装配 `K`、`f_int`；`R = P(t) − f_int`；解 `K δu_r = R`、
+///    `K δu_q = dP/dt`；令 `v = Δu + δu_r`，解约束二次方程
+///    `a δt² + b δt + c = 0`（`a = ‖δu_q‖²`、`b = 2 v·δu_q`、`c = ‖v‖² − Δs²`），按
+///    [`arc_select_root`] 选根；更新 `Δu ← v + δu_q δt`、`Δt ← Δt + δt`、`u = u0 + Δu`、`t = t0 + Δt`。
+/// 4. 收敛判据 `‖R_free‖₂ < tol`（`NormUnbalance`，与 `DisplacementControl` 一致）；`RunStats.norms`
+///    记最终 `‖R‖₂`。每步至少做 1 次校正迭代（线性弹性步预测即精确，迭代 1 次、校正量 ~0）。
+/// 5. 无实根 / 不收敛 / 求解奇异 → 回滚到步前 committed 状态（节点 + 单元 + 查询缓存）并返回错误；
+///    返回的 `t_new = t0 + Δt` 仅在成功时有效。
+///
+/// 返回 `(RunStats, t_new, Δu_free)`：`Δu_free` 是本步收敛的位移增量（自由 dof 缩减向量），
+/// 供上一步方向延续（`prev_du`）。`prev_du` 长度不等于自由 dof 数时视为 `None`。
+#[allow(clippy::too_many_arguments)]
+pub fn run_arc_length_step<F>(
+    domain: &mut Domain,
+    load_fn: &F,
+    t0: f64,
+    step: f64,
+    solver: SolverKind,
+    algorithm: Algorithm,
+    prev_du: Option<&[f64]>,
+) -> Result<(RunStats, f64, Vec<f64>), FeaError>
+where
+    F: Fn(f64) -> Result<(Vec<f64>, Vec<f64>), FeaError>,
+{
+    match run_arc_length_step_inner(domain, load_fn, t0, step, solver, algorithm, prev_du) {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            // 不收敛 / 无实根 / 求解奇异 / 状态确定错误 → 统一回滚到上一收敛步
+            domain.revert_to_last_commit()?;
+            Err(e)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_arc_length_step_inner<F>(
+    domain: &mut Domain,
+    load_fn: &F,
+    t0: f64,
+    step: f64,
+    solver: SolverKind,
+    algorithm: Algorithm,
+    prev_du: Option<&[f64]>,
+) -> Result<(RunStats, f64, Vec<f64>), FeaError>
+where
+    F: Fn(f64) -> Result<(Vec<f64>, Vec<f64>), FeaError>,
+{
+    let (tol, max_iter, modified) = match algorithm {
+        Algorithm::NewtonRaphson { tol, max_iter } => (tol, max_iter, false),
+        Algorithm::ModifiedNewton { tol, max_iter } => (tol, max_iter, true),
+        Algorithm::Linear => {
+            return Err(FeaError::bad_args(
+                "ArcLength requires algorithm NewtonRaphson or ModifiedNewton",
+            ))
+        }
+    };
+    if !tol.is_finite() {
+        return Err(FeaError::NonFinite(format!("convergence tol = {tol}")));
+    }
+    if tol <= 0.0 {
+        return Err(FeaError::bad_args(format!(
+            "convergence tol must be > 0, got {tol}"
+        )));
+    }
+    if max_iter == 0 {
+        return Err(FeaError::bad_args("max_iter must be >= 1"));
+    }
+    if !step.is_finite() {
+        return Err(FeaError::NonFinite(format!("ArcLength: step = {step}")));
+    }
+    if step <= 0.0 {
+        return Err(FeaError::bad_args(format!(
+            "ArcLength: step (Δs) must be > 0, got {step}"
+        )));
+    }
+    if !t0.is_finite() {
+        return Err(FeaError::NonFinite(format!("ArcLength: t0 = {t0}")));
+    }
+    if !domain.diaphragms.is_empty() {
+        return Err(FeaError::Unimplemented(
+            "ArcLength with rigidDiaphragm is not supported (use LoadControl or DisplacementControl)"
+                .to_string(),
+        ));
+    }
+    let ndf = domain.ndf;
+    let order: Vec<Tag> = domain.node_order();
+    let ndof = order.len() * ndf;
+    let pos: FxHashMap<Tag, usize> = order.iter().enumerate().map(|(i, &t)| (t, i)).collect();
+    let (free_of, nfree) = free_dof_map(domain, &order)?;
+    if nfree == 0 {
+        return Err(FeaError::bad_args("ArcLength: no free dofs to solve"));
+    }
+
+    // ---- committed 位移 u0（步开始 trial = committed） ----
+    let mut u0 = vec![0.0f64; ndof];
+    for (i, tag) in order.iter().enumerate() {
+        let n = domain.node(*tag)?;
+        for d in 0..ndf {
+            u0[i * ndf + d] = n.disp[d];
+        }
+    }
+    let extract = |v: &[f64]| -> Vec<f64> {
+        let mut out = vec![0.0f64; nfree];
+        for g in 0..ndof {
+            if let Some(r) = free_of[g] {
+                out[r] = v[g];
+            }
+        }
+        out
+    };
+    let reduce_k = |k_full: &[(usize, usize, f64)]| -> Vec<(usize, usize, f64)> {
+        let mut trip = Vec::with_capacity(k_full.len());
+        for &(i, j, v) in k_full {
+            if let (Some(a), Some(b)) = (free_of[i], free_of[j]) {
+                trip.push((a, b, v));
+            }
+        }
+        trip
+    };
+    let write_disp = |domain: &mut Domain, du: &[f64]| -> Result<(), FeaError> {
+        for (i, tag) in order.iter().enumerate() {
+            let n = domain.node_mut(*tag)?;
+            for (d, disp) in n.disp.iter_mut().enumerate().take(ndf) {
+                let g = i * ndf + d;
+                *disp = match free_of[g] {
+                    Some(r) => u0[g] + du[r],
+                    None => u0[g],
+                };
+            }
+        }
+        Ok(())
+    };
+
+    // ---- 步首装配（u0 处切线 + 内力）与预测 ----
+    let (k_full0, _) = assemble_tangent_and_resisting(domain, &pos)?;
+    let (p0, dp0) = load_fn(t0)?;
+    if p0.len() != ndof || dp0.len() != ndof {
+        return Err(FeaError::bad_args("ArcLength: load vector length mismatch"));
+    }
+    if p0.iter().any(|v| !v.is_finite()) || dp0.iter().any(|v| !v.is_finite()) {
+        return Err(FeaError::NonFinite(
+            "ArcLength: non-finite load / load rate".to_string(),
+        ));
+    }
+    let k_trip0 = reduce_k(&k_full0);
+    let dp_f0 = extract(&dp0);
+    let q_vec = feajs_numerics::solve(solver, nfree, &k_trip0, &dp_f0)?;
+    let q_norm = vec_norm(&q_vec);
+    if !q_norm.is_finite() || q_norm <= 0.0 {
+        return Err(FeaError::bad_args(
+            "ArcLength: dP/dt is zero on all free dofs — use a non-frozen LinearSeries pattern",
+        ));
+    }
+    let sign = match prev_du {
+        Some(d) if d.len() == nfree && vec_dot(&q_vec, d) < 0.0 => -1.0,
+        _ => 1.0,
+    };
+    let dt = sign * step / q_norm;
+    let mut du: Vec<f64> = q_vec.iter().map(|v| v * dt).collect();
+    let mut t = t0 + dt;
+    write_disp(domain, &du)?;
+
+    // ModifiedNewton：整步复用步首切线
+    let k_first: Option<Vec<(usize, usize, f64)>> = if modified { Some(k_full0) } else { None };
+
+    let mut iterations = 0usize;
+    let (f_int_final, p_final, last_norm) = loop {
+        // ---- 当前 trial 的切线 + 内力 ----
+        let (k_full, f_int) = match &k_first {
+            Some(k) => (k.clone(), assemble_internal_force(domain, &pos)?),
+            None => assemble_tangent_and_resisting(domain, &pos)?,
+        };
+        let (p, dp) = load_fn(t)?;
+        if p.len() != ndof || dp.len() != ndof {
+            return Err(FeaError::bad_args("ArcLength: load vector length mismatch"));
+        }
+        if p.iter().any(|v| !v.is_finite()) || dp.iter().any(|v| !v.is_finite()) {
+            return Err(FeaError::NonFinite(
+                "ArcLength: non-finite load / load rate".to_string(),
+            ));
+        }
+        // ---- 残差 R_f = (P − f_int)_free ----
+        let mut r_f = vec![0.0f64; nfree];
+        let mut res2 = 0.0f64;
+        for g in 0..ndof {
+            if let Some(r) = free_of[g] {
+                let v = p[g] - f_int[g];
+                r_f[r] = v;
+                res2 += v * v;
+            }
+        }
+        let last_norm = res2.sqrt();
+        // 每步至少做 1 次校正（线性弹性步预测即满足约束与平衡，校正量 ~0）
+        if iterations > 0 && last_norm < tol {
+            break (f_int, p, last_norm);
+        }
+        if iterations >= max_iter {
+            return Err(FeaError::Convergence {
+                iter: iterations,
+                norm: last_norm,
+                test: "NormUnbalance",
+            });
+        }
+        // ---- 校正：K δu_r = R、K δu_q = dP/dt ----
+        let k_trip = reduce_k(&k_full);
+        let du_r = feajs_numerics::solve(solver, nfree, &k_trip, &r_f)?;
+        let du_q = feajs_numerics::solve(solver, nfree, &k_trip, &extract(&dp))?;
+        // v = Δu + δu_r
+        let v: Vec<f64> = (0..nfree).map(|k| du[k] + du_r[k]).collect();
+        let a: f64 = vec_dot(&du_q, &du_q);
+        let b: f64 = 2.0 * vec_dot(&v, &du_q);
+        let c: f64 = vec_dot(&v, &v) - step * step;
+        let (dt1, dt2) = if a > 0.0 {
+            let mut disc = b * b - 4.0 * a * c;
+            let scale = b * b + (4.0 * a * c).abs();
+            if disc < 0.0 {
+                if disc >= -1e-13 * scale.max(1e-300) {
+                    disc = 0.0;
+                } else {
+                    // 无实根 → 约束不可达（步失败）
+                    return Err(FeaError::Convergence {
+                        iter: iterations,
+                        norm: last_norm,
+                        test: "ArcLength",
+                    });
+                }
+            }
+            let sqrt_d = disc.sqrt();
+            // 数值稳定求根：q = −½(b + sign(b)·√disc)，根 = q/a 与 c/q
+            let qv = -0.5 * (b + if b >= 0.0 { sqrt_d } else { -sqrt_d });
+            let r1 = qv / a;
+            let r2 = if qv != 0.0 { c / qv } else { r1 };
+            (r1, r2)
+        } else if b.abs() > 1e-300 {
+            let r = -c / b;
+            (r, r)
+        } else if c.abs() <= 1e-14 * step * step {
+            (0.0, 0.0)
+        } else {
+            return Err(FeaError::Convergence {
+                iter: iterations,
+                norm: last_norm,
+                test: "ArcLength",
+            });
+        };
+        let dt_corr = arc_select_root(&v, &du_q, &du, dt1, dt2);
+        // Δu ← v + δu_q·δt；Δt ← Δt + δt；trial u = u0 + Δu；t = t0 + Δt
+        for k in 0..nfree {
+            du[k] = v[k] + du_q[k] * dt_corr;
+        }
+        t += dt_corr;
+        write_disp(domain, &du)?;
+        iterations += 1;
+    };
+
+    // ---- 反力 R = f_int − P（最终 t）；提交 ----
+    write_reactions(domain, &order, &f_int_final, &p_final)?;
+    domain.commit_state()?;
+
+    Ok((
+        RunStats {
+            steps: 1,
+            iterations: vec![iterations],
+            norms: vec![last_norm],
+            time: t,
+        },
+        t,
+        du,
+    ))
+}
+
+/// 一步自适应荷载控制（`MinUnbalDispNorm`；M7-01）：以给定荷载增量求解
+/// `P(t0 + Δλ)` 下的平衡（复用现有 LoadControl 式 Newton / 线性路径，含刚性隔板支持）。
+///
+/// 收敛后返回该步 `RunStats`（`iterations = [k]` 为该步迭代次数）；不收敛 / 奇异 → 由
+/// `run_newton_step` / `run_static_step` 回滚到步前 committed 状态并返回错误。
+/// 自适应步长公式由调用方（`Session`）按上一成功步 `k` 更新下一步 `Δλ`：
+/// `Δλ_next = sign(Δλ) · clamp(|Δλ| · jd / max(k, 1), min_lambda, max_lambda)`。
+pub fn run_min_unbal_step(
+    domain: &mut Domain,
+    load_vector: &[f64],
+    solver: SolverKind,
+    algorithm: Algorithm,
+) -> Result<RunStats, FeaError> {
+    match algorithm {
+        Algorithm::Linear => run_static_step(domain, load_vector, solver),
+        alg => run_newton_step(domain, load_vector, solver, alg),
+    }
 }
 
 #[cfg(test)]

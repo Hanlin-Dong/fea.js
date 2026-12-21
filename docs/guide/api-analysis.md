@@ -10,13 +10,13 @@ const a = m.analysis("static", { solver: "bandSPD" });
 |---|---|---|---|
 | `kind` | `"static"` | — | M1 仅此一种；其他值 → `unimplemented` |
 | `opts.solver` | string | `"bandGeneral"` | 线性解法器，可选值见下表 |
-| `opts.integrator` | `LoadControl` \| `DisplacementControl` | `new LoadControl({ stepSize: 1 })` | 荷载控制：每步 `t += stepSize`；位移控制：每步受控 dof `+= step`、`t` 由平衡解出（**M2-03**） |
+| `opts.integrator` | `LoadControl` \| `DisplacementControl` \| `ArcLength` \| `MinUnbalDispNorm` | `new LoadControl({ stepSize: 1 })` | 荷载控制：每步 `t += stepSize`；位移控制：每步受控 dof `+= step`、`t` 由平衡解出（**M2-03**）；弧长法：`‖Δu‖₂ = Δs` 越过软化/极限点（**M7-01**）；自适应荷载步：`Δλ` 按上一步迭代次数调整（**M7-01**） |
 | `opts.algorithm` | `Linear` \| `NewtonRaphson` \| `ModifiedNewton` | `new Linear()` | 线性一次求解，或 Newton 迭代（见下） |
 
 > `opts.numberer` / `opts.constraints`：未实现 → `unimplemented`（不会静默忽略）。
 > **未知选项键**（不在 `solver` / `integrator` / `algorithm` / `numberer` / `constraints`，以及仅 transient 的 `dt` 之内）→ `FeaError("badArgs")`（不看值是否为 `undefined`，一律拒绝）。
 > 未知 solver 字符串 / 未知 `integrator` / `algorithm` 类型 → `FeaError("badArgs")`；
-> 已知但未实现（`KrylovNewton` …）→ `unimplemented`；`DisplacementControl`（M2-03）· `Newmark`（M3-01）· `HHT` / `TRBDF2`（M3-05）已支持（见下）。
+> 已知但未实现（`KrylovNewton` …）→ `unimplemented`；`DisplacementControl`（M2-03）· `Newmark`（M3-01）· `HHT` / `TRBDF2`（M3-05）· `ArcLength` / `MinUnbalDispNorm`（M7-01）已支持（见下）。
 
 ```js
 const a = m.analysis("static", {
@@ -130,6 +130,62 @@ const r = a.run(1);   // 受控 dof 位移 +2e-5；r.time = 荷载因子（≈ �
 
 > 示例：`examples/moment_curvature.js`（纤维截面 + `ZeroLengthSection` + 轴压 + 30 步 DC）。
 > 完整公式见 [`docs/specs/M2-03-fiber-section-moment-curvature.md`](../specs/M2-03-fiber-section-moment-curvature.md) §4。
+
+## 弧长法（`ArcLength`，M7-01）
+
+```js
+import { ArcLength, NewtonRaphson } from "fea.js";
+
+const a = m.analysis("static", {
+  integrator: new ArcLength({ step: 0.003 }),   // 位移范数约束 ‖Δu‖₂ = Δs
+  algorithm: new NewtonRaphson({ tol: 1e-10, maxIter: 30 }),
+});
+const r = a.run(1);   // r.time = 荷载因子（越过峰值后可下降）；r.norms[0] = 最终 ‖R_free‖₂
+```
+
+| 选项 | 类型 | 说明 |
+|---|---|---|
+| `step` | `number` | 弧长半径 `Δs > 0`（有限）；每步自由 dof 位移增量 2-范数 `‖Δu‖₂ = Δs` |
+
+- 纯位移范数约束（无额外 `alpha` 参数）：预测 `q = K⁻¹ dP/dt`、`Δu_pred = q·sign·Δs/‖q‖`（首步 `+1`，之后
+  延续上一步位移方向）；校正解 `K δu_r = R`、`K δu_q = dP/dt`，由约束二次方程确定 `δt`（两实根中取与当前
+  `Δu` 方向一致者）。
+- 收敛判据 `‖R_free‖₂ < tol`（与 `DisplacementControl` 相同的 `NormUnbalance`）；每步至少 1 次校正
+  （线性弹性步预测即精确 → `iterations = [1]`）；收敛后写反力 + commit。
+- 要求参考荷载有非零 `dP/dt`（默认 `LinearSeries`；`ConstantSeries` / `loadConst` 冻结 / 无荷载 → `badArgs`）。
+- 只支持 `NewtonRaphson` / `ModifiedNewton`（`new Linear()` + `ArcLength` → `badArgs`）；**不支持**
+  `rigidDiaphragm`（`unimplemented`）。
+- 失败（无实根 / `maxIter` 不足 / 奇异）→ 回滚到上一收敛步（位移 / 材料 / `time` / 方向状态）→
+  `convergence` / `singular`；可换 `maxIter` 或更小 `step` 继续（方向延续保留）。
+- 示例：`examples/arc_length_pushover.js`（Concrete01 受压软化桁架 15 步越过峰值，与位移控制对照）。
+
+## 自适应荷载步（`MinUnbalDispNorm`，M7-01）
+
+```js
+import { MinUnbalDispNorm, NewtonRaphson } from "fea.js";
+
+const a = m.analysis("static", {
+  integrator: new MinUnbalDispNorm({ dlambda1: 0.05, Jd: 5, minLambda: 1e-8, maxLambda: 0.3 }),
+  algorithm: new NewtonRaphson({ tol: 1e-9, maxIter: 30 }),
+});
+a.run(15);   // 每步 t += Δλ；下一步 Δλ 按上一步迭代次数 k 自适应
+```
+
+| 选项 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `dlambda1` | `number` | — | 首步荷载增量（有限、非 0；负值允许 → 符号保持） |
+| `Jd` | `number` | `5` | 目标迭代次数（整数 `>= 1`） |
+| `minLambda` | `number` | `1e-8` | 增量绝对值下限（`> 0`） |
+| `maxLambda` | `number` | `1e6` | 增量绝对值上限（`>= minLambda`） |
+
+- 每步以 `t_new = t + Δλ` 施加 `P(t_new)`，按 LoadControl 式 Newton（或 `Linear` 一次求解）求平衡；
+  收敛判据 `‖Δu‖₂ < tol`（`NormDispIncr`）。
+- 成功步后：`Δλ_next = sign(Δλ) · clamp(|Δλ| · Jd / max(k, 1), minLambda, maxLambda)`，`k` = 该步迭代次数
+  （`k > Jd` 缩步、`k < Jd` 增步）。自适应状态跨 `run(1)` 调用持久；新建 `analysis(...)` 重置为 `dlambda1`。
+- `Linear` 算法允许（每步 `k = 1`，增量按 ×`Jd` 增长到 `maxLambda`）；支持 `rigidDiaphragm`（复用既有隔板
+  Newton 路径）。
+- 不收敛 / 奇异 → 回滚（位移 / 材料 / `time` 不变）→ `convergence` / `singular`；换更小 `dlambda1` 可继续。
+- 示例：`examples/arc_length_pushover.js` 第 3 节（上升段自适应步 + `Δλ` 打印）。
 
 ### `PlainPattern.eleLoad(elRef, opts)` — 单元荷载（**M4-01 / M4-02 / M4-03**）
 
@@ -353,6 +409,13 @@ const kvals = new Float64Array(kbuf, 8, nnz);
 | `analysis({ integrator: DC })` 的 `dof` 越界或未知名 | `badArgs` |
 | DC 的受控 dof 是固定 dof | `badArgs`（`run` 时） |
 | `algorithm: new Linear()` + DC | `badArgs` |
+| `new ArcLength({ step: 0 })` / `step: NaN` / 缺少 `step` / 未知键 | `badArgs` / `nonFinite` / `badArgs` / `badArgs` |
+| `ArcLength` + `Linear` 算法 / 仅 `ConstantSeries`（`dP/dt=0`）/ 无荷载 | `badArgs` |
+| `ArcLength` + `rigidDiaphragm` | `unimplemented` |
+| `ArcLength` 不收敛 / 无实根 / 奇异 | `convergence` / `singular`（回滚） |
+| `new MinUnbalDispNorm({})` / `dlambda1: 0` / `Jd: 0` 或小数 / `minLambda <= 0` / `minLambda > maxLambda` | `badArgs` |
+| `dlambda1` / `minLambda` / `maxLambda` / `Jd` 为 `NaN`/`Inf` | `nonFinite` |
+| `MinUnbalDispNorm` 不收敛 / 奇异 | `convergence` / `singular`（回滚，`t` 不变） |
 | `a.run(1)`（荷载含 NaN） | `nonFinite` |
 | `a.run(NaN)` / `a.run(-1)` | `nonFinite` / `badArgs` |
 | `m.rigidDiaphragm` 非共面从节点 / 重复从节点 / master 在 slaves 中 / 方向非法 | `badArgs`（非共面消息含 `plane`） |
@@ -389,9 +452,12 @@ res.iterations;   // 本步实际迭代次数（数组，长度 = steps）
 
 ## 还没做的（后续）
 
-- `rigidDiaphragm` 在动力时程与 `DisplacementControl` 中支持（现在返回 `unimplemented`）；一般 MPC / 多个主节点 / 隔板质量
+- `rigidDiaphragm` 在动力时程、`DisplacementControl` 与 `ArcLength` 中支持（现返回 `unimplemented`）；一般 MPC / 多个主节点 / 隔板质量
 - 壳的几何非线性（`ShellNLDKGQ` 类）、多层壳、壳质量/阻尼；`ElasticMembranePlateSection` 的 `rho`
 - `recorder` 更多类型：位移/速度/加速度以外的单元字段（`basicForce` / `sectionForce`…）、多 dof 记录、采样定时器、文件 sink（写盘由调用方处理）
 - 矩阵导出的其它稀疏格式（CSR / dense）
 - `numberer: "rcm"` 真正重编号 → **暂缓**（现在固定按 tag 升序 = plain）
 - `constraints` 选项（`plain` 之外）→ 以后
+- 弧长法进阶：自适应 `Δs`、荷载-位移组合约束（`alpha`）、线搜索；`ArcLength` 与 `rigidDiaphragm` 组合
+- 模态分析进阶：`responseSpectrum`、`modalDamping`、稀疏 Lanczos / 大模型特征值、`rigidDiaphragm` 投影（见 [api-model](api-model.md)）
+- M7 其余 backlog：更多材料（`HystereticSM` / `SteelDRC(V)` / `Pinching4` / `BoucWen` / `Concrete04` / `ReinforcingSteel`）、更多收敛算法（`KrylovNewton` / `BFGS` / `Broyden` / `NewtonLineSearch`）、更多约束类型（`equalDOF` / `rigidLink` / `imposedMotion`）、更多单元（`ZeroLengthContact*` / `Joint2D/3D` / `MVLEM` / `Corotational` / `TwoNodeLink` 更多方向）
