@@ -193,7 +193,55 @@ pub enum NodeResponse {
     Reaction,
 }
 
-/// 记录器规格（M3-04）：节点标量响应，或单元轴力。
+/// 单元记录字段（M7-07）：对应 [`Element`] trait 的响应查询（`Option` 语义）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ElementField {
+    /// 轴向力（标量；`Element::axial_force()`；`component` 仅 0 合法）。
+    AxialForce,
+    /// 基本系统力（2D 梁 `[N, M_i, M_j]`；3D 梁 12 维局部杆端力）。
+    BasicForce,
+    /// 基本系统变形（2D 梁 `[δ, θ_i', θ_j']`；3D 梁 12 维局部变形）。
+    BasicDeformation,
+    /// 截面力（纤维梁各积分点 `[N, M]` 展平）。
+    SectionForce,
+    /// 截面变形（纤维梁各积分点 `[ε0, κ]` 展平）。
+    SectionDeformation,
+    /// 连续体/壳单元各积分点应力展平（2D 每点 3 元、3D 每点 6 元）。
+    Stress,
+    /// 连续体/壳单元各积分点应变展平。
+    Strain,
+}
+
+impl ElementField {
+    /// 与 Rust/JS/快照一致的字段名（camelCase）。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ElementField::AxialForce => "axialForce",
+            ElementField::BasicForce => "basicForce",
+            ElementField::BasicDeformation => "basicDeformation",
+            ElementField::SectionForce => "sectionForce",
+            ElementField::SectionDeformation => "sectionDeformation",
+            ElementField::Stress => "stress",
+            ElementField::Strain => "strain",
+        }
+    }
+
+    /// 由字段名解析（未知 → `None`）。
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "axialForce" => Some(ElementField::AxialForce),
+            "basicForce" => Some(ElementField::BasicForce),
+            "basicDeformation" => Some(ElementField::BasicDeformation),
+            "sectionForce" => Some(ElementField::SectionForce),
+            "sectionDeformation" => Some(ElementField::SectionDeformation),
+            "stress" => Some(ElementField::Stress),
+            "strain" => Some(ElementField::Strain),
+            _ => None,
+        }
+    }
+}
+
+/// 记录器规格（M3-04；M7-07 泛化单元字段）：节点标量响应，或单元响应字段 + 分量。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecorderSpec {
     Node {
@@ -201,9 +249,64 @@ pub enum RecorderSpec {
         dof: usize,
         response: NodeResponse,
     },
-    ElementAxial {
+    /// 旧版单元轴力规格（兼容保留；等价 `Element { field: AxialForce, component: 0 }`）。
+    ElementAxial { element: Tag },
+    /// 泛化单元记录器（M7-07）：`field` 须由该单元支持，`component` 为 0-based 分量索引。
+    Element {
         element: Tag,
+        field: ElementField,
+        component: usize,
     },
+}
+
+/// 单元字段完整响应（校验用）：`AxialForce` 包装为长度 1；其余字段直接取 `Option<Vec<f64>>`。
+fn element_field_values(el: &dyn Element, field: ElementField) -> Option<Vec<f64>> {
+    match field {
+        ElementField::AxialForce => el.axial_force().map(|v| vec![v]),
+        ElementField::BasicForce => el.basic_force(),
+        ElementField::BasicDeformation => el.basic_deformation(),
+        ElementField::SectionForce => el.section_force(),
+        ElementField::SectionDeformation => el.section_deformation(),
+        ElementField::Stress => el.stress(),
+        ElementField::Strain => el.strain(),
+    }
+}
+
+/// 单元字段单分量样本（记录用）：`None` / 分量越界 → `NaN`（不分配向量）。
+fn element_field_sample(el: &dyn Element, field: ElementField, component: usize) -> f64 {
+    match field {
+        ElementField::AxialForce => {
+            if component == 0 {
+                el.axial_force().unwrap_or(f64::NAN)
+            } else {
+                f64::NAN
+            }
+        }
+        ElementField::BasicForce => el
+            .basic_force()
+            .and_then(|v| v.get(component).copied())
+            .unwrap_or(f64::NAN),
+        ElementField::BasicDeformation => el
+            .basic_deformation()
+            .and_then(|v| v.get(component).copied())
+            .unwrap_or(f64::NAN),
+        ElementField::SectionForce => el
+            .section_force()
+            .and_then(|v| v.get(component).copied())
+            .unwrap_or(f64::NAN),
+        ElementField::SectionDeformation => el
+            .section_deformation()
+            .and_then(|v| v.get(component).copied())
+            .unwrap_or(f64::NAN),
+        ElementField::Stress => el
+            .stress()
+            .and_then(|v| v.get(component).copied())
+            .unwrap_or(f64::NAN),
+        ElementField::Strain => el
+            .strain()
+            .and_then(|v| v.get(component).copied())
+            .unwrap_or(f64::NAN),
+    }
 }
 
 /// 记录器（M3-04）：每个成功步（commit 与 time 更新之后）追加一条 `(time, value)`。
@@ -1223,8 +1326,13 @@ impl Session {
     }
 
     /// 校验记录器规格（`recorder` / `envelopeRecorder` 共用）：节点存在 + dof 越界 → `badArgs`；
-    /// 单元轴向力查询不支持 → 与 `axialForce` 相同的错误。
-    fn validate_recorder_spec(&self, spec: &RecorderSpec, label: &str) -> Result<(), FeaError> {
+    /// 单元存在 + 字段由该单元支持 + `component` 在当前响应长度内 → 否则 `badArgs`
+    /// （消息含元素 tag/field/component；缺失节点/单元 → `notFound`）。
+    pub(crate) fn validate_recorder_spec(
+        &self,
+        spec: &RecorderSpec,
+        label: &str,
+    ) -> Result<(), FeaError> {
         match spec {
             RecorderSpec::Node { node, dof, .. } => {
                 let n = self.domain.node(*node)?;
@@ -1236,14 +1344,54 @@ impl Session {
                 }
             }
             RecorderSpec::ElementAxial { element } => {
-                // 校验单元存在且支持轴力查询（不支持 → 与 axialForce 相同的错误）
-                let _ = self.axial_force(*element)?;
+                self.validate_element_field(*element, ElementField::AxialForce, 0, label)?;
+            }
+            RecorderSpec::Element {
+                element,
+                field,
+                component,
+            } => {
+                self.validate_element_field(*element, *field, *component, label)?;
             }
         }
         Ok(())
     }
 
-    /// 读取当前（已提交）状态的一个样本：节点 disp/vel/accel/reaction 或单元轴力；缺失/不支持 → NaN。
+    /// 单元字段校验（M7-07）：元素存在；字段对应 `Element` 响应返回 `Some`；`component` 在响应长度内。
+    fn validate_element_field(
+        &self,
+        element: Tag,
+        field: ElementField,
+        component: usize,
+        label: &str,
+    ) -> Result<(), FeaError> {
+        let el = self
+            .domain
+            .elements
+            .get(&element)
+            .ok_or(FeaError::NotFound {
+                kind: "element",
+                tag: element,
+            })?;
+        let Some(vals) = element_field_values(el.as_ref(), field) else {
+            return Err(FeaError::bad_args(format!(
+                "{label}: element {element} ({}) does not support field {:?}",
+                el.type_name(),
+                field.as_str()
+            )));
+        };
+        if component >= vals.len() {
+            return Err(FeaError::bad_args(format!(
+                "{label}: element {element} field {:?} component {component} out of range (length {})",
+                field.as_str(),
+                vals.len()
+            )));
+        }
+        Ok(())
+    }
+
+    /// 读取当前（已提交）状态的一个样本：节点 disp/vel/accel/reaction 或单元字段分量；
+    /// 缺失 / 不支持 / 分量越界（记录时长度变化）→ `NaN`。
     fn sample_value(&self, spec: RecorderSpec) -> f64 {
         match spec {
             RecorderSpec::Node {
@@ -1259,10 +1407,22 @@ impl Session {
                 },
                 Err(_) => f64::NAN,
             },
-            RecorderSpec::ElementAxial { element } => match self.domain.elements.get(&element) {
-                Some(el) => el.axial_force().unwrap_or(f64::NAN),
-                None => f64::NAN,
-            },
+            RecorderSpec::ElementAxial { element } => {
+                self.element_sample_value(element, ElementField::AxialForce, 0)
+            }
+            RecorderSpec::Element {
+                element,
+                field,
+                component,
+            } => self.element_sample_value(element, field, component),
+        }
+    }
+
+    /// 单元字段样本：元素缺失 / 响应 `None` / `component` 越界 → `NaN`（不 panic）。
+    fn element_sample_value(&self, element: Tag, field: ElementField, component: usize) -> f64 {
+        match self.domain.elements.get(&element) {
+            Some(el) => element_field_sample(el.as_ref(), field, component),
+            None => f64::NAN,
         }
     }
 

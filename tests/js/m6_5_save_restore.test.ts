@@ -439,7 +439,7 @@ describe("M6.5 · save / restore (JS)", () => {
     expect(String(eType.message)).toContain("unknown type_name");
   });
 
-  it("JSON error paths and unsupported objects (recorder/envelope/uniformExcitation/custom JS material)", () => {
+  it("JSON error paths and unsupported objects (uniformExcitation/custom JS material)", () => {
     const t = new Model({ ndm: 2, ndf: 2 });
     const a = t.addNode(1, 0, 0);
     const b = t.addNode(2, 1, 0);
@@ -469,7 +469,7 @@ describe("M6.5 · save / restore (JS)", () => {
     const eObj = expectFeaError(() => Model.fromJSON(JSON.parse(bad)), "badArgs");
     expect(String(eObj.message)).toContain("Xruss");
 
-    // recorder → unimplemented ("cannot serialize … recorder")
+    // recorder / envelope 自 M7-07 起可序列化（JSON + 二进制）：空历史往返逐字节一致
     const r = new Model({ ndm: 2, ndf: 2 });
     const ra = r.addNode(1, 0, 0);
     const rb = r.addNode(2, 1, 0);
@@ -477,12 +477,14 @@ describe("M6.5 · save / restore (JS)", () => {
     rb.fix("uy");
     r.addElement(new Truss({ i: ra, j: rb, A: 1, material: new Elastic({ E: 100 }) }));
     r.recorder({ node: rb, dof: "ux", response: "disp" });
-    const eR = expectFeaError(() => r.toJSON(), "unimplemented");
-    expect(String(eR.message)).toContain("cannot serialize");
-    expect(String(eR.message)).toContain("recorder");
-    expectFeaError(() => r.saveBinary(), "unimplemented");
+    const rJson = r.toJSON();
+    expect(rJson).toContain('"recorders"');
+    expect(Model.fromJSON(rJson).toJSON()).toBe(rJson);
+    const rBin = r.saveBinary();
+    expect(Model.loadBinary(rBin).toJSON()).toBe(rJson);
+    expect(Array.from(Model.loadBinary(rBin).saveBinary())).toEqual(Array.from(rBin));
 
-    // envelopeRecorder → unimplemented
+    // envelopeRecorder 同样保留
     const env = new Model({ ndm: 2, ndf: 2 });
     const ea = env.addNode(1, 0, 0);
     const eb = env.addNode(2, 1, 0);
@@ -490,9 +492,10 @@ describe("M6.5 · save / restore (JS)", () => {
     eb.fix("uy");
     env.addElement(new Truss({ i: ea, j: eb, A: 1, material: new Elastic({ E: 100 }) }));
     env.envelopeRecorder({ node: eb, dof: "ux", response: "disp" });
-    const eEnv = expectFeaError(() => env.toJSON(), "unimplemented");
-    expect(String(eEnv.message)).toContain("cannot serialize");
-    expect(String(eEnv.message)).toContain("envelope");
+    const eJson = env.toJSON();
+    expect(eJson).toContain('"envelopes"');
+    expect(Model.fromJSON(eJson).toJSON()).toBe(eJson);
+    expect(Model.loadBinary(env.saveBinary()).toJSON()).toBe(eJson);
 
     // uniformExcitation → unimplemented
     const ux = new Model({ ndm: 1, ndf: 1 });

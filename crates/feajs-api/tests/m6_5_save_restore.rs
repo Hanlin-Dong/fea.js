@@ -11,7 +11,8 @@
 //! - M4 线性：FourNodeQuad + eleLoad（bodyForce/surfaceLoad）+ PlainPattern(Linear) + `loadConst`、
 //!   ShellMITC4 + ElasticMembranePlateSection + rigidDiaphragm、Brick + ElasticIsotropic；
 //! - 全部 12 种内置单元、8 种内置单轴材料、4 种时间序列的往返；
-//! - 不支持项：recorders / envelopes / uniformExcitation / 自定义材料；空模型与单节点边界；
+//! - 不支持项：uniformExcitation / 自定义材料（recorders/envelopes 自 M7-07 起支持）；
+//!   空模型与单节点边界；
 //! - `save_binary/load_binary` 文件便捷方法与错误码。
 
 use feajs_api::{
@@ -679,7 +680,7 @@ fn json_errors_and_unsupported_objects_are_explicit() {
     assert_eq!(e.code(), "badArgs");
     assert!(e.to_string().contains("missing field"), "{e}");
 
-    // recorder / envelope / uniformExcitation → unimplemented（"cannot serialize"）
+    // recorder / envelope 自 M7-07 起可序列化（JSON + 二进制）：空历史往返一致、规格恢复
     let mut r = tiny_truss();
     r.add_recorder(RecorderSpec::Node {
         node: 2,
@@ -687,11 +688,16 @@ fn json_errors_and_unsupported_objects_are_explicit() {
         response: NodeResponse::Disp,
     })
     .unwrap();
-    let e = r.to_json_string().unwrap_err();
-    assert_eq!(e.code(), "unimplemented");
-    assert!(e.to_string().contains("cannot serialize"), "{e}");
-    assert!(e.to_string().contains("recorder"), "{e}");
-    assert_eq!(r.to_binary().unwrap_err().code(), "unimplemented");
+    let r_json = r.to_json_string().unwrap();
+    assert!(r_json.contains("\"recorders\""), "recorders field present");
+    let rr = Session::from_json_str(&r_json).unwrap();
+    assert_eq!(rr.to_json_string().unwrap(), r_json);
+    assert_eq!(rr.recorders.len(), 1);
+    assert!(rr.recorders[0].times.is_empty() && rr.recorders[0].values.is_empty());
+    let r_bin = r.to_binary().unwrap();
+    let rb = Session::from_binary(&r_bin).unwrap();
+    assert_eq!(rb.to_json_string().unwrap(), r_json);
+    assert_eq!(rb.to_binary().unwrap(), r_bin);
 
     let mut r = tiny_truss();
     r.add_envelope_recorder(RecorderSpec::Node {
@@ -700,10 +706,21 @@ fn json_errors_and_unsupported_objects_are_explicit() {
         response: NodeResponse::Disp,
     })
     .unwrap();
-    let e = r.to_json_string().unwrap_err();
-    assert_eq!(e.code(), "unimplemented");
-    assert!(e.to_string().contains("cannot serialize"), "{e}");
-    assert!(e.to_string().contains("envelope"), "{e}");
+    let e_json = r.to_json_string().unwrap();
+    assert!(e_json.contains("\"envelopes\""), "envelopes field present");
+    let re = Session::from_json_str(&e_json).unwrap();
+    assert_eq!(re.to_json_string().unwrap(), e_json);
+    assert_eq!(re.envelopes.len(), 1);
+    assert_eq!(re.envelopes[0].count, 0);
+    assert!(re.envelopes[0].max.is_nan());
+    let e_bin = r.to_binary().unwrap();
+    assert_eq!(
+        Session::from_binary(&e_bin)
+            .unwrap()
+            .to_json_string()
+            .unwrap(),
+        e_json
+    );
 
     let mut u = Session::new(1, 1).unwrap();
     u.add_node(1, &[0.0]).unwrap();

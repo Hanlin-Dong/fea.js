@@ -4,6 +4,11 @@
 > 代码归属：`feajs-core`（`StateValue` + trait 默认 `snapshot/restore_state`）· `feajs-materials`（材料/截面状态）·
 > `feajs-elements`（12 单元状态）· `feajs-io`（自写 JSON 编解码 + 二进制帧）· `feajs-api::model_io`（registry 路由与 `Session` API）·
 > `feajs-wasm`（`Model.toJSON/fromJSON/saveBinary/loadBinary/node/element`）· `packages/fea.js`（facade + d.ts）。
+>
+> **M7-07 更新（2026-12-22）**：`recorders` / `envelopes` 从「明确不支持」移入**支持**——JSON 顶层与二进制 `Session` 记录保存
+> `recorders[{spec,times,values}]` 与 `envelopes[{spec,count,max,maxTime,min,minTime,absMax,absMaxTime}]`，恢复后续算与连续运行逐字节一致；
+> 旧快照缺这两个字段按空列表兼容；`uniformExcitation` 与自定义/插件对象仍 `unimplemented`。详见
+> [`docs/specs/M7-07-recorders-snapshot.md`](M7-07-recorders-snapshot.md)。
 
 ## 1. 目标与非目标
 
@@ -12,14 +17,14 @@
 1. `m.toJSON()` → 可读、可 diff、字段顺序确定的 JSON 字符串；`Model.fromJSON(json)`（字符串或普通对象）重建**完整模型与状态**（committed + trial），恢复后可继续 `analysis(...).run(...)`，与连续运行结果一致（目标 ≤1e-12，实测 0）。
 2. `m.saveBinary()` → `Uint8Array` 二进制快照；`Model.loadBinary(bytes)` 重建。格式：魔数 + 版本 + 头 + **逐对象记录 `(type_name, tag, state_bytes)`** + 校验和（FNV-1a-32 自写，零新依赖），全部 little-endian；读取时按 `type_name` 路由到内置类型表/构造器，未知 `type_name` → `badArgs` 并列出支持名单。
 3. Rust 侧原生 API：`Session::to_json_string()/from_json_str()`、`to_json_value()/from_json_value()`、`to_binary()/from_binary()`、文件便捷 `save_binary(path)/load_binary(path)`（浏览器只用 bytes API）。
-4. 状态完整、**不允许静默丢失**：未覆盖 `snapshot` 的自定义/插件/JS class 对象在快照时返回 `FeaError::unimplemented("cannot serialize …")`，消息含 `type_name`；`recorders` / `envelopeRecorder` / `uniformExcitation` 非空同样明确报错。
+4. 状态完整、**不允许静默丢失**：未覆盖 `snapshot` 的自定义/插件/JS class 对象在快照时返回 `FeaError::unimplemented("cannot serialize …")`，消息含 `type_name`；`uniformExcitation` 非空同样明确报错（`recorders` / `envelopes` 自 M7-07 起支持序列化并恢复，见 §4.8）。
 5. 恢复后的模型提供 `m.node(tag)` / `m.element(tag)` 取回句柄（原运行时句柄不随快照保存；缺失 → `notFound`）。
 
 **非目标**
 
 - 不保存求解器/分析配置（`analysis("static"|"transient", …)` 的 solver/algorithm/integrator/步长/dt）：它们在 JS 脚本层，恢复后重新 `analysis(...)` 再 `run`。
 - 不保存插件/JS class 材料/单元/截面的内部状态（无状态字节协议；跨进程需用户先重新注册同名材料）。
-- 不保存 `recorders` / `envelopes` / `uniformExcitations`（明确报错）。
+- 不保存 `uniformExcitations`（明确报错）；`recorders` / `envelopes` 自 M7-07 起随快照保存（见 §4.8）。
 - 跨版本兼容仅 `version = 1`（JSON 与二进制都是）。
 - 不提供数据库/增量日志；这是「当前状态快照」，不是「操作重放」。
 
@@ -65,7 +70,17 @@
   "rayleighK0": null,
   "rayleighKc": null,
   "trbdf2": { "valid": false, "parity": 0, "dt": 0.0, "prevU": [], "prevV": [] },
-  "arcLengthPrevDu": null
+  "arcLengthPrevDu": null,
+  "recorders": [
+    { "spec": { "kind": "node", "node": 2, "dof": 0, "response": "disp" },
+      "times": [1.0, 2.0], "values": [0.001, 0.002] },
+    { "spec": { "kind": "element", "element": 1, "field": "basicForce", "component": 1 },
+      "times": [1.0, 2.0], "values": [0.1, 0.2] }
+  ],
+  "envelopes": [
+    { "spec": { "kind": "element", "element": 1, "field": "sectionForce", "component": 1 },
+      "count": 2, "max": 0.2, "maxTime": 2.0, "min": 0.1, "minTime": 1.0, "absMax": 0.2, "absMaxTime": 2.0 }
+  ]
 }
 ```
 
@@ -76,6 +91,7 @@
 - **`rayleighK0` / `rayleighKc`**：`null` 或稀疏三元组数组 `[[row, col, value], …]`（Rayleigh `betaKinit`/`betaKcomm` 的切线缓存，跨 `run(1)` 调用保持）。恢复后继续时程与连续路径一致。
 - **`trbdf2`**：`{valid, parity(0|1), dt, prevU, prevV}`（TRBDF2 的奇偶与上两步历史；`valid=false` 表示尚未开始/被非 TRBDF2 步打断）。
 - **`arcLengthPrevDu`**（M7-01 修订）：`null` 或 `ArcLength` 上一步收敛的自由 dof 位移增量（自由 dof 缩减向量，长度 = 自由 dof 数、元素有限）。恢复后新建 `ArcLength` 分析续算沿原加载/软化分支前进（峰后 cut=6/8/10 的 JSON 与二进制恢复续算与连续路径逐位一致，max diff 0）。**旧快照**缺失该字段按 `null` 兼容（不报错）；若在峰后恢复不含该字段的旧快照，首步方向未知（按 `+1` 处理）可能沿上升支回弹——建议在峰前恢复，或使用新快照。`MinUnbalDispNorm` 的自适应步长状态仍不序列化（恢复后首步从 `dlambda1` 重新开始）。
+- **`recorders` / `envelopes`（M7-07）**：见 §4.8。`spec` 为 `{kind:"node", node, dof, response}` 或 `{kind:"element", element, field, component}`（旧 `ElementAxial` 序列化为 `field:"axialForce", component:0`）；样本值/包络极值的非有限数用字符串 `"NaN"` / `"Infinity"` / `"-Infinity"` 编码（JSON 编解码器拒绝非有限数字字面量），`times` 必须为有限数；旧快照缺这两个字段按空列表兼容。
 - **`patterns[i]`**：`PlainPattern`；`eleLoad` 已在添加时折算成等价节点荷载并入 `loads`（因此 `loads` 含节点荷载与 `eleLoad` 的全部条目，顺序为添加顺序）；`frozen: null | number` 保存 `loadConst()` 冻结的荷载因子。`series` 支持 `Linear` `Constant` `Path`(dt/values/factor/startTime/useLast) `Trig`(tStart/tEnd/period/factor/shift/zeroShift)。
 - **`elements[i]`**：`type` = 内置单元 `type_name`（见 §4）；参数键 + 子对象（`material`/`materials`/`section`/`sections`）+ `state`（trial 与 `c*` committed 字段）。
 - **错误**：JSON 语法/截断/非有限数/尾随字符 → `io`；`version` 非 1、未知 `type`、缺必需字段/长度不符/类型不符/重复 tag/记录与负载 `type`/`tag` 不一致/节点引用缺失 → `badArgs`（节点缺失在元素/荷载引用处可为 `notFound`）；无法序列化对象 → `unimplemented`。
@@ -110,7 +126,7 @@
 
 FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; h = h.wrapping_mul(prime)`（JS 侧用 `Math.imul`）。
 
-**记录顺序**：`Node`（tag 升序）→ 各内置单元（`type_name` = `Element::type_name()`，tag 升序）→ `Diaphragm`（tag = 序号）→ `PlainPattern`（tag = 序号）→ `Session`（tag = 0，负载含 `rayleigh`/`rayleighK0`/`rayleighKc`/`trbdf2`/`arcLengthPrevDu`）。
+**记录顺序**：`Node`（tag 升序）→ 各内置单元（`type_name` = `Element::type_name()`，tag 升序）→ `Diaphragm`（tag = 序号）→ `PlainPattern`（tag = 序号）→ `Session`（tag = 0，负载含 `rayleigh`/`rayleighK0`/`rayleighKc`/`trbdf2`/`arcLengthPrevDu`/`recorders`/`envelopes`；旧快照缺 `recorders`/`envelopes` 按空列表兼容）。
 
 **读取校验顺序**（任何失败都是 `FeaError`，不 panic）：
 
@@ -199,9 +215,25 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 
 ### 4.7 明确拒绝（`unimplemented`，消息含 `cannot serialize` 与对象名/`type_name`）
 
-- `recorders` 非空（`recorder(...)`）；`envelopes` 非空（`envelopeRecorder(...)`）；`uniformExcitations` 非空（`uniformExcitation(...)`）。
+- `uniformExcitations` 非空（`uniformExcitation(...)`）。
 - 非内置单轴/ND 材料、单元、截面、时间序列（`registerUniaxialMaterial` 的 JS 类、`loadWasmPlugin` 的 WASM 插件材料/单元、原生 dylib 插件材料、任何自定义 `impl Element/Section2D/TimeSeries`）。
 - 恢复跨进程/跨引擎后，用户需先重新注册同名 JS/插件材料，再加载快照？**不支持**：含插件/JS 材料的模型无法做快照（无状态字节协议）；请改用内置材料或自行保存外部状态。
+
+### 4.8 记录器 / 包络记录器（M7-07 新增支持）
+
+`recorders` / `envelopes` 在 JSON 顶层与二进制 `Session` 记录中均以数组保存（旧快照缺字段按空列表兼容；字段顺序追加在 `arcLengthPrevDu` 之后）：
+
+| 对象 | 字段 | 说明 |
+|---|---|---|
+| `recorders[i]` | `spec`, `times`, `values` | `spec` = `{kind:"node", node, dof, response}`（`response` ∈ `disp`/`vel`/`accel`/`reaction`）或 `{kind:"element", element, field, component}`（`field` ∈ `axialForce`/`basicForce`/`basicDeformation`/`sectionForce`/`sectionDeformation`/`stress`/`strain`；`component` 0-based 非负整数）。旧 `RecorderSpec::ElementAxial` 规范化为 `{kind:"element", field:"axialForce", component:0}`；恢复后规格为 `Element{...}` 新形态。`times` 与 `values` 必须等长、`times` 全部有限；`values` 允许任意 `f64`（非有限用下述字符串标签） |
+| `envelopes[i]` | `spec`, `count`, `max`, `maxTime`, `min`, `minTime`, `absMax`, `absMaxTime` | `spec` 同上。`count=0` → 六个极值/时刻必须全为 `NaN`；`count>0` → 全为 `NaN`（全部样本 NaN）或全部有限且 `max >= min`、`absMax ∈ {max, min}`、`|absMax| = max(|max|,|min|)`（否则 `badArgs`） |
+
+- **非有限数编码**：JSON 编解码器拒绝 `NaN`/`Infinity` 字面量；记录器样本值与包络极值/时刻中的非有限数编码为字符串标签 `"NaN"` / `"Infinity"` / `"-Infinity"`（其他字符串 → `badArgs`）；有限数仍为 JSON 数值（最短往返十进制）。恢复后 `f64::NAN` / `±∞` 按标签还原，往返 `toJSON()`/`saveBinary()` 逐字节一致。
+- **恢复校验**（`fromJSON` / `fromJsonValue` / `fromBinary` / `loadBinary` 阶段即失败，统一 `badArgs` 并含路径 `recorders[i]` / `envelopes[i]`）：对象键白名单（`spec`/`times`/`values` 与 `spec`/`count`/`max`/`maxTime`/`min`/`minTime`/`absMax`/`absMaxTime`；spec 按 `kind` 白名单）；未知 `kind`/`response`/`field`；`times.len() == values.len()`；`times` 为数值数组（非有限 → `badArgs`/`nonFinite`）；`spec` 引用节点/元素存在（缺失 → `badArgs`）；节点 `dof < ndf`；单元支持该字段且 `component < 当前响应长度`（复用 `Session::validate_recorder_spec`；`ElementAxial` 等价 `axialForce` 长度 1）；包络 `count` 非负整数与上述极值自洽；`values` 每项为数值或三种标签字符串。
+- **续算语义**：恢复后 `record_step` 继续向同一 recorder 追加 `(time, value)`、向 envelope 应用 `update(t, v)`（NaN 计 `count` 不参与极值，并列保留首次）；恢复状态与连续运行一致时续算 `toJSON()` / `saveBinary()` 逐字节一致。
+- **记录时长度变化策略**：创建期已按当前元素响应校验字段/分量；若运行中某步响应为 `None` 或长度不足，该步样本写 `NaN` 并继续（不改变步成功/失败语义；包络对 NaN 计 `count` 不参与极值），文档与测试固化。
+
+
 
 ## 5. API 签名
 
@@ -260,10 +292,10 @@ interface Model {
 | 场景 | 错误码 | 说明 |
 |---|---|---|
 | 非法 JSON / 截断 / 非有限数 / 二进制截断 / 坏校验和 / 记录负载非法 | `io` | 不 panic；消息含偏移或记录位置 |
-| 坏魔数 / 坏版本 / 非 0 flags / 未知 `type_name` / 缺字段 / 长度不符 / 重复 tag / `type`/`tag` 不一致 / 非法 `parity` / 未知 JSON 字段 / 状态数组长度或索引越界（Rayleigh）/ `sections`·`materials` 后续参数与原型不一致 / `Steel02.dir` 非 `-1,0,1` / `arcLengthPrevDu` 长度 ≠ 自由 dof 数等 | `badArgs` | 消息含具体字段/路径/类型/支持名单；在 `fromJSON`/`loadBinary` 重建阶段抛出 |
-| 引用不存在的节点（元素或荷载） | `notFound` | `{kind:"node", tag}`；`Model.node/element` 缺失 → `{kind:"node"|"element", tag}` |
-| `time` 非有限等非有限输入 | `nonFinite` | 编码/恢复数值守卫 |
-| recorder/envelope/uniformExcitation/自定义（插件/JS）对象 | `unimplemented` | 消息以 `cannot serialize` 开头并指出对象；不静默丢状态 |
+| 坏魔数 / 坏版本 / 非 0 flags / 未知 `type_name` / 缺字段 / 长度不符 / 重复 tag / `type`/`tag` 不一致 / 非法 `parity` / 未知 JSON 字段 / 状态数组长度或索引越界（Rayleigh）/ `sections`·`materials` 后续参数与原型不一致 / `Steel02.dir` 非 `-1,0,1` / `arcLengthPrevDu` 长度 ≠ 自由 dof 数 / `recorders`·`envelopes` 键白名单·等长·字段/分量·包络极值自洽等失败 | `badArgs` | 消息含具体字段/路径/类型/支持名单；在 `fromJSON`/`loadBinary` 重建阶段抛出 |
+| 引用不存在的节点（元素或荷载） | `notFound` | `{kind:"node", tag}`；`Model.node/element` 缺失 → `{kind:"node"|"element", tag}`；记录器规格引用缺失节点/元素在恢复时按畸形快照 `badArgs` |
+| `time` 非有限等非有限输入 | `nonFinite` | 编码/恢复数值守卫（含记录器 `times` 非有限） |
+| `uniformExcitation` / 自定义（插件/JS）对象 | `unimplemented` | 消息以 `cannot serialize` 开头并指出对象；不静默丢状态（`recorders`/`envelopes` 自 M7-07 支持） |
 
 **trial / commit 语义**：每个材料的 `state` 同时保存 committed 与 trial（或 `*Strain` 与 `commitStrain`）；元素保存 trial 基本量/全局量、截面力/变形与对应 `c*` committed 字段；节点保存 `disp/vel/accel`（trial）与 `*Commit`。恢复后 `revert_to_last_commit()` 回到保存时的 committed 状态、`revert_to_start()` 回到元素/材料记录的状态，继续求解从 trial/committed 正确推进；Rust 测试覆盖「trial 未提交步保存 → 恢复 → revert/继续」与连续路径一致，JS 测试覆盖已提交多步 pushover + 时程中断续算。
 
@@ -271,7 +303,7 @@ interface Model {
 
 ## 7. 限制与已知行为
 
-- **不支持**：`recorders` / `envelopes` / `uniformExcitation`；插件（原生 dylib / WASM）与 JS class 自定义材料/单元；自定义 `impl` 对象（未覆盖 `snapshot`）；跨版本迁移（仅 version 1）。
+- **不支持**：`uniformExcitation`；插件（原生 dylib / WASM）与 JS class 自定义材料/单元；自定义 `impl` 对象（未覆盖 `snapshot`）；跨版本迁移（仅 version 1）。`recorders` / `envelopes` 自 M7-07 起支持（见 §4.8）。
 - **`eleLoad`**：不保留原始 `bodyForce/surfaceLoad` 规格，只保留已折算的等价节点荷载条目（与 `PlainPattern.loads` 既有语义一致，继续求解与冻结行为完全一致）。
 - **`UniformExcitation`**：明确 `unimplemented`；需要地面运动时请重建模型或改用等效节点荷载。
 - **求解配置**：不保存；恢复后需重新调用 `analysis(...)`（`dt`、`integrator`、`algorithm`、`solver` 等）。`ArcLength` 方向状态 `arcLengthPrevDu` 例外：作为模型级跨步状态随快照保存（M7-01 修订）；`MinUnbalDispNorm` 自适应步长状态不保存。旧快照缺 `arcLengthPrevDu` 字段按 `null` 恢复（峰后恢复首步方向未知，可能回弹，见 §2）。
@@ -292,7 +324,7 @@ interface Model {
 ## 9. 偏差与说明
 
 - **二进制负载**采用紧凑 JSON 而非独立二进制布局：帧仍是二进制（魔数/版本/头/记录/校验和/LE），便于与 JSON 路由共享同一套 `StateValue` 校验与恢复代码，并保持 `loadBinary(bin).toJSON() === json` 与 `fromJSON(json).saveBinary() === bin` 逐字节一致；体积仍显著小于 pretty JSON（约 0.47×）。若未来需进一步压缩，可在 `version = 2` 换二进制 payload 而不改帧头语义。
-- **`recorders` 非空直接拒绝**：未提供「保存但不含 recorder」的静默丢弃路径（符合任务书「不静默丢弃」）；用户如需快照需在没有 recorder 的模型上保存，或后续版本再评估。
+- **`recorders` 快照（M7-07 修订）**：原「`recorders`/`envelopes` 非空直接拒绝」已改为支持序列化/恢复（规格 + 历史/包络；非有限样本字符串标签；旧快照缺字段按空列表兼容）；`uniformExcitation` 仍直接拒绝（未提供静默丢弃路径）。详见 `docs/specs/M7-07-recorders-snapshot.md`。
 - **未提供 Node-only `saveBinary(path)`**：任务书列为可选；bytes API 已实现并覆盖 Node 与浏览器，`Session::save_binary/load_binary` 在原生 Rust 可用。
 - **`Model.node/element` 为 M6.5 新增便利方法**：便于恢复后的模型取句柄；d.ts 已声明，wasm 缺失时 `notFound`。
 - **独立审查与修订**：`25c9c0e` 已入库；独立审查报告归档于 `docs/reviews/codex-independent-review-M6.5-2026-12-21.md`（结论：1 Blocker / 1 Major / 4 Minor / 1 Nit，修复 B1 与 M1 后可通过）。本次修订在当前工作树完成 B1/M1/m1–m4/n1：B1 恢复入口精确长度/索引/参数校验（`badArgs`，含上下文）、M1 逐积分点截面参数严格核验、m1 `Steel02.dir`、m2 `loadBinary` 视图归一化与 d.ts、m3 未知字段严格拒绝、m4 文档回填、n1 多步测试；未 `git add/commit/push/reset`（待父代理提交）。

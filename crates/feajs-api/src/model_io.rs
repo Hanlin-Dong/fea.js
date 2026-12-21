@@ -14,15 +14,20 @@
 //!   "diaphragms": [{ "axis": 2, "master": 1, "slaves": [2, 3] }],
 //!   "patterns": [{ "loadFactor": 1.0, "series": { "type": "Linear", "factor": 1.0 },
 //!                  "loads": [{ "node": 2, "values": [1.0, 0.0, 0.0] }], "frozen": null }],
-//!   "rayleigh": { "alphaM": 0.0, "betaK": 0.0, "betaKinit": 0.0, "betaKcomm": 0.0 },
+//!   "rayleigh": { ... },
 //!   "rayleighK0": null, "rayleighKc": null,
 //!   "trbdf2": { "valid": false, "parity": 0, "dt": 0.0, "prevU": [], "prevV": [] },
-//!   "arcLengthPrevDu": null
+//!   "arcLengthPrevDu": null,
+//!   "recorders": [{ "spec": {...}, "times": [...], "values": [...] }],
+//!   "envelopes": [{ "spec": {...}, "count": 3, "max": ..., "maxTime": ..., ... }]
 //! }
 //! ```
 //! 节点按 tag 升序、单元按 tag 升序；对象字段顺序由本模块固定（输出稳定、可 diff）。
 //! `arcLengthPrevDu` 为 `ArcLength` 方向延续状态（自由 dof 缩减向量或 `null`；旧快照缺失该字段按
-//! `null` 兼容；长度须等于自由 dof 数且元素有限）。`MinUnbalDispNorm` 的自适应步长状态仍不序列化。
+//! `null` 兼容；长度须等于自由 dof 数且元素有限）。`recorders` / `envelopes`（M7-07）保存记录器规格
+//! 与已记录历史/包络状态（旧快照缺这两个字段按空列表兼容）；样本值与包络极值/时刻中的非有限数用
+//! 字符串标签 `"NaN"` / `"Infinity"` / `"-Infinity"` 编码（JSON 拒绝非有限数字字面量），`times` 必须
+//! 有限。`MinUnbalDispNorm` 的自适应步长状态仍不序列化。
 //!
 //! ## 二进制快照
 //! 帧格式见 [`feajs_io::snapshot`]（魔数 `FEAJSNAP`、版本 1、头 48 B、
@@ -41,10 +46,14 @@
 //! - 模式：`PlainPattern`（`Linear`/`Constant`/`Path`/`Trig` 时间序列、全部节点荷载条目、`frozen`）；
 //! - 隔板 `Domain.diaphragms`、`time`、`next_elem_tag`、`Domain.stamp`、Rayleigh 4 系数、
 //!   `rayleigh_k0/kc` 切线缓存、`Trbdf2State`（奇偶/`dt`/`prev_u`/`prev_v`）、
-//!   `arcLengthPrevDu`（`ArcLength` 跨步方向延续；自由 dof 缩减向量，恢复后峰后续算沿原分支）。
+//!   `arcLengthPrevDu`（`ArcLength` 跨步方向延续；自由 dof 缩减向量，恢复后峰后续算沿原分支）；
+//! - 记录器与包络记录器（M7-07）：`spec`（`node{node,dof,response}` / `element{element,field,component}`；
+//!   旧 `ElementAxial` 规范化为 `field:"axialForce", component:0`）+ 逐样本 `times`/`values`（记录器，等长）
+//!   或 `count` + `max/maxTime/min/minTime/absMax/absMaxTime`（包络；全 NaN 或全部有限且自洽）。
+//!   非有限样本值用字符串标签编码（`"NaN"`/`"Infinity"`/`"-Infinity"`）。
 //!
 //! ## 明确不支持（报错而非静默丢弃）
-//! - `recorders` / `envelopes` / `uniform_excitations` 非空 → `unimplemented`（"cannot serialize …"）；
+//! - `uniform_excitations` 非空 → `unimplemented`（"cannot serialize …"）；
 //! - 插件 / JS class / 自定义材料、单元、截面（未覆盖 `snapshot`）→ `unimplemented`，消息含 `type_name`；
 //! - 恢复时未知 `type_name` → `badArgs`，消息含该名称与支持名单；
 //! - 求解器/分析设置（`analysis(...)` 的算法/积分器/步长）属于脚本层，不保存：恢复后重新配置并 `run`。
@@ -70,7 +79,9 @@ use feajs_materials::{
     FiberSection2D, Steel01, Steel02,
 };
 
-use crate::session::{NodalLoad, PlainPattern, Session};
+use crate::session::{
+    ElementField, Envelope, NodalLoad, NodeResponse, PlainPattern, Recorder, RecorderSpec, Session,
+};
 use crate::{Rayleigh, Trbdf2State};
 
 /// 模型 JSON `version`（当前唯一支持值）。
@@ -1047,24 +1058,357 @@ pub fn element_from_state(
 }
 
 // ---------------------------------------------------------------------------
+// 记录器 / 包络记录器（M7-07 快照保留历史与规格）
+// ---------------------------------------------------------------------------
+
+fn node_response_name(r: NodeResponse) -> &'static str {
+    match r {
+        NodeResponse::Disp => "disp",
+        NodeResponse::Vel => "vel",
+        NodeResponse::Accel => "accel",
+        NodeResponse::Reaction => "reaction",
+    }
+}
+
+fn node_response_from_name(s: &str) -> Option<NodeResponse> {
+    match s {
+        "disp" => Some(NodeResponse::Disp),
+        "vel" => Some(NodeResponse::Vel),
+        "accel" => Some(NodeResponse::Accel),
+        "reaction" => Some(NodeResponse::Reaction),
+        _ => None,
+    }
+}
+
+/// 记录器样本值 → JSON 值：有限数用数值字面量；`NaN` / `±Infinity` 用字符串标签
+/// `"NaN"` / `"Infinity"` / `"-Infinity"`（JSON 编解码器拒绝非有限数字字面量）。
+fn sample_value_state(v: f64) -> StateValue {
+    if v.is_finite() {
+        StateValue::Num(v)
+    } else if v.is_nan() {
+        StateValue::str("NaN")
+    } else if v.is_sign_positive() {
+        StateValue::str("Infinity")
+    } else {
+        StateValue::str("-Infinity")
+    }
+}
+
+/// JSON 值 → 记录器样本值（数值或上述字符串标签；其他字符串/类型 → `badArgs`）。
+fn sample_value_from_state(v: &StateValue, what: &str) -> Result<f64, FeaError> {
+    match v {
+        StateValue::Num(x) => {
+            if x.is_finite() {
+                Ok(*x)
+            } else {
+                Err(FeaError::NonFinite(format!(
+                    "snapshot: {what} is non-finite ({x})"
+                )))
+            }
+        }
+        StateValue::Int(i) => Ok(*i as f64),
+        StateValue::Str(s) => match s.as_str() {
+            "NaN" => Ok(f64::NAN),
+            "Infinity" => Ok(f64::INFINITY),
+            "-Infinity" => Ok(f64::NEG_INFINITY),
+            other => Err(FeaError::bad_args(format!(
+                "snapshot: {what} has unknown non-finite tag {other:?} \
+                 (expected \"NaN\", \"Infinity\" or \"-Infinity\")"
+            ))),
+        },
+        other => Err(FeaError::bad_args(format!(
+            "snapshot: {what} must be a number or \"NaN\"/\"Infinity\"/\"-Infinity\" string, got {}",
+            other.kind()
+        ))),
+    }
+}
+
+/// 记录器时刻数组：全部有限，否则 `nonFinite`。
+fn finite_times_state(times: &[f64], what: &str) -> Result<StateValue, FeaError> {
+    for (i, t) in times.iter().enumerate() {
+        if !t.is_finite() {
+            return Err(FeaError::NonFinite(format!(
+                "snapshot: {what}[{i}] = {t} must be finite"
+            )));
+        }
+    }
+    Ok(StateValue::f64s(times))
+}
+
+/// 记录器规格 → 规范 JSON 形态（`ElementAxial` 规范化为 `{kind:"element", field:"axialForce", component:0}`）。
+fn recorder_spec_state(spec: &RecorderSpec) -> StateValue {
+    match *spec {
+        RecorderSpec::Node {
+            node,
+            dof,
+            response,
+        } => StateValue::obj(vec![
+            ("kind", StateValue::str("node")),
+            ("node", StateValue::int(node as i64)),
+            ("dof", StateValue::uint(dof)),
+            ("response", StateValue::str(node_response_name(response))),
+        ]),
+        RecorderSpec::ElementAxial { element } => StateValue::obj(vec![
+            ("kind", StateValue::str("element")),
+            ("element", StateValue::int(element as i64)),
+            ("field", StateValue::str(ElementField::AxialForce.as_str())),
+            ("component", StateValue::int(0)),
+        ]),
+        RecorderSpec::Element {
+            element,
+            field,
+            component,
+        } => StateValue::obj(vec![
+            ("kind", StateValue::str("element")),
+            ("element", StateValue::int(element as i64)),
+            ("field", StateValue::str(field.as_str())),
+            ("component", StateValue::uint(component)),
+        ]),
+    }
+}
+
+fn recorder_state(r: &Recorder) -> Result<StateValue, FeaError> {
+    Ok(StateValue::obj(vec![
+        ("spec", recorder_spec_state(&r.spec)),
+        ("times", finite_times_state(&r.times, "recorder times")?),
+        (
+            "values",
+            StateValue::Arr(r.values.iter().map(|&v| sample_value_state(v)).collect()),
+        ),
+    ]))
+}
+
+/// 校验包络极值自洽（编码与恢复共用）：
+/// - `count == 0`：六个极值/时刻全为 `NaN`；
+/// - `count > 0`：全为 `NaN`（所有样本均 NaN）或全部有限且 `max >= min`、
+///   `absMax ∈ {max, min}`、`|absMax| = max(|max|, |min|)`。
+fn check_envelope_fields(what: &str, count: usize, vals: [f64; 6]) -> Result<(), FeaError> {
+    let all_nan = vals.iter().all(|v| v.is_nan());
+    if count == 0 {
+        if !all_nan {
+            return Err(FeaError::bad_args(format!(
+                "{what}: empty envelope (count 0) must have NaN max/maxTime/min/minTime/absMax/absMaxTime"
+            )));
+        }
+        return Ok(());
+    }
+    if all_nan {
+        return Ok(());
+    }
+    if !vals.iter().all(|v| v.is_finite()) {
+        return Err(FeaError::bad_args(format!(
+            "{what}: envelope extremes/times must be all finite or all NaN (count {count})"
+        )));
+    }
+    let [max, max_time, min, min_time, abs_max, abs_max_time] = vals;
+    let _ = (max_time, min_time, abs_max_time);
+    if max < min {
+        return Err(FeaError::bad_args(format!(
+            "{what}: max ({max}) must be >= min ({min})"
+        )));
+    }
+    if abs_max != max && abs_max != min {
+        return Err(FeaError::bad_args(format!(
+            "{what}: absMax ({abs_max}) must equal max ({max}) or min ({min})"
+        )));
+    }
+    let largest = max.abs().max(min.abs());
+    if abs_max.abs() != largest {
+        return Err(FeaError::bad_args(format!(
+            "{what}: |absMax| ({}) must equal max(|max|, |min|) ({largest})",
+            abs_max.abs()
+        )));
+    }
+    Ok(())
+}
+
+fn envelope_state(e: &Envelope) -> Result<StateValue, FeaError> {
+    check_envelope_fields(
+        "snapshot: envelope",
+        e.count,
+        [
+            e.max,
+            e.max_time,
+            e.min,
+            e.min_time,
+            e.abs_max,
+            e.abs_max_time,
+        ],
+    )?;
+    Ok(StateValue::obj(vec![
+        ("spec", recorder_spec_state(&e.spec)),
+        ("count", StateValue::uint(e.count)),
+        ("max", sample_value_state(e.max)),
+        ("maxTime", sample_value_state(e.max_time)),
+        ("min", sample_value_state(e.min)),
+        ("minTime", sample_value_state(e.min_time)),
+        ("absMax", sample_value_state(e.abs_max)),
+        ("absMaxTime", sample_value_state(e.abs_max_time)),
+    ]))
+}
+
+/// 恢复时把规格校验错误统一映射为 `badArgs`（含路径上下文）：引用缺失节点/元素也视为畸形快照。
+fn spec_restore_error(e: FeaError, what: &str) -> FeaError {
+    match e {
+        FeaError::NotFound { kind, tag } => {
+            FeaError::BadArgs(format!("{what}: {kind} {tag} not found"))
+        }
+        other => other,
+    }
+}
+
+fn recorder_spec_from_state(
+    v: &StateValue,
+    session: &Session,
+    what: &str,
+) -> Result<RecorderSpec, FeaError> {
+    v.as_obj(what)?;
+    let kind = v.req_str("kind").map_err(|e| add_ctx(e, what))?;
+    let spec = match kind {
+        "node" => {
+            v.check_known_keys(what, &["kind", "node", "dof", "response"])
+                .map_err(|e| add_ctx(e, what))?;
+            let node = v.req_i32("node").map_err(|e| add_ctx(e, what))?;
+            let dof = v.req_usize("dof").map_err(|e| add_ctx(e, what))?;
+            let response_name = v.req_str("response").map_err(|e| add_ctx(e, what))?;
+            let response = node_response_from_name(response_name).ok_or_else(|| {
+                FeaError::bad_args(format!(
+                    "{what}: unknown response {response_name:?} \
+                     (supported: \"disp\", \"vel\", \"accel\", \"reaction\")"
+                ))
+            })?;
+            RecorderSpec::Node {
+                node,
+                dof,
+                response,
+            }
+        }
+        "element" => {
+            v.check_known_keys(what, &["kind", "element", "field", "component"])
+                .map_err(|e| add_ctx(e, what))?;
+            let element = v.req_i32("element").map_err(|e| add_ctx(e, what))?;
+            let field_name = v.req_str("field").map_err(|e| add_ctx(e, what))?;
+            let field = ElementField::parse(field_name).ok_or_else(|| {
+                FeaError::bad_args(format!(
+                    "{what}: unknown field {field_name:?} (supported: \"axialForce\", \"basicForce\", \
+                     \"basicDeformation\", \"sectionForce\", \"sectionDeformation\", \"stress\", \"strain\")"
+                ))
+            })?;
+            let component = v.req_usize("component").map_err(|e| add_ctx(e, what))?;
+            RecorderSpec::Element {
+                element,
+                field,
+                component,
+            }
+        }
+        other => {
+            return Err(FeaError::bad_args(format!(
+                "{what}: unknown spec kind {other:?} (supported: \"node\", \"element\")"
+            )))
+        }
+    };
+    session
+        .validate_recorder_spec(&spec, what)
+        .map_err(|e| spec_restore_error(e, what))?;
+    Ok(spec)
+}
+
+fn recorder_from_state(
+    v: &StateValue,
+    session: &Session,
+    what: &str,
+) -> Result<Recorder, FeaError> {
+    v.as_obj(what)?;
+    v.check_known_keys(what, &["spec", "times", "values"])
+        .map_err(|e| add_ctx(e, what))?;
+    let spec = recorder_spec_from_state(
+        v.req("spec").map_err(|e| add_ctx(e, what))?,
+        session,
+        &format!("{what}.spec"),
+    )?;
+    let times = v.req_f64_vec("times").map_err(|e| add_ctx(e, what))?;
+    let values_arr = v.req_arr("values").map_err(|e| add_ctx(e, what))?;
+    if times.len() != values_arr.len() {
+        return Err(FeaError::bad_args(format!(
+            "{what}: times has {} entries, values has {} (must be equal)",
+            times.len(),
+            values_arr.len()
+        )));
+    }
+    let mut values = Vec::with_capacity(values_arr.len());
+    for (k, item) in values_arr.iter().enumerate() {
+        values.push(sample_value_from_state(
+            item,
+            &format!("{what}.values[{k}]"),
+        )?);
+    }
+    Ok(Recorder {
+        spec,
+        times,
+        values,
+    })
+}
+
+fn envelope_from_state(
+    v: &StateValue,
+    session: &Session,
+    what: &str,
+) -> Result<Envelope, FeaError> {
+    v.as_obj(what)?;
+    v.check_known_keys(
+        what,
+        &[
+            "spec",
+            "count",
+            "max",
+            "maxTime",
+            "min",
+            "minTime",
+            "absMax",
+            "absMaxTime",
+        ],
+    )
+    .map_err(|e| add_ctx(e, what))?;
+    let spec = recorder_spec_from_state(
+        v.req("spec").map_err(|e| add_ctx(e, what))?,
+        session,
+        &format!("{what}.spec"),
+    )?;
+    let count = v.req_usize("count").map_err(|e| add_ctx(e, what))?;
+    let num = |key: &str| -> Result<f64, FeaError> {
+        sample_value_from_state(
+            v.req(key).map_err(|e| add_ctx(e, what))?,
+            &format!("{what}.{key}"),
+        )
+    };
+    let max = num("max")?;
+    let max_time = num("maxTime")?;
+    let min = num("min")?;
+    let min_time = num("minTime")?;
+    let abs_max = num("absMax")?;
+    let abs_max_time = num("absMaxTime")?;
+    check_envelope_fields(
+        what,
+        count,
+        [max, max_time, min, min_time, abs_max, abs_max_time],
+    )?;
+    Ok(Envelope {
+        spec,
+        count,
+        max,
+        max_time,
+        min,
+        min_time,
+        abs_max,
+        abs_max_time,
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Session → StateValue / 二进制记录
 // ---------------------------------------------------------------------------
 
 fn check_serializable(s: &Session) -> Result<(), FeaError> {
-    if !s.recorders.is_empty() {
-        return Err(FeaError::Unimplemented(format!(
-            "cannot serialize session with {} recorder(s): recorders/envelopes are not supported by save/restore \
-             (remove them before snapshot)",
-            s.recorders.len()
-        )));
-    }
-    if !s.envelopes.is_empty() {
-        return Err(FeaError::Unimplemented(format!(
-            "cannot serialize session with {} envelope recorder(s): recorders/envelopes are not supported by save/restore \
-             (remove them before snapshot)",
-            s.envelopes.len()
-        )));
-    }
     if !s.uniform_excitations.is_empty() {
         return Err(FeaError::Unimplemented(format!(
             "cannot serialize session with {} uniformExcitation pattern(s): uniformExcitation is not supported by save/restore \
@@ -1075,8 +1419,16 @@ fn check_serializable(s: &Session) -> Result<(), FeaError> {
     Ok(())
 }
 
-fn session_extras_state(s: &Session) -> StateValue {
-    StateValue::obj(vec![
+fn session_extras_state(s: &Session) -> Result<StateValue, FeaError> {
+    let mut recorders = Vec::with_capacity(s.recorders.len());
+    for r in &s.recorders {
+        recorders.push(recorder_state(r)?);
+    }
+    let mut envelopes = Vec::with_capacity(s.envelopes.len());
+    for e in &s.envelopes {
+        envelopes.push(envelope_state(e)?);
+    }
+    Ok(StateValue::obj(vec![
         ("rayleigh", rayleigh_state(&s.rayleigh)),
         ("rayleighK0", trip_option_state(s.rayleigh_k0.as_ref())),
         ("rayleighKc", trip_option_state(s.rayleigh_kc.as_ref())),
@@ -1085,7 +1437,9 @@ fn session_extras_state(s: &Session) -> StateValue {
             "arcLengthPrevDu",
             arc_length_prev_du_state(&s.arc_length_prev_du),
         ),
-    ])
+        ("recorders", StateValue::Arr(recorders)),
+        ("envelopes", StateValue::Arr(envelopes)),
+    ]))
 }
 
 fn session_to_state(s: &Session) -> Result<StateValue, FeaError> {
@@ -1102,6 +1456,14 @@ fn session_to_state(s: &Session) -> Result<StateValue, FeaError> {
     let mut patterns = Vec::new();
     for p in &s.patterns {
         patterns.push(pattern_state(p)?);
+    }
+    let mut recorders = Vec::with_capacity(s.recorders.len());
+    for r in &s.recorders {
+        recorders.push(recorder_state(r)?);
+    }
+    let mut envelopes = Vec::with_capacity(s.envelopes.len());
+    for e in &s.envelopes {
+        envelopes.push(envelope_state(e)?);
     }
     let stamp = i64::try_from(s.domain.stamp).map_err(|_| {
         FeaError::bad_args(format!(
@@ -1128,6 +1490,8 @@ fn session_to_state(s: &Session) -> Result<StateValue, FeaError> {
             "arcLengthPrevDu",
             arc_length_prev_du_state(&s.arc_length_prev_du),
         ),
+        ("recorders", StateValue::Arr(recorders)),
+        ("envelopes", StateValue::Arr(envelopes)),
     ]))
 }
 
@@ -1166,7 +1530,7 @@ fn session_to_records(s: &Session) -> Result<(SnapshotHeader, Vec<SnapshotRecord
     records.push(SnapshotRecord {
         type_name: "Session".to_string(),
         tag: 0,
-        state: session_extras_state(s),
+        state: session_extras_state(s)?,
     });
     let header = SnapshotHeader {
         version: feajs_io::SNAPSHOT_VERSION,
@@ -1197,6 +1561,10 @@ struct SessionExtras<'a> {
     rayleigh_kc: &'a StateValue,
     trbdf2: &'a StateValue,
     arc_length_prev_du: Option<&'a StateValue>,
+    /// `recorders`（M7-07）：旧快照缺失按空列表兼容。
+    recorders: Option<&'a StateValue>,
+    /// `envelopes`（M7-07）：旧快照缺失按空列表兼容。
+    envelopes: Option<&'a StateValue>,
 }
 
 fn session_extras_from_object<'a>(
@@ -1212,6 +1580,8 @@ fn session_extras_from_object<'a>(
             "rayleighKc",
             "trbdf2",
             "arcLengthPrevDu",
+            "recorders",
+            "envelopes",
         ],
     )?;
     Ok(SessionExtras {
@@ -1220,6 +1590,8 @@ fn session_extras_from_object<'a>(
         rayleigh_kc: v.req("rayleighKc")?,
         trbdf2: v.req("trbdf2")?,
         arc_length_prev_du: v.get("arcLengthPrevDu"),
+        recorders: v.get("recorders"),
+        envelopes: v.get("envelopes"),
     })
 }
 
@@ -1339,6 +1711,27 @@ fn assemble_session(
     session.trbdf2 = trbdf2_from_state(extras.trbdf2, ndof)?;
     session.arc_length_prev_du = arc_length_prev_du_from_state(extras.arc_length_prev_du, nfree)?;
 
+    // 记录器 / 包络记录器（M7-07）：旧快照缺字段按空列表；规格复用创建校验（错误统一 badArgs）
+    let recorder_states: Vec<&StateValue> = match extras.recorders {
+        Some(v) => v.as_arr("recorders")?.iter().collect(),
+        None => Vec::new(),
+    };
+    for (i, rv) in recorder_states.iter().enumerate() {
+        let rec = recorder_from_state(rv, &session, &format!("recorders[{i}]"))?;
+        session.recorders.push(rec);
+    }
+    let envelope_states: Vec<&StateValue> = match extras.envelopes {
+        Some(v) => v.as_arr("envelopes")?.iter().collect(),
+        None => Vec::new(),
+    };
+    for (i, ev) in envelope_states.iter().enumerate() {
+        session.envelopes.push(envelope_from_state(
+            ev,
+            &session,
+            &format!("envelopes[{i}]"),
+        )?);
+    }
+
     session.time = time;
     session.next_elem_tag = next_elem_tag;
     session.domain.stamp = stamp;
@@ -1365,6 +1758,8 @@ fn session_from_state(v: &StateValue) -> Result<Session, FeaError> {
             "rayleighKc",
             "trbdf2",
             "arcLengthPrevDu",
+            "recorders",
+            "envelopes",
         ],
     )?;
     let version = v.req_i64("version")?;
@@ -1416,6 +1811,8 @@ fn session_from_state(v: &StateValue) -> Result<Session, FeaError> {
         rayleigh_kc: v.req("rayleighKc")?,
         trbdf2: v.req("trbdf2")?,
         arc_length_prev_du: v.get("arcLengthPrevDu"),
+        recorders: v.get("recorders"),
+        envelopes: v.get("envelopes"),
     };
     assemble_session(
         ndm,

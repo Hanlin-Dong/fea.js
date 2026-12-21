@@ -11,8 +11,8 @@ pub use model_io::{
     MODEL_JSON_VERSION, ND_TYPE_NAMES, SECTION_TYPE_NAMES, SERIES_TYPE_NAMES, UNIAXIAL_TYPE_NAMES,
 };
 pub use session::{
-    coo_to_bytes, EleLoad, Envelope, NodalLoad, NodeResponse, PlainPattern, Recorder, RecorderSpec,
-    Session, SystemMatrix, UniformExcitation,
+    coo_to_bytes, EleLoad, ElementField, Envelope, NodalLoad, NodeResponse, PlainPattern, Recorder,
+    RecorderSpec, Session, SystemMatrix, UniformExcitation,
 };
 
 // 静力算法 / 积分器（M2-02 / M2-03）；动力时程（M3-01）；反应谱（M7-06）

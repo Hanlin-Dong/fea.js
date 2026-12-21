@@ -366,8 +366,12 @@ m.setTime(2.0);                                          // 只改时间
 const rDisp  = m.recorder({ node: n2, dof: "ux" });
 const rVel   = m.recorder({ node: n2, dof: "ux", response: "vel" });
 const rReac  = m.recorder({ node: n1, dof: "ux", response: "reaction" });
-// 单元记录器（当前字段：轴力）
-const rAxial = m.recorder({ element: el, field: "axialForce" });
+// 单元记录器：field = "axialForce"（标量）| "basicForce" | "basicDeformation" |
+//   "sectionForce" | "sectionDeformation" | "stress" | "strain"；component = 0-based 分量（默认 0）
+const rAxial = m.recorder({ element: el, field: "axialForce" });          // el.axialForce()
+const rBf1   = m.recorder({ element: el, field: "basicForce", component: 1 });   // el.basicForce()[1]
+const rSf0   = m.recorder({ element: el, field: "sectionForce", component: 0 }); // 纤维梁截面力分量（无截面 → badArgs）
+const rStress = m.recorder({ element: quad, field: "stress", component: 4 });    // 连续体各 GP 展平分量
 
 a.run(3);                 // 每个**成功步**自动追加一条 (time, value)（commit 与 time 更新之后）
 rDisp.length;             // 3
@@ -396,20 +400,21 @@ const kvals = new Float64Array(kbuf, 8, nnz);
 | 入口 | 说明 |
 |---|---|
 | `m.recorder({ node, dof, response? })` | 节点记录器：`node` 为 `Node` 句柄；`dof` 为 dof 名（`"ux"`/`"uy"`/`"rz"`…）或 1-based 序号；`response` ∈ `"disp"`（默认）/ `"vel"` / `"accel"` / `"reaction"`。记录的是**已提交**（commit 后）的值：`disp()` / `vel()` / `accel()` / `reaction()[dof]` |
-| `m.recorder({ element, field })` | 单元记录器：`element` 为 `addElement()` 返回的 `ElementRef`；当前仅 `field: "axialForce"`（等价 `el.axialForce()`）。其余字段（`basicForce` / `sectionForce` 等）→ `badArgs` |
-| `m.envelopeRecorder({ node, dof, response? })` | 包络记录器（M3-06）：选项/校验同 `m.recorder(...)`；每个成功步更新极值（不存历史）。`max()` / `min()` / `absMax()`（`|v|` 最大样本值本身，带符号）与对应 `maxTime()` / `minTime()` / `absMaxTime()`（**首次**达到时刻；并列保留首次；无有限样本 → `NaN`）；`length` = 成功步数；`clear()` 清空 |
-| `m.envelopeRecorder({ element, field })` | 单元包络记录器：当前仅 `field: "axialForce"`（同 `recorder`） |
+| `m.recorder({ element, field, component? })` | 单元记录器（M7-07 泛化）：`element` 为 `addElement()` 返回的 `ElementRef`；`field` ∈ `"axialForce"`（标量，等价 `el.axialForce()`，`component` 仅 0）/ `"basicForce"` / `"basicDeformation"`（梁，按 `el.basicForce()` / `el.basicDeformation()` 展平顺序）/ `"sectionForce"` / `"sectionDeformation"`（纤维梁各积分点 `[N,M]` / `[ε0,κ]` 展平）/ `"stress"` / `"strain"`（连续体/壳各积分点展平）；`component` 为 0-based 非负整数（默认 0）。该单元响应为 `None`（不支持字段）或 `component` 越界在创建时即 `badArgs`（消息含元素 tag/field/component）；记录时响应缺失/变短 → 记 `NaN` |
+| `m.envelopeRecorder({ node, dof, response? })` | 包络记录器（M3-06）：选项/校验同 `m.recorder(...)`；每个成功步更新极值（不存历史）。`max()` / `min()` / `absMax()`（`|v|` 最大样本值本身，带符号）与对应 `maxTime()` / `minTime()` / `absMaxTime()`（**首次**达到时刻；并列保留首次；无有限样本 → `NaN`；NaN 样本计 `length` 不参与极值）；`length` = 成功步数；`clear()` 清空 |
+| `m.envelopeRecorder({ element, field, component? })` | 单元包络记录器：字段/分量语义与校验同 `m.recorder`（新字段全部支持） |
 | `EnvelopeRecorder` | `max()` / `min()` / `maxTime()` / `minTime()` / `absMax()` / `absMaxTime()` → `number`；`length` → `number`；`clear()` → `void` |
 | `Recorder` | `values()` → `Float64Array`；`times()` → `Float64Array`；`length` → `number`（已记录步数）；`toCSV()` → `string`（表头 `time,value` + 每步一行，最短往返精度）；`clear()` → `void` |
 | `m.massMatrix()` | 全局质量矩阵 COO（**完整 dof**，与 `systemMatrix()` 同形）：`M` = 节点对角质量 + 单元质量（M3-02）；`m.massMatrix({ binary: true })` → `ArrayBuffer`（M3-06，布局见上） |
 | `m.systemMatrix()` | 全局切线刚度 `K` COO（M1，语义不变）——`K`/`M` 即「矩阵导出」；`m.systemMatrix({ binary: true })` → `ArrayBuffer`（M3-06） |
 
 - 记录时机：每一步成功完成（状态已 commit、`time` 已更新）后自动记录；失败步（回滚）不记录、不占位。
-- 校验：`node` 与 `element` 必须二选一；`dof` 仅节点记录器、`field` 仅单元记录器（混用/缺项/未知键/未知 `response`/未知 `field`/错类型句柄 → `badArgs`；节点或单元不存在 → `notFound`；`dof` 越界 → `badArgs`）。
+- 校验：`node` 与 `element` 必须二选一；`dof`/`response` 仅节点记录器、`field`/`component` 仅单元记录器（混用/缺项/未知键/未知 `response`/未知 `field`/非负整数外 `component`/错类型句柄 → `badArgs`；节点或单元不存在 → `notFound`；`dof` 越界 → `badArgs`；该单元字段响应 `None` 或 `component` 越界 → `badArgs`，消息含元素 tag/field/component）。
+- 快照（M7-07）：`toJSON()` / `saveBinary()` 保存全部记录器规格与历史 `recorders[{spec,times,values}]`、包络 `envelopes[{spec,count,max,maxTime,min,minTime,absMax,absMaxTime}]`（旧快照缺字段按空列表兼容）；恢复后续步追加到同一历史、与连续运行逐字节一致。非有限样本/极值以字符串 `"NaN"`/`"Infinity"`/`"-Infinity"` 编码（`times` 有限）；畸形记录器/包络（等长/键白名单/字段/分量/包络极值自洽）→ `fromJSON/loadBinary` 即 `badArgs`。
 - 记录器挂在模型（Session）上，跨多次 `a.run` / 多个 Analysis 持续累积；`clear()` 只清历史不清挂载。
 - 记录器值来自节点/单元当前（已提交）状态，所以 `run` 之后再查询 `n.disp()` 与 `rDisp.values().at(-1)` 一致。
 - 二进制导出（M3-06）：`m.systemMatrix({ binary: true })` / `m.massMatrix({ binary: true })` → `ArrayBuffer`（COO little-endian：`u32 n | u32 nnz | f64 values[nnz] | u32 rows[nnz] | u32 cols[nnz]`，总长 `8 + 16·nnz`；`values` 偏移 8；无参/`{}`/`{ binary: false }` 仍返回 COO 对象）。`m.massMatrix` 二进制沿用非有限校验 → `nonFinite`。
-- 暂未提供：更多单元字段（`basicForce` / `sectionForce` …）/ 多 dof 记录 / 文件 sink（浏览器的「导出」即返回值，由调用方自行落盘）。
+- 暂未提供：多 dof / 多点记录、采样定时器、文件 sink（浏览器的「导出」即返回值，由调用方自行落盘）。
 
 ## 错误速查
 
@@ -523,7 +528,7 @@ res.iterations;   // 本步实际迭代次数（数组，长度 = steps）
 
 - `rigidDiaphragm` 在动力时程、`DisplacementControl` 与 `ArcLength` 中支持（现返回 `unimplemented`）；一般 MPC / 多个主节点 / 隔板质量
 - 壳的几何非线性（`ShellNLDKGQ` 类）、多层壳、壳质量/阻尼；`ElasticMembranePlateSection` 的 `rho`
-- `recorder` 更多类型：位移/速度/加速度以外的单元字段（`basicForce` / `sectionForce`…）、多 dof 记录、采样定时器、文件 sink（写盘由调用方处理）
+- `recorder` 更多类型：多 dof / 多点记录、采样定时器、文件 sink（写盘由调用方处理）；单元字段/分量（轴力/基本力/截面力/应力/应变等）与快照保留历史已提供
 - 矩阵导出的其它稀疏格式（CSR / dense）
 - `numberer: "rcm"` 真正重编号 → **暂缓**（现在固定按 tag 升序 = plain）
 - `constraints` 选项（`plain` 之外）→ 以后

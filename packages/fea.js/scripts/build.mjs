@@ -952,8 +952,8 @@ export declare class Model {
   massMatrix(opts: { binary: true }): ArrayBuffer;
   massMatrix(opts: { binary?: false }): MatrixCOO;
   massMatrix(opts?: { binary?: boolean }): MatrixCOO | ArrayBuffer;
-  recorder(opts: { node: Node; dof: string | number; response?: "disp" | "vel" | "accel" | "reaction" } | { element: ElementRef; field: "axialForce" }): Recorder;
-  envelopeRecorder(opts: { node: Node; dof: string | number; response?: "disp" | "vel" | "accel" | "reaction" } | { element: ElementRef; field: "axialForce" }): EnvelopeRecorder;
+  recorder(opts: RecorderOptions): Recorder;
+  envelopeRecorder(opts: RecorderOptions): EnvelopeRecorder;
   reactions(): Float64Array;
   systemMatrix(): MatrixCOO;
   systemMatrix(opts: { binary: true }): ArrayBuffer;
@@ -1367,6 +1367,19 @@ export interface MatrixCOO {
   rowIndices: Uint32Array;
   colIndices: Uint32Array;
 }
+/** 单元记录字段（M7-07）：对应 ElementRef 的查询方法；不支持字段 / component 越界 → FeaError("badArgs")。 */
+export type ElementField =
+  | "axialForce"
+  | "basicForce"
+  | "basicDeformation"
+  | "sectionForce"
+  | "sectionDeformation"
+  | "stress"
+  | "strain";
+/** m.recorder / m.envelopeRecorder 选项（M3-04 / M3-06 / M7-07）：节点标量响应或单元字段分量。 */
+export type RecorderOptions =
+  | { node: Node; dof: string | number; response?: "disp" | "vel" | "accel" | "reaction" }
+  | { element: ElementRef; field: ElementField; component?: number };
 export declare class Recorder {
   values(): Float64Array;
   times(): Float64Array;

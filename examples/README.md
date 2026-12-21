@@ -37,6 +37,7 @@
 | [`materials_boucwen_concrete04.js`](materials_boucwen_concrete04.js) | **M7-03** · `BoucWen`（Bouc–Wen–Baber–Noori 光滑滞回 + 退化，40 步闭环）与 `Concrete04`（Popovics + Karsan–Jirsa + 指数受拉，18 步循环）；纤维截面压弯（`RectPatch Concrete04 + 2×StraightLayer BoucWen` + `DispBeamColumn2D` Lobatto3，6 步） | —（解析/能量） | —（解析） |
 | [`advanced_algorithms.js`](advanced_algorithms.js) | **M7-04** · 四种静力收敛算法：Concrete01 软化桁架 `LoadControl 0.5×8` 下 `NewtonRaphson` / `NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton` 迭代数与末态对照（与 Newton 差 ≤`1e-14`）；BoucWen `n=10` 单步 `P=970` 展示 `KrylovNewton` 9 次 < Newton 10 次（`maxIter=9` 时 Newton 失败并回滚、Krylov 成功）；`ArcLength` 仅支持 `NewtonRaphson`/`ModifiedNewton`：2-DOF Steel01 `Δs=0.1×8` 逐步约束误差 ≤`1e-12`、四种新算法 + `ArcLength` → `badArgs` | `tests/js/m7_algorithms.test.ts` | —（与 Newton 对照） |
 | [`transient_integrators.js`](transient_integrators.js) | **M7-05** · 时程积分器：SDOF 自由振动 `Newmark` / `GeneralizedAlpha(ρ∞=1, 0.8, 0)` / `ExplicitDifference` 解析误差、能量漂移与 `ρ∞=0` 高频耗散；阶跃受迫解析；2-DOF 链 + Rayleigh 4 项 `GA(ρ∞=1)` vs Newmark；显式稳定 `dt=0.05` / 超临界 `dt=0.3` 爆炸 / 一致质量、`betaK`、零质量 `badArgs` 拒绝（`16/16 checks`） | —（解析/交叉验证） | —（解析） |
+| [`recorders_snapshot.js`](recorders_snapshot.js) | **M7-07** · recorder 单元字段/分量与快照保留历史：2D 悬臂梁 `ElasticBeamColumn2D`（节点 disp/reaction、`axialForce`、`basicForce`/`basicDeformation` 分量 + Envelope）与 2D `FourNodeQuad`（`stress`/`strain` 分量 + Envelope）；连续 4 步 vs 第 2 步 `toJSON`/`saveBinary` 恢复续 2 步逐字节一致、记录与查询逐位一致、包络与历史一致（`35/35 checks`） | `tests/js/m7_recorders.test.ts` | —（与连续路径/查询对照） |
 
 ## 运行
 
@@ -77,6 +78,7 @@ node examples/modal_analysis.js
 node examples/materials_boucwen_concrete04.js
 node examples/advanced_algorithms.js
 node examples/transient_integrators.js
+node examples/recorders_snapshot.js
 ```
 
 ## 预期输出
@@ -514,4 +516,4 @@ CQC : 顶层 ux = 0.0033301182  baseShear = 1.4927215949  massRatioSum = 1.00000
 OK: M7-06 responseSpectrum example complete (11/11 checks).
 ```
 
-共 **33** 个示例（全部 `node examples/*.js` 可跑；`save_restore_pushover.js` 退出码 0 且末行 `PASS`）。
+共 **34** 个示例（全部 `node examples/*.js` 可跑；`save_restore_pushover.js` 退出码 0 且末行 `PASS`）。

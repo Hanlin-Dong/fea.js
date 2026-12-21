@@ -12,11 +12,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use feajs_api::{
-    Algorithm, ElasticMembranePlateSection as CoreElasticMembranePlateSection, EleLoad, Envelope,
-    ExplicitDifference as CoreExplicitDifference, GeneralizedAlpha as CoreGeneralizedAlpha,
-    GeneralizedAlphaOptions, Hht as CoreHht, IntegrationRule, Integrator, Linear3D as CoreLinear3D,
-    Newmark as CoreNewmark, NodeResponse, Rayleigh as CoreRayleigh, RecorderSpec,
-    ResponseSpectrumOptions, RunStats, Session, SpectrumCombine, StressForm, TransientIntegrator,
+    Algorithm, ElasticMembranePlateSection as CoreElasticMembranePlateSection, EleLoad,
+    ElementField, Envelope, ExplicitDifference as CoreExplicitDifference,
+    GeneralizedAlpha as CoreGeneralizedAlpha, GeneralizedAlphaOptions, Hht as CoreHht,
+    IntegrationRule, Integrator, Linear3D as CoreLinear3D, Newmark as CoreNewmark, NodeResponse,
+    Rayleigh as CoreRayleigh, RecorderSpec, ResponseSpectrumOptions, RunStats, Session,
+    SpectrumCombine, StressForm, TransientIntegrator,
 };
 use feajs_core::{
     params_from_pairs, Constant as CoreConstant, FeaError, Linear as CoreLinear, NDMaterial,
@@ -1171,11 +1172,14 @@ impl Model {
         Ok(obj.into())
     }
 
-    /// `m.recorder(opts) → Recorder`（M3-04 记录器）
+    /// `m.recorder(opts) → Recorder`（M3-04 记录器；M7-07 单元字段泛化）
     ///
     /// - 节点记录器：`{ node, dof, response? }`，`response` ∈ `"disp"`（默认）/ `"vel"` / `"accel"` / `"reaction"`；
-    /// - 单元记录器：`{ element, field: "axialForce" }`（`ElementRef` 句柄）。
-    /// 每个成功步（commit 与 `time` 更新之后）自动记 `(time, value)`。未知键 / 非法 dof / 未知 response / 非法 field → `badArgs`。
+    /// - 单元记录器：`{ element, field, component? }`（`ElementRef` 句柄）。`field` ∈ `"axialForce"` /
+    ///   `"basicForce"` / `"basicDeformation"` / `"sectionForce"` / `"sectionDeformation"` / `"stress"` / `"strain"`；
+    ///   `component` 为 0-based 非负整数（默认 0；`axialForce` 仅 0 合法）。
+    /// 每个成功步（commit 与 `time` 更新之后）自动记 `(time, value)`。未知键 / 非法 dof / 未知 response /
+    /// 非法 field / 非负整数外的 component / 该单元不支持字段 / component 越界 → `badArgs`（缺失节点/单元 → `notFound`）。
     #[wasm_bindgen(js_name = recorder)]
     pub fn recorder(&self, opts: JsValue) -> Result<Recorder, JsValue> {
         let spec = self.parse_recorder_spec(&opts, "recorder")?;
@@ -1190,9 +1194,9 @@ impl Model {
         })
     }
 
-    /// `m.envelopeRecorder(opts) → EnvelopeRecorder`（M3-06 包络记录器）
+    /// `m.envelopeRecorder(opts) → EnvelopeRecorder`（M3-06 包络记录器；M7-07 同步支持单元新字段）
     ///
-    /// 选项形状 / 校验同 `m.recorder(opts)`（`{ node, dof, response? }` 或 `{ element, field: "axialForce" }`）；
+    /// 选项形状 / 校验同 `m.recorder(opts)`（`{ node, dof, response? }` 或 `{ element, field, component? }`）；
     /// 每个成功步更新 `max / min / absMax` 与首次达到时刻（不保留逐 step 历史）。
     #[wasm_bindgen(js_name = envelopeRecorder)]
     pub fn envelope_recorder(&self, opts: JsValue) -> Result<EnvelopeRecorder, JsValue> {
@@ -1285,12 +1289,12 @@ impl Model {
         Ok(tag)
     }
 
-    /// 解析 `recorder` / `envelopeRecorder` 共用选项 → `RecorderSpec`（M3-04/M3-06）。
+    /// 解析 `recorder` / `envelopeRecorder` 共用选项 → `RecorderSpec`（M3-04/M3-06/M7-07）。
     fn parse_recorder_spec(&self, opts: &JsValue, label: &str) -> Result<RecorderSpec, JsValue> {
         check_opts_keys(
             opts,
             label,
-            &["node", "dof", "response", "element", "field"],
+            &["node", "dof", "response", "element", "field", "component"],
         )
         .map_err(to_js_err)?;
         let node_js = get_prop(opts, "node");
@@ -1302,9 +1306,9 @@ impl Model {
                 ))))
             }
             (Some(nj), None) => {
-                if get_prop(opts, "field").is_some() {
+                if get_prop(opts, "field").is_some() || get_prop(opts, "component").is_some() {
                     return Err(to_js_err(FeaError::bad_args(format!(
-                        "{label}: option \"field\" is only valid with \"element\""
+                        "{label}: option \"field\"/\"component\" is only valid with \"element\""
                     ))));
                 }
                 let node = node_tag_from(&nj, &format!("{label}: node")).map_err(to_js_err)?;
@@ -1346,24 +1350,53 @@ impl Model {
                 }
                 let element =
                     element_tag_from(&ej, &format!("{label}: element")).map_err(to_js_err)?;
-                let field = get_prop(opts, "field")
+                let field_s = get_prop(opts, "field")
                     .and_then(|f| f.as_string())
                     .ok_or_else(|| {
                         to_js_err(FeaError::bad_args(format!(
                             "{label}: option \"field\" is required for an element recorder"
                         )))
                     })?;
-                match field.as_str() {
-                    "axialForce" => RecorderSpec::ElementAxial { element },
-                    other => {
-                        return Err(to_js_err(FeaError::bad_args(format!(
-                            "{label}: unknown field {other:?} (supported: \"axialForce\")"
-                        ))))
+                let field = ElementField::parse(&field_s).ok_or_else(|| {
+                    to_js_err(FeaError::bad_args(format!(
+                        "{label}: unknown field {field_s:?} (supported: \"axialForce\", \"basicForce\", \
+                         \"basicDeformation\", \"sectionForce\", \"sectionDeformation\", \"stress\", \"strain\")"
+                    )))
+                })?;
+                let component = parse_component_option(opts, label).map_err(to_js_err)?;
+                if field == ElementField::AxialForce && component == 0 {
+                    RecorderSpec::ElementAxial { element }
+                } else {
+                    RecorderSpec::Element {
+                        element,
+                        field,
+                        component,
                     }
                 }
             }
         };
         Ok(spec)
+    }
+}
+
+/// 解析可选 `component`（M7-07）：缺省/`null`/`undefined` → 0；须为非负整数值（≤ usize 范围）。
+/// 非数 / 非有限 / 负数 / 小数 / 非 number 类型 → `badArgs`。
+fn parse_component_option(opts: &JsValue, label: &str) -> Result<usize, FeaError> {
+    match get_prop(opts, "component") {
+        None => Ok(0),
+        Some(v) => {
+            let Some(f) = v.as_f64() else {
+                return Err(FeaError::bad_args(format!(
+                    "{label}: option \"component\" must be a non-negative integer"
+                )));
+            };
+            if !f.is_finite() || f.fract() != 0.0 || f < 0.0 || f > usize::MAX as f64 {
+                return Err(FeaError::bad_args(format!(
+                    "{label}: option \"component\" must be a non-negative integer, got {f}"
+                )));
+            }
+            Ok(f as usize)
+        }
     }
 }
 

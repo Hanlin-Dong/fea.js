@@ -296,14 +296,17 @@ m.setTime(2.0);                  // 只改时间（不动已冻结荷载）
 | `a.testNorms()` | 自创建以来各成功步的收敛范数（累积；定义同 `res.norms`） |
 | `a.time` | 当前模型时间 |
 | `res.time` | 当前伪时间 / 荷载因子 |
-| `m.envelopeRecorder(opts)` | 包络记录器：选项/校验同 `recorder`；`max()`/`min()`/`absMax()` + `maxTime()`/`minTime()`/`absMaxTime()`（首次达到；无样本 → `NaN`）· `length` · `clear()` |
+| `m.envelopeRecorder(opts)` | 包络记录器：选项/校验同 `recorder`（含单元新字段/分量）；`max()`/`min()`/`absMax()` + `maxTime()`/`minTime()`/`absMaxTime()`（首次达到；无样本 → `NaN`；NaN 样本计 `length` 不参与极值）· `length` · `clear()` |
 
 ## 诊断与记录（recorder）
 
 ```js
 const rDisp = m.recorder({ node: n2, dof: "ux" });                    // response 默认 "disp"
 const rVel  = m.recorder({ node: n2, dof: "ux", response: "vel" });   // "disp" | "vel" | "accel" | "reaction"
-const rAx   = m.recorder({ element: el, field: "axialForce" });
+const rAx   = m.recorder({ element: el, field: "axialForce" });       // 标量
+const rBf1  = m.recorder({ element: el, field: "basicForce", component: 1 }); // 分量 0-based
+const rStr  = m.recorder({ element: quad, field: "stress", component: 0 });
+// 单元 field：axialForce | basicForce | basicDeformation | sectionForce | sectionDeformation | stress | strain
 
 a.run(10);
 rDisp.length;        // 10（每个成功步记一条；失败步不计）
@@ -323,9 +326,9 @@ const nnz = new DataView(kbuf).getUint32(4, true);
 const kvals = new Float64Array(kbuf, 8, nnz);
 ```
 
-- 记录发生在每个成功步完成（状态提交、时间更新）之后；`disp`/`vel`/`accel`/`reaction` 取节点已提交状态，`axialForce` 取单元当前轴力。
-- `dof` 可写 dof 名（`"ux"`/`"uy"`/`"rz"`…）或 1-based 序号；`node` 与 `element` 二选一、选项严格校验（未知键/错类型 → `badArgs`）。
-- 目前单元字段只有 `"axialForce"`；`basicForce` / `sectionForce` 等更多字段后续提供。
+- 记录发生在每个成功步完成（状态提交、时间更新）之后；`disp`/`vel`/`accel`/`reaction` 取节点已提交状态，单元字段取该 `Element` 响应（按 `basicForce()` / `sectionForce()` / `stress()` 等展平顺序取第 `component` 个分量，0-based）。
+- `dof` 可写 dof 名（`"ux"`/`"uy"`/`"rz"`…）或 1-based 序号；`node` 与 `element` 二选一、选项严格校验（未知键/未知字段/非负整数外 `component` → `badArgs`）；该单元不支持该字段或 `component` 越界在创建时 `badArgs`（消息含元素 tag/field）；记录时响应缺失/变短记 `NaN`（包络计数但不参与极值）。
+- 快照：`toJSON()` / `saveBinary()` 保留记录器规格与历史、包络状态（恢复后继续追加与连续运行一致；旧快照缺字段按空列表兼容）；样本值/极值中的 `NaN`/`±Infinity` 用字符串 `"NaN"`/`"Infinity"`/`"-Infinity"` 编码。
 
 ## 模态与反应谱（`eigen` / `responseSpectrum`）
 
