@@ -92,7 +92,8 @@ impl Model {
         })
     }
 
-    /// `m.toJSON() → string`（M6.5：可读模型 JSON，version 1；recorder/自定义对象 → FeaError("unimplemented")）。
+    /// `m.toJSON() → string`（M6.5：可读模型 JSON，version 1；M7-07 起保留 `recorders`/`envelopes`
+    /// 规格与历史；仅 `uniformExcitation` 非空与自定义/插件对象 → FeaError("unimplemented")）。
     #[wasm_bindgen(js_name = toJSON)]
     pub fn to_json(&self) -> Result<String, JsValue> {
         self.inner.borrow().to_json_string().map_err(to_js_err)
@@ -1175,11 +1176,17 @@ impl Model {
     /// `m.recorder(opts) → Recorder`（M3-04 记录器；M7-07 单元字段泛化）
     ///
     /// - 节点记录器：`{ node, dof, response? }`，`response` ∈ `"disp"`（默认）/ `"vel"` / `"accel"` / `"reaction"`；
+    ///   节点选项带 `field`/`component` 的非 `null`/`undefined` 值 → `badArgs`（`null`/`undefined` 视同未给，
+    ///   与 `get_prop` 一致）；
     /// - 单元记录器：`{ element, field, component? }`（`ElementRef` 句柄）。`field` ∈ `"axialForce"` /
     ///   `"basicForce"` / `"basicDeformation"` / `"sectionForce"` / `"sectionDeformation"` / `"stress"` / `"strain"`；
-    ///   `component` 为 0-based 非负整数（默认 0；`axialForce` 仅 0 合法）。
+    ///   `component` 为 0-based 非负整数（默认 0；`null`/`undefined` 视同缺省 0；`axialForce` 仅 0 合法）。
+    ///   旧形态 `{ element, field: "axialForce" }`（`component` 缺省/`null`/`undefined`/0）保持旧
+    ///   `ElementAxial` 路径：不支持轴力的元素 → `unimplemented`（消息
+    ///   `element <tag> (<type>) has no axialForce`，与 `el.axialForce()` 一致）；显式其它字段或
+    ///   `component > 0` → 新字段校验：不支持/越界 → `badArgs`。
     /// 每个成功步（commit 与 `time` 更新之后）自动记 `(time, value)`。未知键 / 非法 dof / 未知 response /
-    /// 非法 field / 非负整数外的 component / 该单元不支持字段 / component 越界 → `badArgs`（缺失节点/单元 → `notFound`）。
+    /// 非法 field / 非负整数外的 component / 该单元不支持字段或越界（新字段路径）→ `badArgs`（缺失节点/单元 → `notFound`）。
     #[wasm_bindgen(js_name = recorder)]
     pub fn recorder(&self, opts: JsValue) -> Result<Recorder, JsValue> {
         let spec = self.parse_recorder_spec(&opts, "recorder")?;
@@ -1306,6 +1313,8 @@ impl Model {
                 ))))
             }
             (Some(nj), None) => {
+                // `get_prop` 把 `null`/`undefined` 视同缺省：节点选项 `{ component: null }` 视同未给；
+                // 仅给出非 `null` 的 `field`/`component` 才按「只属 element」拒绝。
                 if get_prop(opts, "field").is_some() || get_prop(opts, "component").is_some() {
                     return Err(to_js_err(FeaError::bad_args(format!(
                         "{label}: option \"field\"/\"component\" is only valid with \"element\""

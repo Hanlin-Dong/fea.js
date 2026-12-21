@@ -9,6 +9,7 @@ import {
   ElasticIsotropic,
   ElasticMembranePlateSection,
   FiberSection,
+  ForceBeamColumn2D,
   FourNodeQuad,
   Legendre,
   Linear,
@@ -18,6 +19,7 @@ import {
   ShellMITC4,
   Tri31,
   Truss,
+  ZeroLengthSection,
 } from "fea.js";
 
 function expectFeaError(fn: () => unknown, code: string): any {
@@ -100,6 +102,64 @@ function buildDispBeam2d() {
   );
   m.plainPattern().nodalLoad(n2, { fx: 0.2, fy: -0.1, mz: 0.05 });
   return { m, n1, n2, el };
+}
+
+/** 2D 力法纤维梁（Legendre 3 点）：basic/basicDeformation 3 元、section* 6 元。 */
+function buildForceBeam2d() {
+  const m = new Model({ ndm: 2, ndf: 3 });
+  const n1 = m.addNode(1, 0, 0);
+  const n2 = m.addNode(2, 0, 3);
+  n1.fix("all");
+  const sec = new FiberSection({
+    patches: [
+      new RectPatch({
+        yI: -1,
+        zI: -1,
+        yJ: 1,
+        zJ: 1,
+        ny: 2,
+        nz: 1,
+        material: new Elastic({ E: 1000 }),
+      }),
+    ],
+    layers: [],
+  });
+  const el = m.addElement(
+    new ForceBeamColumn2D({
+      i: n1,
+      j: n2,
+      section: sec,
+      integration: new Legendre({ points: 3 }),
+    }),
+  );
+  m.plainPattern().nodalLoad(n2, { fx: 0.2, fy: -0.1, mz: 0.05 });
+  return { m, n1, n2, el };
+}
+
+/** 2D 零长度截面单元：只实现 basicForce/basicDeformation（无 axialForce）。 */
+function buildZeroLengthSection() {
+  const m = new Model({ ndm: 2, ndf: 3 });
+  const n1 = m.addNode(1, 0, 0);
+  const n2 = m.addNode(2, 0, 0);
+  n1.fix("all");
+  n2.fix("uy");
+  const sec = new FiberSection({
+    patches: [
+      new RectPatch({
+        yI: -1,
+        zI: -1,
+        yJ: 1,
+        zJ: 1,
+        ny: 2,
+        nz: 1,
+        material: new Elastic({ E: 1000 }),
+      }),
+    ],
+    layers: [],
+  });
+  const el = m.addElement(new ZeroLengthSection({ i: n1, j: n2, section: sec }));
+  m.plainPattern().nodalLoad(n2, { fx: 1 });
+  return { m, el };
 }
 
 /** 2D 四节点平面单元（PlaneStress，2×2 Gauss → 12 元）。 */
@@ -581,5 +641,199 @@ describe("M7-07 · recorder element fields / component", () => {
     expect(r.toJSON()).toBe(json);
     expect(JSON.parse(r.toJSON()).recorders).toEqual([]);
     expect(JSON.parse(r.toJSON()).envelopes).toEqual([]);
+  });
+
+  // -------------------------------------------------------------------------
+  // 5. 审查修订回归
+  // -------------------------------------------------------------------------
+
+  it("legacy axialForce keeps unimplemented on elements without axialForce", () => {
+    for (const [build, typeName] of [
+      [buildQuad, "FourNodeQuad"],
+      [buildZeroLengthSection, "ZeroLengthSection"],
+    ] as const) {
+      const { m, el } = build();
+      const msg = `unimplemented: element 1 (${typeName}) has no axialForce`;
+      for (const make of [
+        () => m.recorder({ element: el, field: "axialForce" }),
+        () => m.recorder({ element: el, field: "axialForce", component: 0 }),
+        () => (m as any).recorder({ element: el, field: "axialForce", component: null }),
+        () => m.envelopeRecorder({ element: el, field: "axialForce" }),
+        () => el.axialForce(),
+      ]) {
+        const e = expectFeaError(make, "unimplemented");
+        expect(String(e.message)).toBe(msg);
+      }
+      // 新显式字段路径 → badArgs（显式 component > 0 不再走旧 ElementAxial）
+      const e = expectFeaError(
+        () => m.recorder({ element: el, field: "axialForce", component: 1 }),
+        "badArgs",
+      );
+      expect(String(e.message)).toContain("does not support field");
+      expectFeaError(() => m.recorder({ element: el, field: "sectionForce" }), "badArgs");
+    }
+    // ZeroLengthSection 的 basicForce/basicDeformation 可用（长 2）
+    const { m, el } = buildZeroLengthSection();
+    expect(() => m.recorder({ element: el, field: "basicForce", component: 1 })).not.toThrow();
+    expect(() => m.recorder({ element: el, field: "basicDeformation", component: 1 })).not.toThrow();
+    expect(el.basicForce().length).toBe(2);
+    expect(el.basicDeformation().length).toBe(2);
+  });
+
+  it("component null and node option null are treated as absent", () => {
+    const { m, n2, el } = buildBeam2d();
+    const rDefault = m.recorder({ element: el, field: "basicForce" });
+    const rNull = (m as any).recorder({ element: el, field: "basicForce", component: null });
+    const rZero = m.recorder({ element: el, field: "basicForce", component: 0 });
+    // get_prop 语义：null/undefined 视同未给
+    const nCompNull = (m as any).recorder({ node: n2, dof: "ux", component: null });
+    const nFieldNull = (m as any).recorder({ node: n2, dof: "ux", field: null });
+    const nRespNull = (m as any).recorder({ node: n2, dof: "ux", response: null });
+    expect(() => (m as any).envelopeRecorder({ element: el, field: "basicForce", component: null })).not.toThrow();
+    expect(() => (m as any).envelopeRecorder({ node: n2, dof: "ux", component: null })).not.toThrow();
+    // 非 null 的节点 field/component 仍拒绝
+    expectFeaError(() => (m as any).recorder({ node: n2, dof: "ux", component: 0 }), "badArgs");
+    expectFeaError(() => (m as any).envelopeRecorder({ node: n2, dof: "ux", field: "axialForce" }), "badArgs");
+    runLinear(m, 1);
+    const bf0 = el.basicForce()[0];
+    expect(rDefault.values()[0]).toBe(bf0);
+    expect(rNull.values()[0]).toBe(bf0);
+    expect(rZero.values()[0]).toBe(bf0);
+    const ux = n2.disp()[0];
+    expect(nCompNull.values()[0]).toBe(ux);
+    expect(nFieldNull.values()[0]).toBe(ux);
+    expect(nRespNull.values()[0]).toBe(ux);
+  });
+
+  it("forceBeam basic/basicDeformation/section/sectionDeformation match ElementRef", () => {
+    const { m, el } = buildForceBeam2d();
+    const rAx = m.recorder({ element: el, field: "axialForce" });
+    const rBf = [0, 1, 2].map((c) => m.recorder({ element: el, field: "basicForce", component: c }));
+    const rBd = [0, 1, 2].map((c) =>
+      m.recorder({ element: el, field: "basicDeformation", component: c }),
+    );
+    const rSf = [0, 1, 2, 3, 4, 5].map((c) =>
+      m.recorder({ element: el, field: "sectionForce", component: c }),
+    );
+    const rSd = [0, 1, 2, 3, 4, 5].map((c) =>
+      m.recorder({ element: el, field: "sectionDeformation", component: c }),
+    );
+    const env = m.envelopeRecorder({ element: el, field: "sectionForce", component: 5 });
+    runNewton(m, 2);
+    const bf = el.basicForce();
+    const bd = el.basicDeformation();
+    const sf = el.sectionForce();
+    const sd = el.sectionDeformation();
+    expect([bf.length, bd.length, sf.length, sd.length]).toEqual([3, 3, 6, 6]);
+    expect(rAx.length).toBe(2);
+    expect(rAx.values()[1]).toBe(bf[0]);
+    for (let c = 0; c < 3; c++) {
+      expect(rBf[c].values()[1]).toBe(bf[c]);
+      expect(rBd[c].values()[1]).toBe(bd[c]);
+    }
+    for (let c = 0; c < 6; c++) {
+      expect(rSf[c].values()[1]).toBe(sf[c]);
+      expect(rSd[c].values()[1]).toBe(sd[c]);
+    }
+    expect(rSf[5].times()).toEqual(new Float64Array([1, 2]));
+    const hist = Array.from(rSf[5].values());
+    expect(env.length).toBe(2);
+    expect(env.max()).toBe(Math.max(hist[0], hist[1]));
+    expect(env.min()).toBe(Math.min(hist[0], hist[1]));
+  });
+
+  it("envelope time self-consistency and Infinity rejection", () => {
+    const { m, el } = buildDispBeam2d();
+    m.envelopeRecorder({ element: el, field: "sectionForce", component: 1 });
+    runNewton(m, 2);
+    const base = m.toJSON();
+    const keys = ["max", "maxTime", "min", "minTime", "absMax", "absMaxTime"];
+    const fill = (v: any, count: number, vals: any[]) => {
+      v.envelopes[0].count = count;
+      keys.forEach((k, i) => (v.envelopes[0][k] = vals[i]));
+    };
+    const reject = (mutate: (v: any) => void, needles: string[]) => {
+      const v = JSON.parse(base);
+      mutate(v);
+      const e = expectFeaError(() => Model.fromJSON(JSON.stringify(v)), "badArgs");
+      for (const n of needles) expect(String(e.message)).toContain(n);
+    };
+    reject((v) => fill(v, 3, [3, 99, -1, 1, 3, 2]), ["envelopes[0]", "absMaxTime", "maxTime"]);
+    reject((v) => fill(v, 3, [3, 2, -1, 1, 3, 77]), ["envelopes[0]", "absMaxTime", "maxTime"]);
+    reject((v) => fill(v, 3, [1, 1, -3, 2, -3, 77]), ["envelopes[0]", "absMaxTime", "minTime"]);
+    reject((v) => fill(v, 3, [1, 1, -3, 99, -3, 2]), ["envelopes[0]", "absMaxTime", "minTime"]);
+    reject((v) => fill(v, 2, [2, 1, 2, 3, 2, 1]), [
+      "envelopes[0]",
+      "maxTime",
+      "minTime",
+      "max equals min",
+    ]);
+    reject((v) => fill(v, 3, ["Infinity", 2, -1, 1, "Infinity", 2]), [
+      "envelopes[0]",
+      "all finite or all NaN",
+    ]);
+    reject((v) => fill(v, 3, [1, 1, "-Infinity", 2, "-Infinity", 2]), [
+      "envelopes[0]",
+      "all finite or all NaN",
+    ]);
+    const ok = JSON.parse(base);
+    fill(ok, 2, [2, 1, 2, 1, 2, 1]);
+    const r = Model.fromJSON(JSON.stringify(ok));
+    const out = r.toJSON();
+    expect(Model.fromJSON(out).toJSON()).toBe(out);
+    const p = JSON.parse(out);
+    expect(p.envelopes[0].max).toBe(2);
+    expect(p.envelopes[0].maxTime).toBe(1);
+    expect(p.envelopes[0].minTime).toBe(1);
+    expect(p.envelopes[0].absMaxTime).toBe(1);
+  });
+
+  it("non-monotonic times roundtrip stable and append at end", () => {
+    const { m, el } = buildBeam2d();
+    m.recorder({ element: el, field: "basicForce", component: 0 });
+    runLinear(m, 1);
+    const obj = JSON.parse(m.toJSON());
+    obj.recorders[0].times = [2, 1, 0.5, 3];
+    obj.recorders[0].values = [10, 20, 30, 40];
+    const rj = Model.fromJSON(JSON.stringify(obj));
+    const out = rj.toJSON();
+    expect(JSON.parse(out).recorders[0].times).toEqual([2, 1, 0.5, 3]);
+    expect(JSON.parse(out).recorders[0].values).toEqual([10, 20, 30, 40]);
+    expect(Model.fromJSON(out).toJSON()).toBe(out);
+    const rb = Model.loadBinary(rj.saveBinary());
+    expect(rb.toJSON()).toBe(out);
+    runLinear(rj, 1);
+    expect(JSON.parse(rj.toJSON()).recorders[0].times).toEqual([2, 1, 0.5, 3, 2]);
+    const out2 = rj.toJSON();
+    expect(Model.fromJSON(out2).toJSON()).toBe(out2);
+  });
+
+  it("restored model can add new recorder/envelope and append history", () => {
+    const { m, n2, el } = buildBeam2d();
+    m.recorder({ node: n2, dof: "ux", response: "disp" });
+    m.envelopeRecorder({ element: el, field: "axialForce" });
+    runLinear(m, 2);
+    const rj = Model.fromJSON(m.toJSON());
+    const rb = Model.loadBinary(m.saveBinary());
+    for (const r of [rj, rb]) {
+      const er = r.element(1);
+      r.recorder({ element: er, field: "basicForce", component: 2 });
+      r.envelopeRecorder({ element: er, field: "basicDeformation", component: 1 });
+    }
+    runLinear(rj, 1);
+    runLinear(rb, 1);
+    for (const r of [rj, rb]) {
+      const p = JSON.parse(r.toJSON());
+      expect(p.recorders.length).toBe(2);
+      expect(p.envelopes.length).toBe(2);
+      expect(p.recorders[0].times).toEqual([1, 2, 3]);
+      expect(p.recorders[1].times).toEqual([3]);
+      expect(p.recorders[1].values[0]).toBe(r.element(1).basicForce()[2]);
+      expect(p.envelopes[0].count).toBe(3);
+      expect(p.envelopes[1].count).toBe(1);
+    }
+    expect(rj.toJSON()).toBe(rb.toJSON());
+    const out = rj.toJSON();
+    expect(Model.fromJSON(out).toJSON()).toBe(out);
   });
 });

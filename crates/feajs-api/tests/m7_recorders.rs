@@ -16,6 +16,7 @@ use feajs_api::{
     Algorithm, ElasticMembranePlateSection, ElementField, Envelope, IntegrationRule, NodeResponse,
     RecorderSpec, Session, StateValue, StressForm,
 };
+use feajs_core::{ElemCtx, Element, FeaError, Matrix, Vector};
 use feajs_materials::{Elastic, ElasticIsotropic, FiberSection2D};
 use feajs_numerics::SolverKind;
 use serde_json::{json, Value};
@@ -73,6 +74,48 @@ fn build_disp_beam2d() -> Session {
         .unwrap();
     let p = m.plain_pattern();
     m.nodal_load(p, 2, vec![0.2, -0.1, 0.05]).unwrap();
+    m
+}
+
+/// 2D 力法纤维梁（Legendre 3 点）：支持 axialForce / basic* / section*(6)。
+fn build_force_beam2d() -> Session {
+    let sec = FiberSection2D::new(vec![
+        (1.0, 0.0, 1.0, Box::new(Elastic::new(1000.0).unwrap())),
+        (-1.0, 0.0, 1.0, Box::new(Elastic::new(1000.0).unwrap())),
+    ])
+    .unwrap();
+    let mut m = Session::new(2, 3).unwrap();
+    m.add_node(1, &[0.0, 0.0]).unwrap();
+    m.add_node(2, &[0.0, 3.0]).unwrap();
+    m.fix_node(1, &[0, 1, 2]).unwrap();
+    m.add_force_beam2d(
+        1,
+        2,
+        Box::new(sec),
+        IntegrationRule::Legendre { points: 3 },
+        false,
+    )
+    .unwrap();
+    let p = m.plain_pattern();
+    m.nodal_load(p, 2, vec![0.2, -0.1, 0.05]).unwrap();
+    m
+}
+
+/// 2D 零长度截面单元：只实现 basicForce/basicDeformation（无 axialForce）。
+fn build_zero_length_section() -> Session {
+    let sec = FiberSection2D::new(vec![
+        (1.0, 0.0, 1.0, Box::new(Elastic::new(1000.0).unwrap())),
+        (-1.0, 0.0, 1.0, Box::new(Elastic::new(1000.0).unwrap())),
+    ])
+    .unwrap();
+    let mut m = Session::new(2, 3).unwrap();
+    m.add_node(1, &[0.0, 0.0]).unwrap();
+    m.add_node(2, &[0.0, 0.0]).unwrap();
+    m.fix_node(1, &[0, 1, 2]).unwrap();
+    m.fix_node(2, &[1]).unwrap();
+    m.add_zero_length_section(1, 2, Box::new(sec)).unwrap();
+    let p = m.plain_pattern();
+    m.nodal_load(p, 2, vec![1.0, 0.0, 0.0]).unwrap();
     m
 }
 
@@ -296,6 +339,315 @@ fn legacy_axial_spec_and_canonicalization() {
     assert_eq!(m.recorders[r2].values[0], m.recorders[r].values[1]);
     let json = m.to_json_string().unwrap();
     assert!(json.contains("\"field\": \"axialForce\""), "{json}");
+}
+
+/// 2D 四节点平面单元不实现 `axial_force()`。
+/// 旧 `RecorderSpec::ElementAxial` 路径必须保持基线错误码 `unimplemented` 与消息
+/// （与 `el.axialForce()` / `Session::axial_force` 一致）；仅新显式 `Element` 字段走
+/// 通用 `badArgs`。`ZeroLengthSection` 同样只实现 `basic_force`/`basic_deformation`。
+#[test]
+fn legacy_axial_unsupported_elements_keep_unimplemented() {
+    // FourNodeQuad
+    let mut m = build_quad();
+    let msg = "unimplemented: element 1 (FourNodeQuad) has no axialForce";
+    let e = m
+        .add_recorder(RecorderSpec::ElementAxial { element: 1 })
+        .unwrap_err();
+    assert_eq!(e.code(), "unimplemented", "{e}");
+    assert_eq!(e.to_string(), msg);
+    let e = m
+        .add_envelope_recorder(RecorderSpec::ElementAxial { element: 1 })
+        .unwrap_err();
+    assert_eq!(e.code(), "unimplemented", "{e}");
+    assert_eq!(e.to_string(), msg);
+    let e = m.axial_force(1).unwrap_err();
+    assert_eq!(e.code(), "unimplemented");
+    assert_eq!(e.to_string(), msg);
+    // 新显式字段路径（含 axialForce/component 0）仍是 badArgs
+    let e = m
+        .add_recorder(elem(ElementField::AxialForce, 0))
+        .unwrap_err();
+    assert_eq!(e.code(), "badArgs", "{e}");
+    assert!(e.to_string().contains("does not support field"), "{e}");
+    let e = m
+        .add_envelope_recorder(elem(ElementField::AxialForce, 0))
+        .unwrap_err();
+    assert_eq!(e.code(), "badArgs", "{e}");
+    assert_eq!(m.recorders.len(), 0, "failed add must not append");
+    assert_eq!(m.envelopes.len(), 0);
+
+    // ZeroLengthSection：只支持 basicForce/basicDeformation
+    let mut m = build_zero_length_section();
+    let msg = "unimplemented: element 1 (ZeroLengthSection) has no axialForce";
+    let e = m
+        .add_recorder(RecorderSpec::ElementAxial { element: 1 })
+        .unwrap_err();
+    assert_eq!(e.code(), "unimplemented", "{e}");
+    assert_eq!(e.to_string(), msg);
+    let e = m
+        .add_envelope_recorder(RecorderSpec::ElementAxial { element: 1 })
+        .unwrap_err();
+    assert_eq!(e.code(), "unimplemented", "{e}");
+    assert_eq!(e.to_string(), msg);
+    let e = m.axial_force(1).unwrap_err();
+    assert_eq!(e.code(), "unimplemented");
+    assert_eq!(e.to_string(), msg);
+    let e = m
+        .add_recorder(elem(ElementField::AxialForce, 0))
+        .unwrap_err();
+    assert_eq!(e.code(), "badArgs", "{e}");
+    // basicForce / basicDeformation 仍可用，长度为 2（[N, M] / [Δux, Δrz]）
+    assert!(m.add_recorder(elem(ElementField::BasicForce, 1)).is_ok());
+    assert!(m
+        .add_recorder(elem(ElementField::BasicDeformation, 1))
+        .is_ok());
+    assert_eq!(m.basic_force(1).unwrap().len(), 2);
+    assert_eq!(m.basic_deformation(1).unwrap().len(), 2);
+    // 缺失元素仍 notFound（旧/新一致；非 unimplemented）
+    let e = m
+        .add_recorder(RecorderSpec::ElementAxial { element: 99 })
+        .unwrap_err();
+    assert_eq!(e.code(), "notFound", "{e}");
+}
+
+/// 力法纤维梁（ForceBeamColumn2D）：basic/basicDeformation/section/sectionDeformation
+/// 长度与值均与 ElementRef 查询逐位一致（Legendre 3 → 3/3/6/6）。
+#[test]
+fn force_beam_fields_match_element_queries() {
+    let mut m = build_force_beam2d();
+    let r_ax = m
+        .add_recorder(RecorderSpec::ElementAxial { element: 1 })
+        .unwrap();
+    let mut r_bf = Vec::new();
+    let mut r_bd = Vec::new();
+    for c in 0..3 {
+        r_bf.push(m.add_recorder(elem(ElementField::BasicForce, c)).unwrap());
+        r_bd.push(
+            m.add_recorder(elem(ElementField::BasicDeformation, c))
+                .unwrap(),
+        );
+    }
+    let mut r_sf = Vec::new();
+    let mut r_sd = Vec::new();
+    for c in 0..6 {
+        r_sf.push(m.add_recorder(elem(ElementField::SectionForce, c)).unwrap());
+        r_sd.push(
+            m.add_recorder(elem(ElementField::SectionDeformation, c))
+                .unwrap(),
+        );
+    }
+    let env = m
+        .add_envelope_recorder(elem(ElementField::SectionForce, 5))
+        .unwrap();
+    run_newton(&mut m, 2);
+
+    let bf = m.basic_force(1).unwrap();
+    let bd = m.basic_deformation(1).unwrap();
+    let sf = m.section_force(1).unwrap();
+    let sd = m.section_deformation(1).unwrap();
+    assert_eq!((bf.len(), bd.len(), sf.len(), sd.len()), (3, 3, 6, 6));
+    let last = |idx: usize| *m.recorders[idx].values.last().unwrap();
+    assert_eq!(last(r_ax), m.axial_force(1).unwrap());
+    assert_eq!(last(r_ax), bf[0]);
+    for c in 0..3 {
+        assert_eq!(last(r_bf[c]), bf[c], "basicForce[{c}]");
+        assert_eq!(last(r_bd[c]), bd[c], "basicDeformation[{c}]");
+    }
+    for c in 0..6 {
+        assert_eq!(last(r_sf[c]), sf[c], "sectionForce[{c}]");
+        assert_eq!(last(r_sd[c]), sd[c], "sectionDeformation[{c}]");
+    }
+    assert_eq!(m.recorders[r_ax].times, vec![1.0, 2.0]);
+    assert_eq!(m.recorders[r_sf[5]].times, vec![1.0, 2.0]);
+    // 包络与 sectionForce[5] 历史一致
+    let e = &m.envelopes[env];
+    assert_eq!(e.count, 2);
+    let hist = &m.recorders[r_sf[5]].values;
+    assert_eq!(e.max, hist[0].max(hist[1]));
+    assert_eq!(e.min, hist[0].min(hist[1]));
+    assert!(e.max.is_finite() && e.min.is_finite());
+    let abs = if hist[0].abs() >= hist[1].abs() {
+        (hist[0], 1.0)
+    } else {
+        (hist[1], 2.0)
+    };
+    assert_eq!((e.abs_max, e.abs_max_time), abs);
+    // 快照往返保留新字段规格与历史
+    let json = m.to_json_string().unwrap();
+    let r = Session::from_json_str(&json).unwrap();
+    assert_eq!(r.to_json_string().unwrap(), json);
+    assert_eq!(r.recorders[1].spec, elem(ElementField::BasicForce, 0));
+    assert_eq!(
+        r.recorders[8].spec,
+        elem(ElementField::SectionDeformation, 0)
+    );
+}
+
+/// 记录期元素响应变短（mock Element：`basic_force` 由 3 维缩成 1 维）→ 越界分量写 `NaN`，
+/// 包络计 `count` 不参与极值；不改变成功步语义。
+#[derive(Clone)]
+struct ShrinkingFieldElement {
+    tag: i32,
+    shrunk: bool,
+}
+
+impl Element for ShrinkingFieldElement {
+    fn type_name(&self) -> &'static str {
+        "ShrinkingField"
+    }
+    fn tag(&self) -> i32 {
+        self.tag
+    }
+    fn node_tags(&self) -> Vec<i32> {
+        vec![1, 2]
+    }
+    fn num_dof(&self) -> usize {
+        4
+    }
+    fn update(&mut self, _ctx: &mut ElemCtx) -> Result<(), FeaError> {
+        self.shrunk = true;
+        Ok(())
+    }
+    fn tangent_stiff(&mut self, _ctx: &mut ElemCtx, out: &mut Matrix) -> Result<(), FeaError> {
+        let n = out.rows().min(out.cols());
+        for i in 0..n {
+            out[i][i] = 1.0;
+        }
+        Ok(())
+    }
+    fn resisting_force(&mut self, _ctx: &mut ElemCtx, out: &mut Vector) -> Result<(), FeaError> {
+        out.zero();
+        Ok(())
+    }
+    fn commit_state(&mut self) -> Result<(), FeaError> {
+        Ok(())
+    }
+    fn revert_to_last_commit(&mut self) -> Result<(), FeaError> {
+        Ok(())
+    }
+    fn revert_to_start(&mut self) -> Result<(), FeaError> {
+        Ok(())
+    }
+    fn basic_force(&self) -> Option<Vec<f64>> {
+        if self.shrunk {
+            Some(vec![4.0])
+        } else {
+            Some(vec![1.0, 2.0, 3.0])
+        }
+    }
+    fn clone_box(&self) -> Box<dyn Element> {
+        Box::new(self.clone())
+    }
+}
+
+#[test]
+fn shrinking_response_at_record_time_writes_nan() {
+    let mut m = Session::new(2, 2).unwrap();
+    m.add_node(1, &[0.0, 0.0]).unwrap();
+    m.add_node(2, &[1.0, 0.0]).unwrap();
+    m.fix_node(1, &[0, 1]).unwrap();
+    let tag = m.next_elem_tag();
+    m.add_boxed_element(Box::new(ShrinkingFieldElement { tag, shrunk: false }))
+        .unwrap();
+    let p = m.plain_pattern();
+    m.nodal_load(p, 2, vec![1.0, 0.0]).unwrap();
+    // 创建期：basic_force 长 3 → component 2 合法
+    let r2 = m.add_recorder(elem(ElementField::BasicForce, 2)).unwrap();
+    let r0 = m.add_recorder(elem(ElementField::BasicForce, 0)).unwrap();
+    let env = m
+        .add_envelope_recorder(elem(ElementField::BasicForce, 2))
+        .unwrap();
+    run_linear(&mut m, 1);
+    // 记录期：update 后响应缩为 [4.0]，component 2 越界 → NaN
+    assert_eq!(m.basic_force(1).unwrap(), vec![4.0]);
+    assert_eq!(m.recorders[r2].times, vec![1.0]);
+    assert!(m.recorders[r2].values[0].is_nan(), "shrunk component → NaN");
+    assert_eq!(m.recorders[r0].values[0], 4.0);
+    assert_eq!(m.envelopes[env].count, 1);
+    assert!(m.envelopes[env].max.is_nan());
+    assert!(m.envelopes[env].min.is_nan());
+    assert!(m.envelopes[env].abs_max.is_nan());
+    // 自定义 Element 无快照协议（M6.5 拒绝语义不变）：含此元素时 toJSON 仍 unimplemented
+    let e = m.to_json_string().unwrap_err();
+    assert_eq!(e.code(), "unimplemented", "{e}");
+}
+
+/// 恢复后新增 recorder/envelope：旧历史保留、新项追加在新索引，续跑正确累积。
+#[test]
+fn restore_then_add_recorder_and_envelope_appends() {
+    let mut m = build_elastic_beam2d();
+    let _old_rec = m
+        .add_recorder(RecorderSpec::Node {
+            node: 2,
+            dof: 0,
+            response: NodeResponse::Disp,
+        })
+        .unwrap();
+    let _old_env = m
+        .add_envelope_recorder(elem(ElementField::AxialForce, 0))
+        .unwrap();
+    run_linear(&mut m, 2);
+    let json = m.to_json_string().unwrap();
+    let bin = m.to_binary().unwrap();
+    let mut rj = Session::from_json_str(&json).unwrap();
+    let mut rb = Session::from_binary(&bin).unwrap();
+    assert_eq!((rj.recorders.len(), rj.envelopes.len()), (1, 1));
+    assert_eq!((rb.recorders.len(), rb.envelopes.len()), (1, 1));
+
+    let nrj = rj.add_recorder(elem(ElementField::BasicForce, 2)).unwrap();
+    let nej = rj
+        .add_envelope_recorder(elem(ElementField::BasicDeformation, 1))
+        .unwrap();
+    assert_eq!((nrj, nej), (1, 1), "new recorder/envelope append after old");
+    assert_eq!(rj.recorders[0].times, vec![1.0, 2.0]);
+    assert_eq!(rj.envelopes[0].count, 2);
+
+    let nrb = rb.add_recorder(elem(ElementField::BasicForce, 2)).unwrap();
+    let neb = rb
+        .add_envelope_recorder(elem(ElementField::BasicDeformation, 1))
+        .unwrap();
+    assert_eq!((nrb, neb), (1, 1));
+
+    run_linear(&mut rj, 1);
+    run_linear(&mut rb, 1);
+    for r in [&rj, &rb] {
+        // 旧历史 [1,2] 追加新步 3；新 recorder 只记录恢复后的新步 [3]
+        assert_eq!(r.recorders[0].times, vec![1.0, 2.0, 3.0]);
+        assert_eq!(r.recorders[1].times, vec![3.0]);
+        assert_eq!(r.recorders[1].values[0], r.basic_force(1).unwrap()[2]);
+        assert_eq!(r.envelopes[0].count, 3);
+        assert_eq!(r.envelopes[1].count, 1);
+        assert_eq!(r.envelopes[1].max, r.basic_deformation(1).unwrap()[1]);
+    }
+    assert_eq!(rj.to_json_string().unwrap(), rb.to_json_string().unwrap());
+    // 扩展后的快照再次往返稳定（含旧 + 新项）
+    let json2 = rj.to_json_string().unwrap();
+    let r2 = Session::from_json_str(&json2).unwrap();
+    assert_eq!((r2.recorders.len(), r2.envelopes.len()), (2, 2));
+    assert_eq!(r2.to_json_string().unwrap(), json2);
+}
+
+/// 非单调 `times`：接受、保持原顺序、往返稳定；后续步追加到末尾（不排序/不去重）。
+#[test]
+fn non_monotonic_times_roundtrip_stable() {
+    let mut m = build_elastic_beam2d();
+    let r = m.add_recorder(elem(ElementField::BasicForce, 0)).unwrap();
+    m.recorders[r].times = vec![2.0, 1.0, 0.5, 3.0];
+    m.recorders[r].values = vec![10.0, 20.0, 30.0, 40.0];
+    let json = m.to_json_string().unwrap();
+    let parsed: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed["recorders"][0]["times"], json!([2.0, 1.0, 0.5, 3.0]));
+    let mut rj = Session::from_json_str(&json).unwrap();
+    let rb = Session::from_binary(&m.to_binary().unwrap()).unwrap();
+    assert_eq!(rj.recorders[0].times, vec![2.0, 1.0, 0.5, 3.0]);
+    assert_eq!(rj.recorders[0].values, vec![10.0, 20.0, 30.0, 40.0]);
+    assert_eq!(rj.to_json_string().unwrap(), json);
+    assert_eq!(rb.to_json_string().unwrap(), json);
+    run_linear(&mut rj, 1);
+    assert_eq!(rj.recorders[0].times, vec![2.0, 1.0, 0.5, 3.0, 1.0]);
+    let json2 = rj.to_json_string().unwrap();
+    let r2 = Session::from_json_str(&json2).unwrap();
+    assert_eq!(r2.to_json_string().unwrap(), json2);
 }
 
 // ---------------------------------------------------------------------------
@@ -758,6 +1110,208 @@ fn mutate_and_reject(
         );
     }
     e
+}
+
+#[test]
+fn envelope_time_consistency_and_infinity_are_rejected() {
+    let mut m = build_elastic_beam2d();
+    m.add_envelope_recorder(elem(ElementField::BasicForce, 0))
+        .unwrap();
+    run_linear(&mut m, 2);
+    let base = m.to_json_string().unwrap();
+    let keys = ["max", "maxTime", "min", "minTime", "absMax", "absMaxTime"];
+    let reject = |set: &dyn Fn(&mut Value), needles: &[&str]| {
+        let mut v: Value = serde_json::from_str(&base).unwrap();
+        set(&mut v);
+        let text = serde_json::to_string(&v).unwrap();
+        let e = Session::from_json_str(&text)
+            .err()
+            .unwrap_or_else(|| panic!("malformed envelope times accepted ({needles:?})"));
+        assert_eq!(e.code(), "badArgs", "unexpected error: {e}");
+        for n in needles {
+            assert!(
+                e.to_string().contains(n),
+                "error {e:?} should contain {n:?}"
+            );
+        }
+    };
+    let fill = |v: &mut Value, count: u64, vals: [Value; 6]| {
+        v["envelopes"][0]["count"] = json!(count);
+        for (k, val) in keys.iter().zip(vals) {
+            v["envelopes"][0][*k] = val;
+        }
+    };
+
+    // absMax == max → absMaxTime 必须等于 maxTime
+    reject(
+        &|v| {
+            fill(
+                v,
+                3,
+                [
+                    json!(3.0),
+                    json!(99.0),
+                    json!(-1.0),
+                    json!(1.0),
+                    json!(3.0),
+                    json!(2.0),
+                ],
+            );
+        },
+        &["envelopes[0]", "absMaxTime", "maxTime"],
+    );
+    reject(
+        &|v| {
+            fill(
+                v,
+                3,
+                [
+                    json!(3.0),
+                    json!(2.0),
+                    json!(-1.0),
+                    json!(1.0),
+                    json!(3.0),
+                    json!(77.0),
+                ],
+            );
+        },
+        &["envelopes[0]", "absMaxTime", "maxTime"],
+    );
+    // absMax == min → absMaxTime 必须等于 minTime
+    reject(
+        &|v| {
+            fill(
+                v,
+                3,
+                [
+                    json!(1.0),
+                    json!(1.0),
+                    json!(-3.0),
+                    json!(2.0),
+                    json!(-3.0),
+                    json!(77.0),
+                ],
+            );
+        },
+        &["envelopes[0]", "absMaxTime", "minTime"],
+    );
+    reject(
+        &|v| {
+            fill(
+                v,
+                3,
+                [
+                    json!(1.0),
+                    json!(1.0),
+                    json!(-3.0),
+                    json!(99.0),
+                    json!(-3.0),
+                    json!(2.0),
+                ],
+            );
+        },
+        &["envelopes[0]", "absMaxTime", "minTime"],
+    );
+    // max == min → maxTime 必须等于 minTime（并列保留首次）
+    reject(
+        &|v| {
+            fill(
+                v,
+                2,
+                [
+                    json!(2.0),
+                    json!(1.0),
+                    json!(2.0),
+                    json!(3.0),
+                    json!(2.0),
+                    json!(1.0),
+                ],
+            );
+        },
+        &["envelopes[0]", "maxTime", "minTime", "max equals min"],
+    );
+    // count > 0 的包络极值/时刻不接受 ±Infinity（只允许全 NaN 或全有限）
+    reject(
+        &|v| {
+            fill(
+                v,
+                3,
+                [
+                    json!("Infinity"),
+                    json!(2.0),
+                    json!(-1.0),
+                    json!(1.0),
+                    json!("Infinity"),
+                    json!(2.0),
+                ],
+            );
+        },
+        &["envelopes[0]", "all finite or all NaN"],
+    );
+    reject(
+        &|v| {
+            fill(
+                v,
+                3,
+                [
+                    json!(1.0),
+                    json!(1.0),
+                    json!("-Infinity"),
+                    json!(2.0),
+                    json!("-Infinity"),
+                    json!(2.0),
+                ],
+            );
+        },
+        &["envelopes[0]", "all finite or all NaN"],
+    );
+    reject(
+        &|v| {
+            fill(
+                v,
+                3,
+                [
+                    json!(1.0),
+                    json!("Infinity"),
+                    json!(-1.0),
+                    json!(1.0),
+                    json!(1.0),
+                    json!(2.0),
+                ],
+            );
+        },
+        &["envelopes[0]", "all finite or all NaN"],
+    );
+
+    // 合法自洽（含 max == min 并列首次）仍接受且往返稳定
+    let mut ok: Value = serde_json::from_str(&base).unwrap();
+    fill(
+        &mut ok,
+        2,
+        [
+            json!(2.0),
+            json!(1.0),
+            json!(2.0),
+            json!(1.0),
+            json!(2.0),
+            json!(1.0),
+        ],
+    );
+    let ok_text = serde_json::to_string(&ok).unwrap();
+    let r = Session::from_json_str(&ok_text).unwrap();
+    let out = r.to_json_string().unwrap();
+    assert_eq!(
+        Session::from_json_str(&out)
+            .unwrap()
+            .to_json_string()
+            .unwrap(),
+        out
+    );
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["envelopes"][0]["max"], json!(2.0));
+    assert_eq!(parsed["envelopes"][0]["maxTime"], json!(1.0));
+    assert_eq!(parsed["envelopes"][0]["minTime"], json!(1.0));
+    assert_eq!(parsed["envelopes"][0]["absMaxTime"], json!(1.0));
 }
 
 #[test]

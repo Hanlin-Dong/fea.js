@@ -5,7 +5,7 @@
 > [`docs/specs/M6-5-save-restore.md`](M6-5-save-restore.md)（§4.8 由本片新增）。
 > clean-room：记录器字段直接对应 `feajs-core::Element` trait 的响应方法；快照 schema 延续 M6.5 的
 > `StateValue` / `(type_name, tag, payload)` 框架，无新依赖、无 version 升级（仍在 `version = 1` 内向后兼容）。
-> 提交占位：`父代理验收后提交`。
+> 提交 `46c2153`（初始实现）；独立审查结论 **不通过（0 Blocker / 1 Major / 6 Minor / 3 Nit）→ 审查修订完成**（本工作树修订：旧 `ElementAxial` 错误码兼容、envelope 时刻自洽校验、能力表/注释/文档与回归测试补强；待父代理提交）。
 
 ## 1. 范围与目标
 
@@ -44,7 +44,8 @@ pub enum RecorderSpec {
 
 - `ElementField::as_str()` / `parse(name)` 使用 camelCase 字段名；`RecorderSpec` 与 `ElementField`
   由 `feajs-api`（`lib.rs`）公开导出，`feajs-wasm` 复用。
-- 旧 `ElementAxial` 在内部等价于 `Element { field: AxialForce, component: 0 }`；**快照中统一规范化**
+- 旧 `ElementAxial` 在采样/快照语义上等价于 `Element { field: AxialForce, component: 0 }`；**创建期校验保留旧路径**
+  （调用 `Session::axial_force`，不支持轴向力元素 → `unimplemented`，见 §2.3），**快照中统一规范化**
   为 `{kind:"element", element, field:"axialForce", component:0}`（见 §3.3）。
 - 节点记录器保持 `NodeResponse::{Disp, Vel, Accel, Reaction}`（`disp` 默认），不新增响应。
 
@@ -54,12 +55,12 @@ pub enum RecorderSpec {
 
 | `field` | `Element` 方法 | 结果形态 | 常见单元 / 长度（按当前实现） |
 |---|---|---|---|
-| `axialForce` | `axial_force() -> Option<f64>` | 标量（内部包装为长度 1） | `Truss`(1)、`ElasticBeamColumn2D/3D`(1)、`disp/force_beam2d`(1)、`ZeroLengthSection`(1) 等所有实现 `axial_force` 的单元 |
-| `basicForce` | `basic_force() -> Option<Vec<f64>>` | 向量 | 2D 梁 `[N, M_i, M_j]` 长 3；3D 梁 12 维局部杆端力；`ZeroLengthSection` 按其基本变形维度 |
-| `basicDeformation` | `basic_deformation() -> Option<Vec<f64>>` | 向量 | 同上 |
+| `axialForce` | `axial_force() -> Option<f64>` | 标量（内部包装为长度 1） | `Truss`(1)、`ElasticBeamColumn2D` / `ElasticBeamColumn3D`(1)、`DispBeamColumn2D` / `ForceBeamColumn2D`(1)；`ZeroLengthSection`/连续体/壳不实现 `axial_force()`（旧 `ElementAxial` → `unimplemented`，新显式 `field:"axialForce"` → `badArgs`） |
+| `basicForce` | `basic_force() -> Option<Vec<f64>>` | 向量 | 2D 梁 `[N, M_i, M_j]` 长 3；3D 梁 12 维局部杆端力（长 12）；`ZeroLengthSection` `[N, M]`（长 2） |
+| `basicDeformation` | `basic_deformation() -> Option<Vec<f64>>` | 向量 | 同上（`ZeroLengthSection` `[Δux, Δrz]` 长 2） |
 | `sectionForce` | `section_force() -> Option<Vec<f64>>` | 向量 | `DispBeamColumn2D` / `ForceBeamColumn2D`：各积分点 `[N, M]` 展平（示例 3 点 → 6） |
 | `sectionDeformation` | `section_deformation() -> Option<Vec<f64>>` | 向量 | 同上（各积分点 `[ε0, κ]` 展平） |
-| `stress` | `stress() -> Option<Vec<f64>>` | 向量 | `FourNodeQuad` 12（4 GP×3）、`Tri31` 3（1 GP×3）、`ShellMITC4` 24（4 GP×6）、`SSPquad` 3、`Brick`/`SSPbrick` 48（8/1 GP×6）等 |
+| `stress` | `stress() -> Option<Vec<f64>>` | 向量 | `FourNodeQuad` 12（4 GP×3）、`Tri31` 3（1 GP×3）、`ShellMITC4` 24（4 GP×6）、`SSPquad` 3（1 GP×3）、`Brick` 48（8 GP×6）、`SSPbrick` 6（1 GP×6）等 |
 | `strain` | `strain() -> Option<Vec<f64>>` | 向量 | 同 `stress` 的对应应变展平 |
 
 判定「单元是否支持某字段」完全以**当前单元实例**对 `Element` trait 方法的返回值为准
@@ -70,25 +71,36 @@ pub enum RecorderSpec {
 | `Truss` | `axialForce` |
 | `ElasticBeamColumn2D` / `ElasticBeamColumn3D` | `axialForce`、`basicForce`、`basicDeformation` |
 | `DispBeamColumn2D` / `ForceBeamColumn2D` | `axialForce`、`basicForce`、`basicDeformation`、`sectionForce`、`sectionDeformation` |
-| `ZeroLengthSection` | `axialForce`、`basicForce`、`basicDeformation`（按截面维度） |
+| `ZeroLengthSection` | `basicForce`、`basicDeformation`（`[N, M]` / `[Δux, Δrz]`，长 2；**无 `axialForce`**） |
 | `FourNodeQuad` / `Tri31` / `SSPquad` / `Brick` / `SSPbrick` / `ShellMITC4` | `stress`、`strain`（长度由积分点数决定） |
+
+> 表按 `Element` trait 实际默认 `None` 的响应逐项核对：当前仅 `Truss` / 3 种梁实现 `axial_force()`，
+> `ZeroLengthSection` 仅实现 `basic_force` / `basic_deformation`，连续体/壳仅实现 `stress` / `strain`。
 
 ### 2.3 创建期校验（Rust `validate_recorder_spec` / JS `parse_recorder_spec`）
 
 - **节点记录器**：节点存在（缺失 → `notFound { kind:"node" }`）；`dof < ndf`（越界 → `badArgs`，
   消息含节点 tag/dof/ndf）。JS 侧 `dof` 支持 dof 名或 1-based 数字，保持 M3-04 行为。
-- **单元记录器**：元素存在（缺失 → `notFound { kind:"element" }`）；字段响应必须为 `Some`
-  （否则 `badArgs`，消息含 `element <tag> (<type>) does not support field "<field>"`）；
+- **单元记录器（新 `RecorderSpec::Element{field,component}` 路径）**：元素存在（缺失 → `notFound { kind:"element" }`）；
+  字段响应必须为 `Some`（否则 `badArgs`，消息含 `element <tag> (<type>) does not support field "<field>"`）；
   `component < vals.len()`（否则 `badArgs`，消息含 `element <tag> field "<field>" component <n> out of range (length <len>)`）。
+- **旧 `ElementAxial` 兼容路径**（Rust `RecorderSpec::ElementAxial`；JS `{element, field:"axialForce"}` 且 `component`
+  缺省/`null`/`undefined`/0）：元素缺失仍 `notFound`；支持轴力的元素等价 `component 0`；**不支持轴向力的元素
+  保持基线错误码 `unimplemented`**（消息 `element {tag} ({type}) has no axialForce`，与 `el.axialForce()` /
+  `Session::axial_force` 一致），不走新字段的通用 `badArgs`。
 - 校验失败时记录器**不追加**到 `Session`（`add_recorder` / `add_envelope_recorder` 先校验再 push）。
 - JS 选项契约（`recorder(opts)` / `envelopeRecorder(opts)` 共用 `parse_recorder_spec`）：
   - 顶层键白名单 `node/dof/response/element/field/component`，未知键 → `badArgs`。
-  - 必须且只能给 `node` 或 `element` 之一（都不给或都给、或错类型句柄 → `badArgs`）。
-  - 节点选项不允许给 `field`/`component`；单元选项不允许给 `dof`/`response` → `badArgs`。
+  - 必须且只能给 `node` 或 `element` 之一（都不给或都给、或错类型句柄 → `badArgs`）；`null`/`undefined` 属性
+    由 `get_prop` 视同缺省（未给）。
+  - 节点选项给非 `null`/`undefined` 的 `field`/`component` → `badArgs`（`field:null`/`component:null` 视同未给）；
+    单元选项给非 `null`/`undefined` 的 `dof`/`response` → `badArgs`。
   - 单元 `field` 必填且为上述 7 个字符串之一；未知/非字符串 → `badArgs`（消息含支持名单）。
   - `component` 缺省/`null`/`undefined` → 0；必须为非负整数值且 ≤ `usize::MAX`：非数（字符串/布尔/对象）、
     `NaN`/`±Infinity`、负数、小数 → `badArgs`（消息含 `must be a non-negative integer`）。
-  - `{ element, field:"axialForce" }`（`component` 缺省或 0）在 wasm 侧仍构造旧 `ElementAxial`，与旧行为一致。
+  - `{ element, field:"axialForce" }`（`component` 缺省/`null`/`undefined`/0）在 wasm 侧仍构造旧 `ElementAxial`，
+    不支持轴向力的元素按上一条报 `unimplemented`；显式 `component > 0` 或其它字段走新 `Element` 路径 → `badArgs`。
+  - 节点 `response` 为 `null`/`undefined` 视同缺省 `"disp"`。
 
 ### 2.4 记录期策略（NaN 语义）
 
@@ -174,7 +186,11 @@ export type RecorderOptions =
 - 恢复端：JSON 数值必须有限（非有限数字字面量本就无法解析；防御层 → `NonFinite`）；
   整数 JSON 值按 `f64` 接受；字符串只接受上述三种标签，其他字符串 → `badArgs`（消息含路径与
   `unknown non-finite tag`）；其他类型（布尔/数组/对象/`null`）→ `badArgs`（`must be a number`）。
-- 该编码同时覆盖 `envelopes[*]` 的 `max/maxTime/min/minTime/absMax/absMaxTime`（空/全 NaN 包络的六个 `"NaN"`）。
+- **语义区分**：
+  - **recorder 样本 `values`** 可编码 `"Infinity"` / `"-Infinity"`，往返保持（`±∞` 样本可出现在记录历史中）；
+  - **envelope 六字段**（`max/maxTime/min/minTime/absMax/absMaxTime`）只允许「全 `NaN`（`count == 0`）」、
+    「全 `NaN`（`count > 0`，所有样本 NaN）」或「全有限」；`count > 0` 的 `±Infinity`（无论极值还是时刻）
+    由 `check_envelope_fields` 拒绝 → `badArgs`（`envelope extremes/times must be all finite or all NaN`）。
 
 ### 3.5 恢复校验（`fromJSON` / `fromJsonValue` / `fromBinary` / `loadBinary` 阶段）
 
@@ -191,7 +207,7 @@ export type RecorderOptions =
 | `times`/`values` | 均为数组、等长（不等 → `times has N entries, values has M (must be equal)`）；`times` 每项为数值（JSON 整数/有限浮点） |
 | `values` 每项 | 数值或三种非有限标签（见 §3.4） |
 | `count` | 非负整数（布尔/负/小数/字符串 → `badArgs`） |
-| 包络自洽 | `count==0`：六个极值/时刻必须全为 `NaN`（`empty envelope ... must have NaN ...`）；`count>0`：全 `NaN`（所有样本 NaN）或全部有限且 `max >= min`、`absMax == max || absMax == min`、`|absMax| == max(|max|,|min|)`；混合有限/NaN 或违反任一不等式 → `badArgs` |
+| 包络自洽 | `count==0`：六个极值/时刻必须全为 `NaN`（`empty envelope ... must have NaN ...`）；`count>0`：全 `NaN`（所有样本 NaN）或全部有限且 `max >= min`、`absMax == max || absMax == min`、`|absMax| == max(|max|,|min|)`，且时刻自洽（`Envelope::update` 并列保留首次）：`max == min` → `maxTime == minTime`；`absMax == max` → `absMaxTime == maxTime`；`absMax == min` → `absMaxTime == minTime`；混合有限/NaN、`±Infinity` 或违反任一不等式/时刻关系 → `badArgs` |
 | 顺序/重复 | 保持原顺序；不要求 `times` 单调（`clear` 后可重新开始、手工构造样本亦可），不强行去重 |
 
 ### 3.6 旧快照兼容与序列化拒绝
@@ -207,7 +223,7 @@ export type RecorderOptions =
 
 ## 4. 测试与示例
 
-- **Rust**：`crates/feajs-api/tests/m7_recorders.rs` **10 tests**：
+- **Rust**：`crates/feajs-api/tests/m7_recorders.rs` **16 tests**：
   1. `legacy_axial_spec_and_canonicalization` — 旧 `ElementAxial` 与 `{ element, field:"axialForce" }` 等价、规范化；
   2. `beam_fields_match_element_queries` — 弹性梁 `axialForce` / `basicForce[0..3]` / `basicDeformation[0..3]` 与查询逐位一致；
   3. `stress_and_strain_fields_match_element_queries` — quad(12)/tri31(3)/shell(24) 全分量与 `element_stress/strain` 一致；
@@ -217,14 +233,24 @@ export type RecorderOptions =
   7. `snapshot_nan_infinity_values_and_envelopes_roundtrip` — `[1.25, NaN, -0.5, +∞, -∞]` + 有限/全 NaN/空三包络：JSON 合法且含字符串标签、JSON/二进制往返逐字节、getter NaN/±∞ 保持、恢复后续步追加有限样本；
   8. `malformed_recorder_and_envelope_snapshots_are_rejected` — **28** 条 JSON 变异全部 `badArgs`（含路径/关键词断言）；
   9. `binary_recorder_malformation_is_rejected` — 二进制 `Session` 记录中 `values.pop()` 等长破坏 → `badArgs`（`recorders[0]`、`times`/`values`）；
-  10. `old_snapshots_without_recorder_fields_are_compatible` — 旧 JSON/旧二进制删除两字段 → 空列表、重发逐字节一致。
+  10. `old_snapshots_without_recorder_fields_are_compatible` — 旧 JSON/旧二进制删除两字段 → 空列表、重发逐字节一致；
+  11. `legacy_axial_unsupported_elements_keep_unimplemented` — `FourNodeQuad` / `ZeroLengthSection` 旧 `ElementAxial`（recorder + envelopeRecorder）→ `unimplemented` 且消息逐字一致（与 `Session::axial_force` 同）；新显式 `Element{AxialForce,0}` → `badArgs`；`ZeroLengthSection` `basicForce`/`basicDeformation` 长 2；
+  12. `force_beam_fields_match_element_queries` — `ForceBeamColumn2D`（Legendre 3）`basic/basicDeformation/section/sectionDeformation` 长度 3/3/6/6 与查询逐位一致、包络与历史一致、快照往返；
+  13. `shrinking_response_at_record_time_writes_nan` — 自定义 `Element` 记录期 `basic_force` 由 3 维缩成 1 维 → component 2 写 `NaN`、component 0 记 4.0、包络 `count=1` 全 NaN；含该自定义元素模型 `toJSON()` 仍 `unimplemented`（M6.5 拒绝语义不变）；
+  14. `restore_then_add_recorder_and_envelope_appends` — JSON/二进制恢复后新增 recorder/envelope 索引为 1，续 1 步后旧 recorder `times=[1,2,3]`、新 recorder `[3]`、旧/新 envelope `count 3/1`，扩展快照再往返；
+  15. `non_monotonic_times_roundtrip_stable` — `times=[2,1,0.5,3]` 保持原顺序、JSON/二进制往返、后续步追加末尾（允许重复 `1`）；
+  16. `envelope_time_consistency_and_infinity_are_rejected` — 7 类时刻/±Inf 变异（`maxTime=99`、`absMaxTime=77`、`absMax==min`、`max==min`、包络极值/时刻 `±Infinity`）全部 `badArgs`，合法并列首次包络接受且往返稳定。
   既有 `m6_5_save_restore.rs` **24 tests** 保持通过（原 recorder/envelope `unimplemented` 断言更新为新行为，`uniformExcitation`/自定义仍拒绝）。
-- **JS**：`tests/js/m7_recorders.test.ts` **9 tests**：
+- **JS**：`tests/js/m7_recorders.test.ts` **15 tests**：
   `beam axialForce / basicForce / basicDeformation match ElementRef queries`、`dispBeam sectionForce / sectionDeformation components match ElementRef`、
   `stress / strain fields match ElementRef on quad, tri31, shell`、`option contract: unknown field/key, unsupported field, invalid component, overflow`（12 组坏选项 + 8 类非法 `component` + 越界/不支持字段；消息含 `element 1`/字段/length）、
   `envelopeRecorder tracks new element fields and NaN getters on empty`、`toJSON/fromJSON and saveBinary/loadBinary preserve history and resume identical`、
   `NaN/Infinity recorder values and NaN envelopes restores on JS side`、`malformed recorder/envelope snapshots rejected as FeaError(badArgs)`（**26** 条变异）、
-  `old JSON snapshots without recorders/envelopes load as empty and re-emit arrays`。
+  `old JSON snapshots without recorders/envelopes load as empty and re-emit arrays`；
+  新增回归：`legacy axialForce keeps unimplemented on elements without axialForce`（`FeaError.code === "unimplemented"` + 消息逐字，quad/ZeroLengthSection）、
+  `component null and node option null are treated as absent`（元素 `component:null`→0；节点 `component:null`/`field:null`/`response:null` 视同未给；非 null 仍 `badArgs`）、
+  `forceBeam basic/basicDeformation/section/sectionDeformation match ElementRef`、`envelope time self-consistency and Infinity rejection`（7 类变异 + 合法并列首次往返）、
+  `non-monotonic times roundtrip stable and append at end`、`restored model can add new recorder/envelope and append history`（`element(tag)` 句柄）。
   既有 `tests/js/m6_5_save_restore.test.ts` **9 tests** 更新后保持通过。
 - **示例**：`examples/recorders_snapshot.js`（**35/35 checks**）：
   - 场景 1：2D 弹性悬臂梁 `ElasticBeamColumn2D`（6 recorder：节点 disp/reaction、`axialForce`、`basicForce[1]`、`basicForce[2]`、`basicDeformation[2]`；2 envelope：disp、`basicForce[2]`）——
@@ -234,11 +260,11 @@ export type RecorderOptions =
     `stress[0]=1.143929e+0`、`stress[5]=2.724187e+0`、`strain[3]=8.618901e-4`。
 - **实测数字**（2026-12-22）：
   - 字段一致性：Rust `==` 逐位、JS `===` 同值；示例 35/35 checks。
-  - 错误：不支持字段 → `badArgs` 且含 `element 1` + 字段 + `does not support field`；越界 → `badArgs` 含 `component N` / `length L`；`component` 非数/非有限/负数/小数/字符串/布尔/对象 → `badArgs`；缺失元素 → `notFound`。
+  - 错误：不支持字段 → `badArgs` 且含 `element 1` + 字段 + `does not support field`；越界 → `badArgs` 含 `component N` / `length L`；`component` 非数/非有限/负数/小数/字符串/布尔/对象 → `badArgs`；缺失元素 → `notFound`；旧 `ElementAxial` 对 `FourNodeQuad`/`ZeroLengthSection` → `unimplemented`（`element 1 (<type>) has no axialForce`）。
   - 快照：7 recorder + 2 envelope 模型 2 步快照 → 恢复 → 续 2 步，`rj.to_json_string() == rb.to_json_string() == cont.to_json_string()` 且 `to_binary()` 逐字节；`times=[1,2,3,4]`。
   - NaN/±Inf：`recorders[0].values = [1.25,"NaN",-0.5,"Infinity","-Infinity"]`；有限包络 `count=3`（`max=3.0@2.0`, `min=-3.0@1.0`, `absMax=-3.0@1.0`）、全 NaN 包络 `count=2`、空包络 `count=0`；JSON/二进制往返逐字节；JS 侧同样通过。
-  - 畸形：Rust 28 JSON 变异 + 1 二进制变异、JS 26 变异全部 `badArgs`。
-  - 全量验证：见 §6 与 `docs/MILESTONE-M7.md` §1f/§4。
+  - 畸形：Rust 28 JSON 变异 + 1 二进制变异、JS 26 变异全部 `badArgs`；另新增 envelope 时刻自洽/±Infinity 回归 7 条（Rust/JS）全部 `badArgs`；记录期响应变短写 NaN、恢复后新增 recorder/envelope、非单调 `times` 往返均由正式测试固化。
+  - 全量验证：见 §6 与 `docs/MILESTONE-M7.md` §1f/§4（实测：`cargo test --workspace` 483 passed / 0 failed / 2 ignored；`pnpm test` 36 files / 261 tests；examples 34/34；wasm raw 1,316,507 B / gzip-9 452,994 B，余量 59,006 B ≈11.5%）。
 
 ## 5. 限制与明确不支持
 
@@ -248,17 +274,23 @@ export type RecorderOptions =
 - `times` 不要求单调递增（兼容 `clear()` 后重新记录与手工构造快照）；不做时间重复/顺序校验。
 - 快照仍不保存分析配置（算法/积分器/`dt`/步长）；`uniformExcitation`、插件、JS 自定义对象仍 `unimplemented`。
 - 快照 schema 仍在 `version = 1` 内扩展（旧快照缺字段按空列表），未做跨版本迁移；未实现快照压缩/增量快照。
-- 包络恢复校验比「最少校验」更严格（要求 `|absMax|=max(|max|,|min|)` 等自洽条件）；手工构造的畸形但不自洽包络会被拒绝。
-- `stress`/`strain` 的展平顺序由各单元既有 `Element::stress()/strain()` 定义（如 2D GP `[σ11,σ22,σ12]`、3D `[σ11,σ22,σ33,σ12,σ23,σ31]`）；本片不重排、不重定义。
+- 包络恢复校验比「最少校验」更严格（要求 `|absMax|=max(|max|,|min|)`、`max>=min` 与时刻自洽关系）；手工构造的畸形但不自洽包络会被拒绝；并列保留首次规则由 `Envelope::update` 保证，恢复端仅校验上述必要时刻关系（不重排/不校验样本顺序）。
+- `stress`/`strain` 的展平顺序由各单元既有 `Element::stress()/strain()` 定义（2D GP `[σ11,σ22,σ12]`、3D `[σ11,σ22,σ33,σ12,σ23,σ31]`、`ShellMITC4` 4 GP×6 `[N11,N22,N12,M11,M22,M12]` / `[ε11,ε22,γ12,κ11,κ22,κ12]`）；本片不重排、不重定义。
 
 ## 6. 偏差与说明
 
 - **`ElementAxial` 保留但快照规范化**：Rust 旧枚举变体保留以兼容既有测试/调用，`toJSON()` 不再写出其专属形态；
   恢复后为 `RecorderSpec::Element { field: AxialForce, component: 0 }`。旧测试只使用行为/查询，不依赖恢复后的 Rust 枚举变体名。
-- **`component` 非法值统一 `badArgs`**：非有限 `component`（`NaN`/`Infinity`）按「非负整数」契约报 `badArgs`，不报 `nonFinite`；`null`/`undefined` 视为缺省 0。
-- **非有限样本编码为字符串标签而非 `null`**：区分 `NaN` 与 `±Infinity` 且可往返；`null` 留作非法类型（`badArgs`）。
-- **包络恢复校验强于任务书「至少长度/有限性/索引校验」**：按 `count` 与六极值/时刻自洽校验，避免恢复出 `max<min`/错误 `absMax` 的不可信包络；合法包络（含全部样本 NaN）均接受。
+  错误码区分：旧 `ElementAxial` / JS `{element, field:"axialForce"}`（`component` 缺省/`null`/`undefined`/0）在不支持轴向力的元素上
+  保持旧 `unimplemented`（消息 `element {tag} ({type}) has no axialForce`），仅新显式 `Element` 字段路径统一 `badArgs`。
+- **`component` 非法值统一 `badArgs`**：非有限 `component`（`NaN`/`Infinity`）按「非负整数」契约报 `badArgs`，不报 `nonFinite`；
+  `null`/`undefined` 视为缺省 0；节点选项 `component:null`/`field:null`/`response:null` 按 `get_prop` 视同未给（非 `null` 值仍拒绝）。
+- **非有限样本编码为字符串标签而非 `null`**：recorder 样本的 `NaN` 与 `±Infinity` 均可往返；envelope 极值/时刻只允许全 `NaN` 或全有限，
+  `count>0` 的 `±Infinity` 被 `badArgs` 拒绝；`null` 留作非法类型（`badArgs`）。
+- **包络恢复校验强于任务书「至少长度/有限性/索引校验」**：按 `count` 与六极值/时刻自洽校验（`max>=min`、`absMax∈{max,min}`、
+  `|absMax|=max(|max|,|min|)`，以及 `max==min→maxTime==minTime`、`absMax==max→absMaxTime==maxTime`、`absMax==min→absMaxTime==minTime`），
+  避免恢复出 `max<min`/错误 `absMax`/矛盾时刻的不可信包络；合法包络（含全部样本 NaN、并列首次）均接受。
 - **缺失引用在恢复时报 `badArgs` 而非 `notFound`**：快照整体视为畸形；消息保留 `node/element <tag> not found` 语义便于定位。
 - **`times` 非有限在编码端防御性报 `NonFinite`**；恢复端 `times` 中出现字符串/非数值统一 `badArgs`（不解析 `"NaN"` 标签）。
-- **无新 golden、无新依赖、无 version 升级**；wasm raw 1,315,954 B / gzip-9 452,940 B（较 M7-06 +14,720 / +5,356 B，gzip 余量 59,060 B ≈11.5%）。
-- 提交占位：`父代理验收后提交`。
+- **无新 golden、无新依赖、无 version 升级**；wasm raw **1,316,507 B** / gzip-9 **452,994 B**（较初始 M7-07 1,315,954 / 452,940 +553 / +54 B，较 M7-06 1,301,234 / 447,584 +15,273 / +5,410 B；gzip 余量 **59,006 B ≈11.5%**）。
+- 状态：初始提交 `46c2153`；独立审查结论 **不通过（0 Blocker / 1 Major / 6 Minor / 3 Nit）→ 审查修订完成**；本修订工作树待父代理提交。

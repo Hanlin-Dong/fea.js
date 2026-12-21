@@ -1,6 +1,6 @@
 # M6.5 · save / restore（模型 JSON + 二进制快照）
 
-> 状态：**完成**（2026-12-21）—— 已入库 `25c9c0e`（M6.5 save / restore）；独立审查报告 `docs/reviews/codex-independent-review-M6.5-2026-12-21.md`（结论：1 Blocker / 1 Major / 4 Minor / 1 Nit，修订后可通过）；**审查修订**在当前工作树（未 `git add/commit`，待父代理提交）：B1 快照恢复阶段精确长度/索引校验（`fromJSON`/`loadBinary` 即报 `badArgs`）、M1 多积分点截面参数与 `sections[0]` 严格一致校验、m1 `Steel02.dir ∈ {-1,0,1}`、m2 `loadBinary` 归一化 `Uint8Array`/`ArrayBuffer`/`ArrayBufferView`、m3 未知 JSON 字段路径化拒绝、m4 文档回填、n1 多步续算测试加深。
+> 状态：**完成**（2026-12-21）—— 已入库 `25c9c0e`（M6.5 save / restore）；独立审查报告 `docs/reviews/codex-independent-review-M6.5-2026-12-21.md`（结论：1 Blocker / 1 Major / 4 Minor / 1 Nit，修订后可通过）；**历史记录**：该轮审查修订当时列在工作树（未 `git add/commit`，待父代理提交），随后已提交入库 **`9898532`**（docs 回填 `a696016`），内容：B1 快照恢复阶段精确长度/索引校验（`fromJSON`/`loadBinary` 即报 `badArgs`）、M1 多积分点截面参数与 `sections[0]` 严格一致校验、m1 `Steel02.dir ∈ {-1,0,1}`、m2 `loadBinary` 归一化 `Uint8Array`/`ArrayBuffer`/`ArrayBufferView`、m3 未知 JSON 字段路径化拒绝、m4 文档回填、n1 多步续算测试加深。
 > 代码归属：`feajs-core`（`StateValue` + trait 默认 `snapshot/restore_state`）· `feajs-materials`（材料/截面状态）·
 > `feajs-elements`（12 单元状态）· `feajs-io`（自写 JSON 编解码 + 二进制帧）· `feajs-api::model_io`（registry 路由与 `Session` API）·
 > `feajs-wasm`（`Model.toJSON/fromJSON/saveBinary/loadBinary/node/element`）· `packages/fea.js`（facade + d.ts）。
@@ -226,9 +226,9 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 | 对象 | 字段 | 说明 |
 |---|---|---|
 | `recorders[i]` | `spec`, `times`, `values` | `spec` = `{kind:"node", node, dof, response}`（`response` ∈ `disp`/`vel`/`accel`/`reaction`）或 `{kind:"element", element, field, component}`（`field` ∈ `axialForce`/`basicForce`/`basicDeformation`/`sectionForce`/`sectionDeformation`/`stress`/`strain`；`component` 0-based 非负整数）。旧 `RecorderSpec::ElementAxial` 规范化为 `{kind:"element", field:"axialForce", component:0}`；恢复后规格为 `Element{...}` 新形态。`times` 与 `values` 必须等长、`times` 全部有限；`values` 允许任意 `f64`（非有限用下述字符串标签） |
-| `envelopes[i]` | `spec`, `count`, `max`, `maxTime`, `min`, `minTime`, `absMax`, `absMaxTime` | `spec` 同上。`count=0` → 六个极值/时刻必须全为 `NaN`；`count>0` → 全为 `NaN`（全部样本 NaN）或全部有限且 `max >= min`、`absMax ∈ {max, min}`、`|absMax| = max(|max|,|min|)`（否则 `badArgs`） |
+| `envelopes[i]` | `spec`, `count`, `max`, `maxTime`, `min`, `minTime`, `absMax`, `absMaxTime` | `spec` 同上。`count=0` → 六个极值/时刻必须全为 `NaN`；`count>0` → 全为 `NaN`（全部样本 NaN）或全部有限且 `max >= min`、`absMax ∈ {max, min}`、`|absMax| = max(|max|,|min|)`，且时刻自洽（`max==min→maxTime==minTime`、`absMax==max→absMaxTime==maxTime`、`absMax==min→absMaxTime==minTime`；`count>0` 的 `±Infinity` 拒绝；否则 `badArgs`） |
 
-- **非有限数编码**：JSON 编解码器拒绝 `NaN`/`Infinity` 字面量；记录器样本值与包络极值/时刻中的非有限数编码为字符串标签 `"NaN"` / `"Infinity"` / `"-Infinity"`（其他字符串 → `badArgs`）；有限数仍为 JSON 数值（最短往返十进制）。恢复后 `f64::NAN` / `±∞` 按标签还原，往返 `toJSON()`/`saveBinary()` 逐字节一致。
+- **非有限数编码**：JSON 编解码器拒绝 `NaN`/`Infinity` 字面量；记录器样本值与包络极值/时刻中的非有限数编码为字符串标签 `"NaN"` / `"Infinity"` / `"-Infinity"`（其他字符串 → `badArgs`）；有限数仍为 JSON 数值（最短往返十进制）。恢复后 `f64::NAN` / `±∞` 按标签还原，往返 `toJSON()`/`saveBinary()` 逐字节一致；recorder 样本允许 `±Infinity`，envelope 六字段只允许全 `NaN` 或全有限（`count>0` 的 `±Infinity` → `badArgs`）。
 - **恢复校验**（`fromJSON` / `fromJsonValue` / `fromBinary` / `loadBinary` 阶段即失败，统一 `badArgs` 并含路径 `recorders[i]` / `envelopes[i]`）：对象键白名单（`spec`/`times`/`values` 与 `spec`/`count`/`max`/`maxTime`/`min`/`minTime`/`absMax`/`absMaxTime`；spec 按 `kind` 白名单）；未知 `kind`/`response`/`field`；`times.len() == values.len()`；`times` 为数值数组（非有限 → `badArgs`/`nonFinite`）；`spec` 引用节点/元素存在（缺失 → `badArgs`）；节点 `dof < ndf`；单元支持该字段且 `component < 当前响应长度`（复用 `Session::validate_recorder_spec`；`ElementAxial` 等价 `axialForce` 长度 1）；包络 `count` 非负整数与上述极值自洽；`values` 每项为数值或三种标签字符串。
 - **续算语义**：恢复后 `record_step` 继续向同一 recorder 追加 `(time, value)`、向 envelope 应用 `update(t, v)`（NaN 计 `count` 不参与极值，并列保留首次）；恢复状态与连续运行一致时续算 `toJSON()` / `saveBinary()` 逐字节一致。
 - **记录时长度变化策略**：创建期已按当前元素响应校验字段/分量；若运行中某步响应为 `None` 或长度不足，该步样本写 `NaN` 并继续（不改变步成功/失败语义；包络对 NaN 计 `count` 不参与极值），文档与测试固化。
@@ -327,4 +327,4 @@ interface Model {
 - **`recorders` 快照（M7-07 修订）**：原「`recorders`/`envelopes` 非空直接拒绝」已改为支持序列化/恢复（规格 + 历史/包络；非有限样本字符串标签；旧快照缺字段按空列表兼容）；`uniformExcitation` 仍直接拒绝（未提供静默丢弃路径）。详见 `docs/specs/M7-07-recorders-snapshot.md`。
 - **未提供 Node-only `saveBinary(path)`**：任务书列为可选；bytes API 已实现并覆盖 Node 与浏览器，`Session::save_binary/load_binary` 在原生 Rust 可用。
 - **`Model.node/element` 为 M6.5 新增便利方法**：便于恢复后的模型取句柄；d.ts 已声明，wasm 缺失时 `notFound`。
-- **独立审查与修订**：`25c9c0e` 已入库；独立审查报告归档于 `docs/reviews/codex-independent-review-M6.5-2026-12-21.md`（结论：1 Blocker / 1 Major / 4 Minor / 1 Nit，修复 B1 与 M1 后可通过）。本次修订在当前工作树完成 B1/M1/m1–m4/n1：B1 恢复入口精确长度/索引/参数校验（`badArgs`，含上下文）、M1 逐积分点截面参数严格核验、m1 `Steel02.dir`、m2 `loadBinary` 视图归一化与 d.ts、m3 未知字段严格拒绝、m4 文档回填、n1 多步测试；未 `git add/commit/push/reset`（待父代理提交）。
+- **独立审查与修订（历史记录）**：`25c9c0e` 已入库；独立审查报告归档于 `docs/reviews/codex-independent-review-M6.5-2026-12-21.md`（结论：1 Blocker / 1 Major / 4 Minor / 1 Nit，修复 B1 与 M1 后可通过）。该轮修订当时在工作树完成 B1/M1/m1–m4/n1：B1 恢复入口精确长度/索引/参数校验（`badArgs`，含上下文）、M1 逐积分点截面参数严格核验、m1 `Steel02.dir`、m2 `loadBinary` 视图归一化与 d.ts、m3 未知字段严格拒绝、m4 文档回填、n1 多步测试；随后已提交入库 **`9898532`**（docs 回填 `a696016`），当前工作树不再含该未提交修订。

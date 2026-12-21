@@ -327,8 +327,8 @@ const kvals = new Float64Array(kbuf, 8, nnz);
 ```
 
 - 记录发生在每个成功步完成（状态提交、时间更新）之后；`disp`/`vel`/`accel`/`reaction` 取节点已提交状态，单元字段取该 `Element` 响应（按 `basicForce()` / `sectionForce()` / `stress()` 等展平顺序取第 `component` 个分量，0-based）。
-- `dof` 可写 dof 名（`"ux"`/`"uy"`/`"rz"`…）或 1-based 序号；`node` 与 `element` 二选一、选项严格校验（未知键/未知字段/非负整数外 `component` → `badArgs`）；该单元不支持该字段或 `component` 越界在创建时 `badArgs`（消息含元素 tag/field）；记录时响应缺失/变短记 `NaN`（包络计数但不参与极值）。
-- 快照：`toJSON()` / `saveBinary()` 保留记录器规格与历史、包络状态（恢复后继续追加与连续运行一致；旧快照缺字段按空列表兼容）；样本值/极值中的 `NaN`/`±Infinity` 用字符串 `"NaN"`/`"Infinity"`/`"-Infinity"` 编码。
+- `dof` 可写 dof 名（`"ux"`/`"uy"`/`"rz"`…）或 1-based 序号；`node` 与 `element` 二选一、选项严格校验（未知键/未知字段/非负整数外 `component` → `badArgs`；可选字段 `null`/`undefined` 视同缺省，节点给 `component:null`/`field:null`/`response:null` 视同未给）；该单元不支持该字段或 `component` 越界在创建时 `badArgs`（消息含元素 tag/field/component）；旧 `{ element, field: "axialForce" }`（`component` 缺省/`null`/0）对不支持轴向力的元素保持 `unimplemented`；记录时响应缺失/变短记 `NaN`（包络计数但不参与极值）。
+- 快照：`toJSON()` / `saveBinary()` 保留记录器规格与历史、包络状态（恢复后继续追加与连续运行一致；旧快照缺字段按空列表兼容）；recorder 样本值的 `NaN`/`±Infinity` 用字符串 `"NaN"`/`"Infinity"`/`"-Infinity"` 编码；envelope 极值/时刻只允许全 `NaN` 或全有限（`count>0` 的 `±Infinity` 拒绝），并校验 `max>=min`、`absMax` 与时刻自洽。
 
 ## 模态与反应谱（`eigen` / `responseSpectrum`）
 

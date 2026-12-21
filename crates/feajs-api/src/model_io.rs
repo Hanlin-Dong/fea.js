@@ -1178,10 +1178,14 @@ fn recorder_state(r: &Recorder) -> Result<StateValue, FeaError> {
     ]))
 }
 
-/// 校验包络极值自洽（编码与恢复共用）：
+/// 校验包络极值/时刻自洽（编码与恢复共用）：
 /// - `count == 0`：六个极值/时刻全为 `NaN`；
-/// - `count > 0`：全为 `NaN`（所有样本均 NaN）或全部有限且 `max >= min`、
-///   `absMax ∈ {max, min}`、`|absMax| = max(|max|, |min|)`。
+/// - `count > 0`：全为 `NaN`（所有样本均 NaN）或全部有限（`±Infinity` 不接受——包络极值/时刻
+///   只允许「全 NaN」或「全有限」）且 `max >= min`、`absMax ∈ {max, min}`、
+///   `|absMax| = max(|max|, |min|)`，并满足时刻自洽（`Envelope::update` 并列保留首次）：
+///   - `max == min` → `maxTime == minTime`；
+///   - `absMax == max` → `absMaxTime == maxTime`；
+///   - `absMax == min` → `absMaxTime == minTime`。
 fn check_envelope_fields(what: &str, count: usize, vals: [f64; 6]) -> Result<(), FeaError> {
     let all_nan = vals.iter().all(|v| v.is_nan());
     if count == 0 {
@@ -1201,7 +1205,6 @@ fn check_envelope_fields(what: &str, count: usize, vals: [f64; 6]) -> Result<(),
         )));
     }
     let [max, max_time, min, min_time, abs_max, abs_max_time] = vals;
-    let _ = (max_time, min_time, abs_max_time);
     if max < min {
         return Err(FeaError::bad_args(format!(
             "{what}: max ({max}) must be >= min ({min})"
@@ -1217,6 +1220,21 @@ fn check_envelope_fields(what: &str, count: usize, vals: [f64; 6]) -> Result<(),
         return Err(FeaError::bad_args(format!(
             "{what}: |absMax| ({}) must equal max(|max|, |min|) ({largest})",
             abs_max.abs()
+        )));
+    }
+    if max == min && max_time != min_time {
+        return Err(FeaError::bad_args(format!(
+            "{what}: maxTime ({max_time}) must equal minTime ({min_time}) when max equals min"
+        )));
+    }
+    if abs_max == max && abs_max_time != max_time {
+        return Err(FeaError::bad_args(format!(
+            "{what}: absMaxTime ({abs_max_time}) must equal maxTime ({max_time}) when absMax equals max"
+        )));
+    }
+    if abs_max == min && abs_max_time != min_time {
+        return Err(FeaError::bad_args(format!(
+            "{what}: absMaxTime ({abs_max_time}) must equal minTime ({min_time}) when absMax equals min"
         )));
     }
     Ok(())

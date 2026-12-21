@@ -959,6 +959,7 @@ export declare class Model {
   systemMatrix(opts: { binary: true }): ArrayBuffer;
   systemMatrix(opts: { binary?: false }): MatrixCOO;
   systemMatrix(opts?: { binary?: boolean }): MatrixCOO | ArrayBuffer;
+  /** 模型 JSON（version 1）：保留 recorders/envelopes 规格与历史；uniformExcitation 非空与自定义/插件对象 → FeaError("unimplemented")。 */
   toJSON(): string;
   static fromJSON(json: string | object): Model;
   saveBinary(): Uint8Array;
@@ -1376,7 +1377,7 @@ export type ElementField =
   | "sectionDeformation"
   | "stress"
   | "strain";
-/** m.recorder / m.envelopeRecorder 选项（M3-04 / M3-06 / M7-07）：节点标量响应或单元字段分量。 */
+/** m.recorder / m.envelopeRecorder 选项（M3-04 / M3-06 / M7-07）：节点标量响应或单元字段分量（可选字段 null/undefined 视同缺省）。 */
 export type RecorderOptions =
   | { node: Node; dof: string | number; response?: "disp" | "vel" | "accel" | "reaction" }
   | { element: ElementRef; field: ElementField; component?: number };

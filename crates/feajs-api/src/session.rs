@@ -1325,9 +1325,13 @@ impl Session {
         Ok(load_vectors(&self.patterns, &terms, ndf, &order, &pos, t))
     }
 
-    /// 校验记录器规格（`recorder` / `envelopeRecorder` 共用）：节点存在 + dof 越界 → `badArgs`；
-    /// 单元存在 + 字段由该单元支持 + `component` 在当前响应长度内 → 否则 `badArgs`
-    /// （消息含元素 tag/field/component；缺失节点/单元 → `notFound`）。
+    /// 校验记录器规格（`recorder` / `envelopeRecorder` 共用）：
+    /// - 节点：节点存在 + `dof < ndf`（越界 → `badArgs`；缺失 → `notFound`）；
+    /// - 单元旧 `ElementAxial`（`{ element, field:"axialForce" }`，M3-04/M3-06 兼容路径）：调用
+    ///   [`Session::axial_force`] —— 元素缺失 `notFound`；不支持轴力沿用旧错误
+    ///   `unimplemented`（消息 `element {tag} ({type}) has no axialForce`，与 `el.axialForce()` 一致）；
+    /// - 单元新 `Element { field, component }`（M7-07）：字段由该单元支持 + `component` 在响应长度内
+    ///   （否则 `badArgs`，消息含元素 tag/field/component/length）。
     pub(crate) fn validate_recorder_spec(
         &self,
         spec: &RecorderSpec,
@@ -1344,7 +1348,9 @@ impl Session {
                 }
             }
             RecorderSpec::ElementAxial { element } => {
-                self.validate_element_field(*element, ElementField::AxialForce, 0, label)?;
+                // 兼容保留（M3-04/M3-06）：旧路径保持 `Session::axial_force` 的旧错误码/消息
+                // （不支持轴向力的元素 → `unimplemented`），不走新字段的通用 `badArgs`。
+                let _ = self.axial_force(*element)?;
             }
             RecorderSpec::Element {
                 element,
