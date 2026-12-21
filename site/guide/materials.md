@@ -3,14 +3,14 @@
 材料对象是**可复用的规格**：同一个实例可以传给多个单元 / 截面的多个 patch/layer（内部各自独立演化状态）。
 
 ```js
-import { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02 } from "fea.js";
+import { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Concrete04, BoucWen } from "fea.js";
 ```
 
 所有材料的共同约定：
 
 - 全部参数必须是有限数：`NaN` / `Infinity` → `FeaError("nonFinite")`；越界 → `FeaError("badArgs")`。
 - 每个类都有 `kind` getter（如 `"Steel01"`）与各参数字段的只读 getter。
-- 单轴材料（`Elastic` / `Steel01` / `Steel02` / `ElasticPP` / `Concrete01` / `Concrete02`）可作为 `Truss` 的 `material`，也可作为 `FiberSection` 的 `RectPatch` / `CircPatch` / `StraightLayer` 的 `material`。
+- 单轴材料（`Elastic` / `Steel01` / `Steel02` / `ElasticPP` / `Concrete01` / `Concrete02` / `Concrete04` / `BoucWen`）可作为 `Truss` 的 `material`，也可作为 `FiberSection` 的 `RectPatch` / `CircPatch` / `StraightLayer` 的 `material`。
 - 连续体材料（`ElasticIsotropic`）作为 `FourNodeQuad` / `Tri31` / `SSPquad` / `Brick` / `SSPbrick` 的 `material`（见[单元](elements.md)）。
 - 壳截面（`ElasticMembranePlateSection`）作为 `ShellMITC4` 的 `section`（见[单元](elements.md)）。
 
@@ -160,6 +160,62 @@ new Concrete02({ fpc: -4, epsc0: -0.002, fpcu: -0.5, epsU: -0.02 });   // lambda
 - 想模拟「混凝土 + 钢筋」的受拉贡献，也可把钢筋纤维单独建成 `Steel01` / `Steel02` 层。
 
 getters：`fpc` · `epsc0` · `fpcu` · `epsU` · `lambda` · `ft` · `Ets` · `kind = "Concrete02"`。
+
+## `Concrete04` — Popovics 混凝土 + Karsan–Jirsa 卸载/再加载 + 指数受拉软化
+
+```js
+new Concrete04({ fpc: -4, epsc0: -0.002, epscu: -0.02, Ec0: 4000, ft: 0.4, etu: 0.001, beta: 0.5 });
+new Concrete04({ fpc: -4, epsc0: -0.002, epscu: -0.02, Ec0: 4000 });  // ft=0, etu=0, beta=0.1（缺省）
+```
+
+| 选项 | 默认 | 约束 | 说明 |
+|---|---|---|---|
+| `fpc` | — | `< 0` | 抗压强度（压为负） |
+| `epsc0` | — | `< 0` | 峰值应变 |
+| `epscu` | — | `< epsc0` | 压碎应变（应变 `< epscu` 后受压恒 0） |
+| `Ec0` | — | `> 0` 且 `> fpc/epsc0` | 初始弹性模量 |
+| `ft` | `0` | `≥ 0` | 抗拉强度；`0` 关闭受拉 |
+| `etu` | `0` | `≥ 0` | 极限拉应变；仅给 `ft` 未给 `etu` 时受拉关闭 |
+| `beta` | `0.1` | `(0, 1]` | `etu` 处残余拉应力比（指数软化） |
+
+本构要点：
+- 受压：Popovics 包络 `σ = fpc·r·x/(r−1+x^r)`（`x=ε/epsc0`、`r=Ec0/(Ec0−fpc/epsc0)`）；`initialTangent=Ec0`。
+- 卸载/再加载：Karsan–Jirsa 线性规则（残余应变 `ε_p` + 卸载斜率 `E_un`；`ε_p<ε<0` 间隙应力 0）。
+- 受拉：`ε≤ε_cr=ft/Ec0` 线性；`ε_cr<ε≤etu` 指数软化 `ft·beta^((ε−ε_cr)/(etu−ε_cr))`；`ε>etu` 受拉失效
+  （此后受拉恒 0，受压仍可）；受拉卸载/再加载为过原点割线。
+- 压碎（`ε<epscu`）与受拉失效互相独立、不可逆；`ε==0` 切线按到达方向与历史。
+- 错误：NaN/Inf → `nonFinite`；正 `fpc/epsc0/epscu`、`epscu≥epsc0`、`Ec0≤0` 或 `≤fpc/epsc0`、`ft<0`、
+  `etu<0`、`beta∉(0,1]` → `badArgs`。
+
+getters：`fpc` · `epsc0` · `epscu` · `Ec0` · `ft` · `etu` · `beta` · `kind = "Concrete04"`。
+
+## `BoucWen` — Bouc–Wen–Baber–Noori 光滑滞回 + 退化/捏缩
+
+```js
+const bw = new BoucWen({
+  alpha: 0.02, ko: 1000, n: 1, gamma: 0.5, beta: 0.5,
+  Ao: 1, deltaA: 0.05, deltaNu: 0.02, deltaEta: 0.02,
+});
+```
+
+| 选项 | 约束 | 说明 |
+|---|---|---|
+| `alpha` | `[0, 1)` | 屈服后/初始刚度比 |
+| `ko` | `> 0` | 初始弹性刚度（`initialTangent = ko`） |
+| `n` | `> 0` | 光滑过渡指数 |
+| `gamma` | 有限 | 滞回环形状参数（不限制符号） |
+| `beta` | 有限 | 滞回环形状参数（不限制符号） |
+| `Ao` | `> 0` | `A(0)`（切线/强度控制） |
+| `deltaA` | `≥ 0` | `A` 随滞回耗能退化率 |
+| `deltaNu` | `≥ 0` | 强度退化率 |
+| `deltaEta` | `≥ 0` | 刚度退化率 |
+
+9 个参数全部必填。本构：`F = α·ko·ε + (1−α)·ko·z`，
+`dz/dε = [A − ν(β|dε||z|^{n−1}z + γ·dε·|z|^n)]/η`，`A=Ao−δA·e`、`ν=1+δNu·e`、`η=1+δEta·e`
+（`e` 滞回耗能）；每步隐式后向 Euler + Newton（`|Δz|≤1e-8`、最多 20 次），切线为隐函数解析微分。
+零增量保持应力、切线按公式重算（`z=0` 为 `ko`）。缺失参数 / 越界 / 非有限 → `badArgs` / `nonFinite`。
+
+getters：`alpha` · `ko` · `n` · `gamma` · `beta` · `Ao` · `deltaA` · `deltaNu` · `deltaEta` · `kind = "BoucWen"`。
 
 ## 自定义单轴材料（JS 类注册）
 

@@ -281,10 +281,70 @@ m2.analysis("static", {
 
 - 快照大小（示例步 5）：JSON 101,811 字符 ↔ 二进制 47,647 B；往返逐字节一致。
 - 示例连续 10 步 vs 中断恢复：步 6–10 最大差 **0.000e+0**（JSON 与二进制均 0）。
-- 支持：节点全状态、6 种内置单轴材料、`ElasticIsotropic`、`FiberSection2D`、`ElasticMembranePlateSection`、
+- 支持：节点全状态、8 种内置单轴材料、`ElasticIsotropic`、`FiberSection2D`、`ElasticMembranePlateSection`、
   12 种内置单元、`PlainPattern`（系列 + 节点荷载与 `eleLoad` 折算条目 + `loadConst` 冻结）、
   隔板、Rayleigh 4 项与缓存、TRBDF2 奇偶/历史。
 - 不支持（明确 `unimplemented`）：`recorder`/`envelopeRecorder`/`uniformExcitation` 非空、
   插件与 JS class 自定义对象；求解器/积分器/步长等分析配置不保存（恢复后重新 `analysis(...)`）。
 
 完整脚本见 `examples/save_restore_pushover.js`。
+
+## 示例 H：BoucWen 与 Concrete04 单轴材料（`materials_boucwen_concrete04.js`）
+
+两种内置单轴材料可直接用于 `Truss` 或纤维截面任意材料位置（也支持 `{ kind: "BoucWen" | "Concrete04", ... }` 规格）。
+
+```js
+const bw = new BoucWen({
+  alpha: 0.02, ko: 1000, n: 1, gamma: 0.5, beta: 0.5,
+  Ao: 1, deltaA: 0.05, deltaNu: 0.02, deltaEta: 0.02,
+});
+// 需从 "fea.js" 引入使用的类：Model / Truss / DisplacementControl / NewtonRaphson /
+// FiberSection / RectPatch / StraightLayer / DispBeamColumn2D / Lobatto / BoucWen / Concrete04
+const c4 = new Concrete04({
+  fpc: -4, epsc0: -0.002, epscu: -0.02, Ec0: 4000,
+  ft: 0.4, etu: 0.001, beta: 0.5,
+});
+
+// 单轴循环（位移控制）
+const m = new Model({ ndm: 2, ndf: 2 });
+const n1 = m.addNode(1, 0, 0), n2 = m.addNode(2, 1, 0);
+n1.fix("all"); n2.fix("uy");
+const el = m.addElement(new Truss({ i: n1, j: n2, A: 1, material: c4 }));
+m.analysis("static", {
+  integrator: new DisplacementControl({ node: n2, dof: "ux", step: 0.0002 }),
+  algorithm: new NewtonRaphson({ tol: 1e-9, maxIter: 30 }),
+}).run(10);
+console.log(el.axialForce());
+```
+
+也可放进 `FiberSection` 的 `RectPatch` / `CircPatch` / `StraightLayer` 供 `DispBeamColumn2D` 等纤维梁使用：
+
+```js
+const m = new Model({ ndm: 2, ndf: 3 });
+const n1 = m.addNode(1, 0, 0), n2 = m.addNode(2, 0, 2);
+n1.fix("all"); n2.fix("ux", "uy");
+const section = new FiberSection({
+  patches: [
+    new RectPatch({
+      yI: -0.1, zI: -0.1, yJ: 0.1, zJ: 0.1, ny: 4, nz: 4,
+      material: new Concrete04({ fpc: -4, epsc0: -0.002, epscu: -0.02, Ec0: 4000 }),
+    }),
+  ],
+  layers: [
+    new StraightLayer({
+      n: 2, area: 0.001, y: 0.08, z: [-0.08, 0.08],
+      material: new BoucWen({
+        alpha: 0.02, ko: 1000, n: 1, gamma: 0.5, beta: 0.5,
+        Ao: 1, deltaA: 0.05, deltaNu: 0.02, deltaEta: 0.02,
+      }),
+    }),
+  ],
+});
+```
+
+- `BoucWen`：Bouc–Wen–Baber–Noori 光滑滞回 + 强度/刚度退化；`F = α·ko·ε + (1−α)·ko·z`，每步隐式后向 Euler + Newton；
+  9 个参数全部必填。示例 40 步闭环：`peak σ=46.945879`、`min σ=-47.125582`、闭环耗能 `0.095365`。
+- `Concrete04`：Popovics 受压 + Karsan–Jirsa 卸载/再加载 + 指数受拉软化；`fpc/epsc0/epscu` 为负、`Ec0 > |fpc/epsc0|`、
+  `ft≥0、etu≥0、0<beta≤1`；示例 18 步循环：受压峰值 `-4.000000`、受拉峰值 `0.400000`、闭环耗能 `0.009177`。
+- 快照：两者均支持 `m.toJSON()` / `m.saveBinary()`，恢复续算与连续路径一致。
+- 完整脚本：仓库 `examples/materials_boucwen_concrete04.js`（含单轴循环与纤维截面压弯三段）。

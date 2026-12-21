@@ -33,6 +33,7 @@
 | [`save_restore_pushover.js`](save_restore_pushover.js) | **M6.5** · save / restore：同一非线性纤维柱 pushover（`Concrete02`+`Steel01` 纤维截面 + `DispBeamColumn2D` Lobatto 5）连续 10 步 vs 第 5 步后 `toJSON/fromJSON` 与 `saveBinary/loadBinary` 恢复续 5 步；打印快照规模、往返一致性与 max diff | `tests/js/m6_5_save_restore.test.ts` | —（与连续路径对比） |
 | [`arc_length_pushover.js`](arc_length_pushover.js) | **M7-01** · `ArcLength`（位移范数 `‖Δu‖₂=Δs`）软化路径 pushover：Concrete01 受压软化桁架（L=10, A=2）15 步越过峰值 `t=8 @ u=-0.02`（采样峰值步 7 `t=7.961111`、末步 `7.027778`）+ 与 `DisplacementControl` 同 u 对照 `max |Δt| = 8.882e-16` + `MinUnbalDispNorm` 上升段 8 步自适应 Δλ | `tests/js/m7_integrators.test.ts` | —（解析平衡路径） |
 | [`modal_analysis.js`](modal_analysis.js) | **M7-02** · `eigen` 模态分析：2D 悬臂梁（8 单元 `ElasticBeamColumn2D` 一致质量）前 3 阶 `λ/ω/f/T` + Euler–Bernoulli 理论对照（一阶 ω 相对误差 2.08e-6）+ 振型摘要 + 残差 `9.43e-13` / `ΦᵀMΦ−I` `4.31e-15` + Steel01 屈服前后切线频率 λ 100→10 | `tests/js/m7_eigen.test.ts` | —（解析 / 理论） |
+| [`materials_boucwen_concrete04.js`](materials_boucwen_concrete04.js) | **M7-03** · `BoucWen`（Bouc–Wen–Baber–Noori 光滑滞回 + 退化，40 步闭环）与 `Concrete04`（Popovics + Karsan–Jirsa + 指数受拉，18 步循环）；纤维截面压弯（`RectPatch Concrete04 + 2×StraightLayer BoucWen` + `DispBeamColumn2D` Lobatto3，6 步） | —（解析/能量） | —（解析） |
 
 ## 运行
 
@@ -70,6 +71,7 @@ node examples/js_material_damper.js
 node examples/save_restore_pushover.js
 node examples/arc_length_pushover.js
 node examples/modal_analysis.js
+node examples/materials_boucwen_concrete04.js
 ```
 
 ## 预期输出
@@ -386,4 +388,27 @@ state preserved after eigen: disp=0.060000, axial=1.500000
 OK: modal analysis + tangent-stiffness eigen complete.
 ```
 
-共 **29** 个示例（全部 `node examples/*.js` 可跑；`save_restore_pushover.js` 退出码 0 且末行 `PASS`）。
+
+```text
+$ node examples/materials_boucwen_concrete04.js
+1) BoucWen 单轴滞回（alpha=0.02, ko=1000, n=1, beta=gamma=0.5, 退化 0.05/0.02/0.02）
+   steps=40  peak σ=46.945879  min σ=-47.125582
+   闭环滞回耗能 ∮σ dε = 0.095365（>0）  末态 σ=5.809e-2
+
+2) Concrete04 单轴循环（Popovics + Karsan–Jirsa + 指数受拉 beta=0.5）
+   steps=18  受压峰值 σ=-4.000000（理论 −4 @ ε=−0.002）  受拉峰值 σ=0.400000（ft=0.4）
+   闭环滞回耗能 ∮σ dε = 0.009177（>0）  末态 σ=0.000e+0
+
+3) 纤维截面压弯（RectPatch Concrete04 + 2×StraightLayer BoucWen，DispBeamColumn2D Lobatto3）
+   step      ux        base Rx      N_top       M_base
+     1    0.050000      8.7284   -347.9697    -872.2697  (t=8.728)
+     2    0.100000     16.1789   -639.1274   -1614.5170  (t=16.179)
+     3    0.150000     21.9573   -856.1366   -2188.6768  (t=21.957)
+     4    0.200000     26.2920  -1009.4976   -2620.8037  (t=26.292)
+     5    0.250000     29.5503  -1115.7218   -2951.2240  (t=29.550)
+     6    0.300000     32.0321  -1188.5363   -3211.8000  (t=32.032)
+
+materials_boucwen_concrete04: OK
+```
+
+共 **30** 个示例（全部 `node examples/*.js` 可跑；`save_restore_pushover.js` 退出码 0 且末行 `PASS`）。

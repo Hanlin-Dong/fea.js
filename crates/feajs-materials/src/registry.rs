@@ -8,14 +8,17 @@
 //! [`builtin_registry`] 使用。
 //!
 //! 内置集合（本切片）：单轴 `Elastic` · `ElasticPP` · `Steel01` · `Steel02` · `Concrete01` ·
-//! `Concrete02`；连续体 `ElasticIsotropic`。参数校验/错误码完全沿用各材料构造函数
+//! `Concrete02` · `Concrete04` · `BoucWen`；连续体 `ElasticIsotropic`。参数校验/错误码完全沿用各材料构造函数
 //! （缺参数 → `badArgs`；NaN/Inf → `nonFinite`；越界 → `badArgs`）。
 
 use std::sync::Arc;
 
 use feajs_core::{FeaError, NDMaterial, Params, Registry, UniaxialMaterial};
 
-use crate::{Concrete01, Concrete02, Elastic, ElasticIsotropic, ElasticPP, Steel01, Steel02};
+use crate::{
+    BoucWen, Concrete01, Concrete02, Concrete04, Elastic, ElasticIsotropic, ElasticPP, Steel01,
+    Steel02,
+};
 
 /// 读必需参数（缺失 → `badArgs`）。
 fn need(params: &Params, kind: &str, key: &str) -> Result<f64, FeaError> {
@@ -35,7 +38,9 @@ fn opt(params: &Params, key: &str, default: f64) -> f64 {
 /// 单轴材料：`Elastic`（`E`）、`ElasticPP`（`E`, `epsyP`, `epsyN`, 可选 `eps0`）、
 /// `Steel01`（`Fy`, `E`, `b`）、`Steel02`（`Fy`, `E`, `b`, 可选 `R0`, `cR1`, `cR2`）、
 /// `Concrete01`（`fpc`, `epsc0`, `fpcu`, `epsU`）、`Concrete02`（`fpc`, `epsc0`, `fpcu`, `epsU`,
-/// 可选 `lambda`, `ft`, `Ets`）；连续体：`ElasticIsotropic`（`E`, `nu`）。
+/// 可选 `lambda`, `ft`, `Ets`）、`Concrete04`（`fpc`, `epsc0`, `epscu`, `Ec0`, 可选 `ft`, `etu`,
+/// `beta`；仅 `ft` 缺少 `etu` 时受拉关闭）、`BoucWen`（`alpha`, `ko`, `n`, `gamma`, `beta`, `Ao`,
+/// `deltaA`, `deltaNu`, `deltaEta` 全部必填）；连续体：`ElasticIsotropic`（`E`, `nu`）。
 ///
 /// 每次调用返回一份独立 `Registry`；工厂是 `Arc<dyn Fn ...>`，克隆/多份注册表共享同一批函数。
 pub fn builtin_registry() -> Registry {
@@ -128,6 +133,55 @@ pub fn builtin_registry() -> Registry {
     )
     .expect("builtin Concrete02 registration");
 
+    r.register_uniaxial(
+        "BoucWen",
+        Arc::new(
+            |p: &Params| -> Result<Box<dyn UniaxialMaterial>, FeaError> {
+                let alpha = need(p, "BoucWen", "alpha")?;
+                let ko = need(p, "BoucWen", "ko")?;
+                let n = need(p, "BoucWen", "n")?;
+                let gamma = need(p, "BoucWen", "gamma")?;
+                let beta = need(p, "BoucWen", "beta")?;
+                let ao = need(p, "BoucWen", "Ao")?;
+                let delta_a = need(p, "BoucWen", "deltaA")?;
+                let delta_nu = need(p, "BoucWen", "deltaNu")?;
+                let delta_eta = need(p, "BoucWen", "deltaEta")?;
+                Ok(Box::new(BoucWen::new(
+                    alpha, ko, n, gamma, beta, ao, delta_a, delta_nu, delta_eta,
+                )?))
+            },
+        ),
+    )
+    .expect("builtin BoucWen registration");
+
+    r.register_uniaxial(
+        "Concrete04",
+        Arc::new(
+            |p: &Params| -> Result<Box<dyn UniaxialMaterial>, FeaError> {
+                let fpc = need(p, "Concrete04", "fpc")?;
+                let epsc0 = need(p, "Concrete04", "epsc0")?;
+                let epscu = need(p, "Concrete04", "epscu")?;
+                let ec0 = need(p, "Concrete04", "Ec0")?;
+                let ft_given = p.get("ft").is_some();
+                let etu_given = p.get("etu").is_some();
+                let beta = opt(p, "beta", 0.1);
+                // OpenSees 3.8.0 5 参数解析：只给 ft 不给 etu 时受拉被忽略（按 ft=etu=0）。
+                let (ft, etu) = if ft_given && !etu_given {
+                    (0.0, 0.0)
+                } else {
+                    (
+                        p.get("ft").copied().unwrap_or(0.0),
+                        p.get("etu").copied().unwrap_or(0.0),
+                    )
+                };
+                Ok(Box::new(Concrete04::new(
+                    fpc, epsc0, epscu, ec0, ft, etu, beta,
+                )?))
+            },
+        ),
+    )
+    .expect("builtin Concrete04 registration");
+
     r.register_nd(
         "ElasticIsotropic",
         Arc::new(|p: &Params| -> Result<Box<dyn NDMaterial>, FeaError> {
@@ -156,8 +210,10 @@ mod tests {
         assert_eq!(
             r.uniaxial_names(),
             vec![
+                "BoucWen",
                 "Concrete01",
                 "Concrete02",
+                "Concrete04",
                 "Elastic",
                 "ElasticPP",
                 "Steel01",
@@ -172,6 +228,8 @@ mod tests {
             "Steel02",
             "Concrete01",
             "Concrete02",
+            "Concrete04",
+            "BoucWen",
         ] {
             assert!(r.contains_uniaxial(name), "{name}");
         }
@@ -245,6 +303,45 @@ mod tests {
         assert_eq!(m.type_name(), "Concrete02");
         m.set_trial_strain(-0.002, 0.0).unwrap();
         assert!((m.stress() + 4.0).abs() < 1e-9, "{}", m.stress());
+
+        let mut m = r
+            .create_uniaxial(
+                "Concrete04",
+                &p(&[
+                    ("fpc", -4.0),
+                    ("epsc0", -0.002),
+                    ("epscu", -0.02),
+                    ("Ec0", 4000.0),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(m.type_name(), "Concrete04");
+        m.set_trial_strain(-0.002, 0.0).unwrap();
+        assert!((m.stress() + 4.0).abs() < 1e-12, "{}", m.stress());
+
+        let mut m = r
+            .create_uniaxial(
+                "BoucWen",
+                &p(&[
+                    ("alpha", 0.02),
+                    ("ko", 1000.0),
+                    ("n", 1.0),
+                    ("gamma", 0.5),
+                    ("beta", 0.5),
+                    ("Ao", 1.0),
+                    ("deltaA", 0.0),
+                    ("deltaNu", 0.0),
+                    ("deltaEta", 0.0),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(m.type_name(), "BoucWen");
+        m.set_trial_strain(0.001, 0.0).unwrap();
+        assert!(
+            (m.stress() - 0.999020979020979).abs() < 1e-9,
+            "{}",
+            m.stress()
+        );
 
         let nd = r
             .create_nd("ElasticIsotropic", &p(&[("E", 1000.0), ("nu", 0.25)]))
@@ -324,6 +421,54 @@ mod tests {
             assert!((a.stress() - b.stress()).abs() < 1e-12);
             assert!((a.tangent() - b.tangent()).abs() < 1e-12);
         }
+
+        // Concrete04 缺省 ft=0, etu=0, beta=0.1（与显式给出等价）
+        let mut a = r
+            .create_uniaxial(
+                "Concrete04",
+                &p(&[
+                    ("fpc", -4.0),
+                    ("epsc0", -0.002),
+                    ("epscu", -0.02),
+                    ("Ec0", 4000.0),
+                ]),
+            )
+            .unwrap();
+        let mut b = r
+            .create_uniaxial(
+                "Concrete04",
+                &p(&[
+                    ("fpc", -4.0),
+                    ("epsc0", -0.002),
+                    ("epscu", -0.02),
+                    ("Ec0", 4000.0),
+                    ("ft", 0.0),
+                    ("etu", 0.0),
+                    ("beta", 0.1),
+                ]),
+            )
+            .unwrap();
+        for strain in [-0.001, -0.02, 0.0001] {
+            a.set_trial_strain(strain, 0.0).unwrap();
+            b.set_trial_strain(strain, 0.0).unwrap();
+            assert!((a.stress() - b.stress()).abs() < 1e-12);
+            assert!((a.tangent() - b.tangent()).abs() < 1e-12);
+        }
+        // 仅给 ft（无 etu）：OpenSees 3.8 5 参数行为 → 受拉忽略
+        let mut c = r
+            .create_uniaxial(
+                "Concrete04",
+                &p(&[
+                    ("fpc", -4.0),
+                    ("epsc0", -0.002),
+                    ("epscu", -0.02),
+                    ("Ec0", 4000.0),
+                    ("ft", 0.4),
+                ]),
+            )
+            .unwrap();
+        c.set_trial_strain(0.0001, 0.0).unwrap();
+        assert_eq!(c.stress(), 0.0);
     }
 
     #[test]
@@ -389,6 +534,29 @@ mod tests {
                     ("fpcu", -0.5),
                     ("epsU", -0.02),
                     ("lambda", 2.0),
+                ]),
+            )
+            .err()
+            .unwrap();
+        assert_eq!(err.code(), "badArgs");
+
+        let err = r
+            .create_uniaxial(
+                "BoucWen",
+                &p(&[("alpha", 0.02), ("ko", 1000.0), ("n", 1.0)]),
+            )
+            .err()
+            .unwrap();
+        assert_eq!(err.code(), "badArgs");
+        assert!(err.to_string().contains("missing parameter"), "{err}");
+        let err = r
+            .create_uniaxial(
+                "Concrete04",
+                &p(&[
+                    ("fpc", 4.0),
+                    ("epsc0", -0.002),
+                    ("epscu", -0.02),
+                    ("Ec0", 4000.0),
                 ]),
             )
             .err()

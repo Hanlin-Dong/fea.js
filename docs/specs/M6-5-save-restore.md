@@ -138,7 +138,7 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 
 `tag`, `coords`, `mass`, `fixed`, `disp`, `dispCommit`, `reaction`, `vel`, `velCommit`, `accel`, `accelCommit`（全部字段）。
 
-### 4.2 单轴材料（6 种，参数 + committed/trial 完整字段）
+### 4.2 单轴材料（8 种，参数 + committed/trial 完整字段）
 
 | `type` | 参数（JSON 键） | `state` 字段 |
 |---|---|---|
@@ -148,6 +148,8 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 | `Steel02` | `Fy`, `E`, `b`, `R0`, `cR1`, `cR2` | `commit`/`trial` 各 `{strain, stress, tangent, epsR, sigR, dir, r, eps0, sig0, epsMax, epsMin}` |
 | `Concrete01` | `fpc`, `epsc0`, `fpcu`, `epsU` | `commit`/`trial` 各 `{strain, stress, tangent, minStrain, unloadSlope, endStrain}` |
 | `Concrete02` | `fpc`, `epsc0`, `fpcu`, `epsU`, `lambda`, `ft`, `Ets` | `commit`/`trial` 各 `{strain, stress, tangent, epsC, sigC, epsP, eSec, e2, epsK, zoneT, tEps, tSig, dead}` |
+| `Concrete04` | `fpc`, `epsc0`, `epscu`, `Ec0`, `ft`, `etu`, `beta`（M7-03） | `commit`/`trial` 各 `{strain, stress, tangent, minStrain, minStress, epsP, crushed, tmaxStrain, tmaxStress, tfailed}` |
+| `BoucWen` | `alpha`, `ko`, `n`, `gamma`, `beta`, `Ao`, `deltaA`, `deltaNu`, `deltaEta`（M7-03） | `commit`/`trial` 各 `{strain, stress, tangent, z, e}`（`e` 为滞回耗能） |
 
 另：`JsUniaxialMaterial`（`registerUniaxialMaterial` / WASM 插件 / 原生插件材料）→ `snapshot` 默认返回 `Unimplemented("cannot serialize … JsUniaxialMaterial …")`（消息含 `type_name`）。
 
@@ -191,7 +193,7 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 
 ### 4.6 Registry 路由
 
-- **解码路由表**（`feajs-api::model_io`）：`UNIAXIAL_TYPE_NAMES`（6）· `ND_TYPE_NAMES`（`ElasticIsotropic`）· `SECTION_TYPE_NAMES`（`FiberSection2D`）· `ELEMENT_TYPE_NAMES`（12，见 §4.4；与 `Element::type_name()` 一致）· `SERIES_TYPE_NAMES`（`Linear`, `Constant`, `Path`, `Trig`）；记录类型另有 `Node`、`Diaphragm`、`PlainPattern`、`Session`。
+- **解码路由表**（`feajs-api::model_io`）：`UNIAXIAL_TYPE_NAMES`（8）· `ND_TYPE_NAMES`（`ElasticIsotropic`）· `SECTION_TYPE_NAMES`（`FiberSection2D`）· `ELEMENT_TYPE_NAMES`（12，见 §4.4；与 `Element::type_name()` 一致）· `SERIES_TYPE_NAMES`（`Linear`, `Constant`, `Path`, `Trig`）；记录类型另有 `Node`、`Diaphragm`、`PlainPattern`、`Session`。
 - **入口**：`uniaxial_from_state` / `nd_from_state` / `section_from_state` / `element_from_state`（`pub` 导出）；通过 `StateValue` 的 `type` 字段查表，命中后构造同参数实例并调用 `restore_state` 回填状态；子对象（材料/截面/纤维材料）同样按 `type` 校验一致。
 - **未知类型**：消息含未知 `type_name` 与支持名单（`unknown type_name "X" (supported: …)`）；插件/JS class 的自定义对象在**序列化**侧即失败（`unimplemented`），不会写出无法读回的记录。
 

@@ -302,8 +302,21 @@ a.run(1);
 - 完整数值与限制见 [`../specs/M7-01-integrators.md`](../specs/M7-01-integrators.md)、
   [`../specs/M7-02-eigen-modal.md`](../specs/M7-02-eigen-modal.md)。
 
-## 16. 这些数字怎么来的
+## 16. `materials_boucwen_concrete04.js` · BoucWen 与 Concrete04 单轴材料（M7-03）
 
-- `oracle/cases/L1_*.py` 用 OpenSeesPy 3.8.0 建同一个模型 → `oracle/gen.py` 写出 `tests/golden/*.json`（仅开发机，不入发布物）。
+- **BoucWen**（`alpha=0.02, ko=1000, n=1, beta=gamma=0.5, Ao=1, deltaA=0.05, deltaNu=0.02, deltaEta=0.02`）
+  单杆 `Truss` 40 步闭环位移控制：`peak σ=46.945879`、`min σ=-47.125582`、闭环滞回耗能 `∮σ dε = 0.095365`、
+  末态 `σ=5.809e-2`（退化参数降低后续环强度/刚度；隐式后向 Euler + Newton，每步 1 次迭代收敛）。
+- **Concrete04**（`fpc=-4, epsc0=-0.002, epscu=-0.02, Ec0=4000, ft=0.4, etu=0.001, beta=0.5`）18 步压–拉循环：
+  受压峰值 `-4.000000`（理论 −4 @ `ε=-0.002`）、受拉峰值 `0.400000`、闭环滞回耗能 `0.009177`、末态 0。
+- **纤维截面压弯**：`RectPatch Concrete04` + 2×`StraightLayer BoucWen`（`DispBeamColumn2D` Lobatto3）6 步位移控制
+  （`ux 0.05→0.30`）：`base Rx 8.7284→32.0321`、`N_top -347.9697→-1188.5363`、`M_base -872.2697→-3211.8000`。
+- 验证：`tests/js/m7_materials.test.ts` 8 tests（两材料 golden 94+117 点桁架逐点应力、构造/校验、`FiberSection`
+  `{kind}` 路径、JSON+二进制快照续算 max diff 0）；完整公式/参数/差异见
+  [`../specs/M7-03-materials-boucwen-concrete04.md`](../specs/M7-03-materials-boucwen-concrete04.md)。
+
+## 17. 这些数字怎么来的
+
+- `oracle/cases/L1_*.py`、`oracle/cases/M7_materials_*.py` 用 OpenSeesPy 3.8.0 建同一个模型 → `oracle/gen.py` 写出 `tests/golden/*.json`（仅开发机，不入发布物）。
 - Rust 集成测试 `crates/feajs-api/tests/l1_*.rs` 与 JS 测试 `tests/js/l1_*.test.ts`（`pnpm test` / vitest）都读同一份 golden 做断言。
 - 每条 golden 都带 `tolerance: { rtol, atol }` 与 `oracle: "openseespy 3.8.0"`。

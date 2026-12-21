@@ -1,6 +1,6 @@
-# API · 材料（`Elastic` · `ElasticIsotropic` · `ElasticMembranePlateSection` · `Steel01` · `Steel02` · `ElasticPP` · `Concrete01`）
+# API · 材料（`Elastic` · `ElasticIsotropic` · `ElasticMembranePlateSection` · `Steel01` · `Steel02` · `ElasticPP` · `Concrete01` · `Concrete02` · `Concrete04` · `BoucWen`）
 
-材料是**可复用的规格对象**：`new Elastic({ E })` / `new ElasticIsotropic({ E, nu })` / `new Steel01({ Fy, E, b })` / `new Steel02({...})` / `new ElasticPP({...})` / `new Concrete01({ fpc, epsc0, fpcu, epsU })` 不消耗、不绑 tag，
+材料是**可复用的规格对象**：`new Elastic({ E })` / `new ElasticIsotropic({ E, nu })` / `new Steel01({ Fy, E, b })` / `new Steel02({...})` / `new ElasticPP({...})` / `new Concrete01({ fpc, epsc0, fpcu, epsU })` / `new Concrete02({...})` / `new Concrete04({...})` / `new BoucWen({...})` 不消耗、不绑 tag，
 可以同时传给任意多个单元（每个单元在 `addElement` 时拿一份自己的克隆，提交/回滚状态互不影响）。
 
 ## `Elastic` — 线弹性单轴材料
@@ -200,6 +200,74 @@ getters：`fpc epsc0 fpcu epsU lambda ft Ets kind="Concrete02"`。
   受拉卸载过 `(ε_p,0)`（斜率 `E_tu = σ_t/ε'_t`，跨受压循环保留）；`ε−ε_p ≥ ε_tu` 后受拉耗尽（此后恒 0）。
 - 错误：`NaN/Inf` → `nonFinite`；参数越界 → `badArgs`。可用作 `Truss` 与纤维截面 patch/layer 的 `material`。
 - 未做：`Hysteretic` → backlog。验证：`tests/golden/L2_concrete02.json`（41 点材料路径 + 76 步 truss cycle）。
+- `Concrete04` / `BoucWen`（M7-03）同样支持 `toJSON()/saveBinary()` 快照（committed+trial 全状态；见 api-model.md）。
+
+## `Concrete04` — Popovics 混凝土 + Karsan–Jirsa 卸载/再加载 + 指数受拉软化（**M7-03**）
+
+```js
+import { Concrete04 } from "fea.js";
+const c = new Concrete04({ fpc: -4, epsc0: -0.002, epscu: -0.02, Ec0: 4000, ft: 0.4, etu: 0.001, beta: 0.5 });
+new Concrete04({ fpc: -4, epsc0: -0.002, epscu: -0.02, Ec0: 4000 });  // ft=0, etu=0, beta=0.1（缺省）
+new Concrete04({ fpc: -4, epsc0: -0.002, epscu: -0.02, Ec0: 4000, ft: 0.4, etu: 0.001 }); // beta=0.1
+```
+
+| 选项 | 默认 | 约束 | 说明 |
+|---|---|---|---|
+| `fpc` | — | `< 0` | 28 天抗压强度（压为负） |
+| `epsc0` | — | `< 0` | 峰值应变 |
+| `epscu` | — | `< epsc0` | 压碎应变（应变 `< epscu` 后受压恒 0） |
+| `Ec0` | — | `> 0` 且 `> fpc/epsc0` | 初始弹性模量（Popovics 形状参数 `r = Ec0/(Ec0-fpc/epsc0)`） |
+| `ft` | `0` | `≥ 0` | 抗拉强度；`0` 关闭受拉 |
+| `etu` | `0` | `≥ 0` | 极限拉应变；仅给 `ft` 未给 `etu` 时受拉关闭（与 OpenSees 3.8 5 参数行为一致） |
+| `beta` | `0.1` | `(0, 1]` | `etu` 处残余拉应力与 `ft` 之比（指数软化） |
+
+getters：`fpc` · `epsc0` · `epscu` · `Ec0` · `ft` · `etu` · `beta` · `kind = "Concrete04"`。
+
+**本构要点**（完整公式/分支规则见 [`docs/specs/M7-03-materials-boucwen-concrete04.md`](../specs/M7-03-materials-boucwen-concrete04.md)）：
+- 受压包络 Popovics：`σ = fpc·r·x/(r−1+x^r)`（`x = ε/epsc0`），切线为其解析导数；`σ(epsc0)=fpc`、`initialTangent=Ec0`。
+- 卸载/再加载 Karsan–Jirsa：残余应变 `ε_p = ρ·epsc0`（`η = ε_min/epsc0`；`η<2: ρ=0.145η²+0.13η`，
+  否则 `ρ=0.707(η−2)+0.834`），卸载线斜率 `E_un = σ_min/(ε_min−ε_p)`；`ε_p<ε<0` 间隙 σ=0；
+  再加载沿同一卸载线返回旧峰值，再沿包络更新。
+- 受拉：`ε≤ε_cr=ft/Ec0` 线性 `Ec0·ε`；`ε_cr<ε≤etu` 指数 `ft·beta^((ε−ε_cr)/(etu−ε_cr))`；
+  `ε>etu` 受拉失效（此后受拉恒 0，受压仍可）。受拉卸载/再加载为过原点割线（斜率 `σ_tmax/ε_tmax`）。
+- 压碎（`ε<epscu`）与受拉失效互相独立、均不可逆；`ε==0` 切线按到达方向与历史（见 spec §3.2）。
+- 错误：NaN/Inf → `nonFinite`；正 `fpc/epsc0/epscu`、`epscu≥epsc0`、`Ec0≤0` 或 `≤fpc/epsc0`、`ft<0`、
+  `etu<0`、`beta∉(0,1]` → `badArgs`（OpenSees 3.8 会静默取负正值压缩参数并不做范围校验，差异见 spec §5）。
+- 可用于 `Truss` 与纤维截面 patch/layer；golden `tests/golden/M7_materials_concrete04.json`（7 组 117 点，应力/切线 ≤1e-8）。
+
+## `BoucWen` — Bouc–Wen–Baber–Noori 光滑滞回 + 退化/捏缩（**M7-03**）
+
+```js
+import { BoucWen } from "fea.js";
+const bw = new BoucWen({
+  alpha: 0.02, ko: 1000, n: 1, gamma: 0.5, beta: 0.5,
+  Ao: 1, deltaA: 0.05, deltaNu: 0.02, deltaEta: 0.02,
+});
+```
+
+| 选项 | 约束 | 说明 |
+|---|---|---|
+| `alpha` | `[0, 1)` | 屈服后/初始刚度比（`E_t → alpha·ko` 大应变渐近） |
+| `ko` | `> 0` | 初始弹性刚度（`initialTangent = ko`） |
+| `n` | `> 0` | 光滑过渡指数（越大过渡越尖锐） |
+| `gamma` | 有限（不限符号） | 滞回环形状参数（`β+γ<0 & β−γ>0` 硬化；`β+γ=0` 准线性） |
+| `beta` | 有限（不限符号） | 滞回环形状参数 |
+| `Ao` | `> 0` | `A(0)`（切线/强度控制） |
+| `deltaA` | `≥ 0` | `A` 随滞回耗能退化率 |
+| `deltaNu` | `≥ 0` | 强度退化率 `ν` |
+| `deltaEta` | `≥ 0` | 刚度退化率 `η` |
+
+9 个参数全部必填（无默认值；OpenSees 3.8 同）。getters：`alpha` · `ko` · `n` · `gamma` · `beta` · `Ao` ·
+`deltaA` · `deltaNu` · `deltaEta` · `kind = "BoucWen"`。
+
+**本构要点**（完整离散/切线公式见 spec M7-03 §2）：
+- `F = α·ko·ε + (1−α)·ko·z`；`dz/dε = [A − ν·(β|dε||z|^{n−1}z + γ·dε·|z|^n)]/η`；
+  `A=Ao−δA·e`、`ν=1+δNu·e`、`η=1+δEta·e`，滞回耗能 `e = e_commit + (1−α)·ko·Δε·z`。
+- 每步隐式后向 Euler + Newton（`|Δz|≤1e-8`、最多 20 次；与 OpenSees 3.8 默认一致），切线为隐函数解析微分。
+- 反向/卸载 `sign(Δε·z)` 改变滞回项符号形成光滑环；零增量保持应力、切线按公式重算（`z=0` 为 `ko`）。
+- 错误：缺失参数 → `badArgs`；NaN/Inf → `nonFinite`；`ko≤0`、`n≤0`、`Ao≤0`、`alpha∉[0,1)`、`delta*<0`
+  → `badArgs`（OpenSees 3.8 仅校验参数个数、不做范围校验；其可选 `tol/maxNumIter` 未暴露，固定默认）。
+- 可用于 `Truss` 与纤维截面 patch/layer；golden `tests/golden/M7_materials_boucwen.json`（5 组 94 点，应力/切线 ≤1e-8）。
 
 ## `Concrete01` — 单轴 Kent–Scott–Park 混凝土（**M2-03**）
 

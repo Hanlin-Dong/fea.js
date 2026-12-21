@@ -32,8 +32,8 @@
 //!
 //! ## 支持矩阵（version 1）
 //! - 节点全部字段（coords/mass/fixed/disp/dispCommit/reaction/vel/accel/velCommit/accelCommit）；
-//! - 单轴材料 6 种：`Elastic` `ElasticPP` `Steel01` `Steel02` `Concrete01` `Concrete02`
-//!   （参数 + committed + trial 全部内部字段）；
+//! - 单轴材料 8 种：`Elastic` `ElasticPP` `Steel01` `Steel02` `Concrete01` `Concrete02`
+//!   `Concrete04` `BoucWen`（参数 + committed + trial 全部内部字段）；
 //! - 连续体材料：`ElasticIsotropic`；截面：`FiberSection2D`（相对形心纤维 + 全部材料状态 +
 //!   trial/commit 变形/力/切线）、`ElasticMembranePlateSection`（壳单元内嵌）；
 //! - 单元 12 种：`Truss` `ElasticBeamColumn2D` `ElasticBeamColumn3D` `DispBeamColumn2D`
@@ -66,7 +66,8 @@ use feajs_io::{
     decode_snapshot, encode_snapshot, parse_json, to_json_pretty, SnapshotHeader, SnapshotRecord,
 };
 use feajs_materials::{
-    Concrete01, Concrete02, Elastic, ElasticIsotropic, ElasticPP, FiberSection2D, Steel01, Steel02,
+    BoucWen, Concrete01, Concrete02, Concrete04, Elastic, ElasticIsotropic, ElasticPP,
+    FiberSection2D, Steel01, Steel02,
 };
 
 use crate::session::{NodalLoad, PlainPattern, Session};
@@ -83,6 +84,8 @@ pub const UNIAXIAL_TYPE_NAMES: &[&str] = &[
     "Steel02",
     "Concrete01",
     "Concrete02",
+    "Concrete04",
+    "BoucWen",
 ];
 /// 内置连续体材料类型名（恢复路由表）。
 pub const ND_TYPE_NAMES: &[&str] = &["ElasticIsotropic"];
@@ -676,6 +679,26 @@ pub fn uniaxial_from_state(v: &StateValue) -> Result<Box<dyn UniaxialMaterial>, 
             v.req_f64("lambda")?,
             v.req_f64("ft")?,
             v.req_f64("Ets")?,
+        )?),
+        "Concrete04" => Box::new(Concrete04::new(
+            v.req_f64("fpc")?,
+            v.req_f64("epsc0")?,
+            v.req_f64("epscu")?,
+            v.req_f64("Ec0")?,
+            v.req_f64("ft")?,
+            v.req_f64("etu")?,
+            v.req_f64("beta")?,
+        )?),
+        "BoucWen" => Box::new(BoucWen::new(
+            v.req_f64("alpha")?,
+            v.req_f64("ko")?,
+            v.req_f64("n")?,
+            v.req_f64("gamma")?,
+            v.req_f64("beta")?,
+            v.req_f64("Ao")?,
+            v.req_f64("deltaA")?,
+            v.req_f64("deltaNu")?,
+            v.req_f64("deltaEta")?,
         )?),
         other => {
             return Err(FeaError::bad_args(format!(

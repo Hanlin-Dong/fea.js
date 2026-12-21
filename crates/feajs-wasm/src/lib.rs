@@ -12,12 +12,12 @@ pub mod js_element;
 pub mod js_material;
 
 pub use classes::{
-    Analysis, Brick, Concrete01, Concrete02, ConstantSeries, DisplacementControl, Elastic,
-    ElasticBeamColumn2D, ElasticBeamColumn3D, ElasticIsotropic, ElasticMembranePlateSection,
-    ElasticPP, ElementRef, EnvelopeRecorder, FourNodeQuad, Legendre, Linear, Linear2D, Linear3D,
-    LinearSeries, LoadControl, Lobatto, Model, ModifiedNewton, Newmark, NewtonRaphson, Node,
-    PDelta2D, Path, PlainPattern, Recorder, SSPbrick, SSPquad, ShellMITC4, Steel01, Steel02, Tri31,
-    Trig, Truss, HHT, TRBDF2,
+    Analysis, BoucWen, Brick, Concrete01, Concrete02, Concrete04, ConstantSeries,
+    DisplacementControl, Elastic, ElasticBeamColumn2D, ElasticBeamColumn3D, ElasticIsotropic,
+    ElasticMembranePlateSection, ElasticPP, ElementRef, EnvelopeRecorder, FourNodeQuad, Legendre,
+    Linear, Linear2D, Linear3D, LinearSeries, LoadControl, Lobatto, Model, ModifiedNewton, Newmark,
+    NewtonRaphson, Node, PDelta2D, Path, PlainPattern, Recorder, SSPbrick, SSPquad, ShellMITC4,
+    Steel01, Steel02, Tri31, Trig, Truss, HHT, TRBDF2,
 };
 pub use js_element::{has_plugin_element_js, register_plugin_element};
 pub use js_material::{has_uniaxial_material_js, register_uniaxial_material};

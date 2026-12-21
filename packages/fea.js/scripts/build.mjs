@@ -12,7 +12,7 @@
 // M5: 绑定复核 — node 入口补同构 `init()`（异步 no-op），d.ts 补 `init` 声明（浏览器入口加载 wasm）。
 // M6-03: WASM 插件运行时 `loadWasmPlugin(source, opts)`（uniaxial + element）、`addElement` 插件分派、
 //        d.ts `PluginElement` / `WasmPluginInfo`。
-// M7: `ArcLength` / `MinUnbalDispNorm` 静力积分器 + `Model.eigen()` 特征值/模态。
+// M7: `ArcLength` / `MinUnbalDispNorm` 静力积分器 + `Model.eigen()` 特征值/模态；M7-03: `BoucWen` / `Concrete04`。
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -828,7 +828,7 @@ __registerFacadeClasses();
 export const init = async () => {};
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, ArcLength, MinUnbalDispNorm, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version, registerUniaxialMaterial } = wasm;
+export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Concrete04, BoucWen, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, ArcLength, MinUnbalDispNorm, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version, registerUniaxialMaterial } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
 `,
 );
@@ -847,7 +847,7 @@ export async function init(...args) {
 }
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, ArcLength, MinUnbalDispNorm, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version, registerUniaxialMaterial } = wasm;
+export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Concrete04, BoucWen, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, ArcLength, MinUnbalDispNorm, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version, registerUniaxialMaterial } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
 `,
 );
@@ -1030,13 +1030,37 @@ export declare class Concrete02 {
   readonly Ets: number;
   readonly kind: "Concrete02";
 }
+export declare class Concrete04 {
+  constructor(opts: { fpc: number; epsc0: number; epscu: number; Ec0: number; ft?: number; etu?: number; beta?: number });
+  readonly fpc: number;
+  readonly epsc0: number;
+  readonly epscu: number;
+  readonly Ec0: number;
+  readonly ft: number;
+  readonly etu: number;
+  readonly beta: number;
+  readonly kind: "Concrete04";
+}
+export declare class BoucWen {
+  constructor(opts: { alpha: number; ko: number; n: number; gamma: number; beta: number; Ao: number; deltaA: number; deltaNu: number; deltaEta: number });
+  readonly alpha: number;
+  readonly ko: number;
+  readonly n: number;
+  readonly gamma: number;
+  readonly beta: number;
+  readonly Ao: number;
+  readonly deltaA: number;
+  readonly deltaNu: number;
+  readonly deltaEta: number;
+  readonly kind: "BoucWen";
+}
 /** 自定义 JS 单轴材料规格（registerUniaxialMaterial 注册的 kind + 数值/其它参数）。 */
 export interface CustomUniaxialMaterial {
   kind: string;
   [key: string]: any;
 }
 /** 可传给 Truss / RectPatch / StraightLayer / CircPatch 的单轴材料规格。 */
-export type UniaxialMaterialSpec = Elastic | Steel01 | Steel02 | ElasticPP | Concrete01 | Concrete02 | CustomUniaxialMaterial;
+export type UniaxialMaterialSpec = Elastic | Steel01 | Steel02 | ElasticPP | Concrete01 | Concrete02 | Concrete04 | BoucWen | CustomUniaxialMaterial;
 export declare class RectPatch {
   constructor(opts: { yI: number; zI: number; yJ: number; zJ: number; ny: number; nz: number; material: UniaxialMaterialSpec });
   readonly kind: "RectPatch";

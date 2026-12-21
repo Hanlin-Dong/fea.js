@@ -22,10 +22,10 @@ use feajs_core::{
     Params, Path as CorePath, TimeSeries, Trig as CoreTrig, UniaxialMaterial,
 };
 use feajs_materials::{
-    circ_patch_fibers, rect_patch_fibers, straight_layer_fibers, Concrete01 as CoreConcrete01,
-    Concrete02 as CoreConcrete02, Elastic as CoreElastic, ElasticIsotropic as CoreElasticIsotropic,
-    ElasticPP as CoreElasticPP, FiberInput, FiberSection2D, Steel01 as CoreSteel01,
-    Steel02 as CoreSteel02,
+    circ_patch_fibers, rect_patch_fibers, straight_layer_fibers, BoucWen as CoreBoucWen,
+    Concrete01 as CoreConcrete01, Concrete02 as CoreConcrete02, Concrete04 as CoreConcrete04,
+    Elastic as CoreElastic, ElasticIsotropic as CoreElasticIsotropic, ElasticPP as CoreElasticPP,
+    FiberInput, FiberSection2D, Steel01 as CoreSteel01, Steel02 as CoreSteel02,
 };
 use feajs_numerics::SolverKind;
 use wasm_bindgen::prelude::*;
@@ -1666,7 +1666,7 @@ impl MatSpec {
             .and_then(|k| k.as_string())
             .ok_or_else(|| {
                 FeaError::bad_args(
-                    "material: expected Elastic / Steel01 / Steel02 / Concrete01 / Concrete02 / ElasticPP",
+                    "material: expected Elastic / Steel01 / Steel02 / Concrete01 / Concrete02 / Concrete04 / BoucWen / ElasticPP",
                 )
             })?;
         let params: Params = match kind.as_str() {
@@ -1741,6 +1741,50 @@ impl MatSpec {
                 }
                 p
             }
+            "Concrete04" => {
+                let fpc = get_f64(v, "fpc")?;
+                let epsc0 = get_f64(v, "epsc0")?;
+                let epscu = get_f64(v, "epscu")?;
+                let ec0 = get_f64(v, "Ec0")?;
+                let mut p = params_from_pairs(&[
+                    ("fpc", fpc),
+                    ("epsc0", epsc0),
+                    ("epscu", epscu),
+                    ("Ec0", ec0),
+                ]);
+                if let Some(ft) = opt_f64(v, "ft")? {
+                    p.insert("ft".to_string(), ft);
+                }
+                if let Some(etu) = opt_f64(v, "etu")? {
+                    p.insert("etu".to_string(), etu);
+                }
+                if let Some(beta) = opt_f64(v, "beta")? {
+                    p.insert("beta".to_string(), beta);
+                }
+                p
+            }
+            "BoucWen" => {
+                let alpha = get_f64(v, "alpha")?;
+                let ko = get_f64(v, "ko")?;
+                let n = get_f64(v, "n")?;
+                let gamma = get_f64(v, "gamma")?;
+                let beta = get_f64(v, "beta")?;
+                let ao = get_f64(v, "Ao")?;
+                let delta_a = get_f64(v, "deltaA")?;
+                let delta_nu = get_f64(v, "deltaNu")?;
+                let delta_eta = get_f64(v, "deltaEta")?;
+                params_from_pairs(&[
+                    ("alpha", alpha),
+                    ("ko", ko),
+                    ("n", n),
+                    ("gamma", gamma),
+                    ("beta", beta),
+                    ("Ao", ao),
+                    ("deltaA", delta_a),
+                    ("deltaNu", delta_nu),
+                    ("deltaEta", delta_eta),
+                ])
+            }
             other => {
                 if crate::js_material::has_js_material(other) {
                     return Ok(MatSpec::Custom {
@@ -1749,7 +1793,7 @@ impl MatSpec {
                     });
                 }
                 return Err(FeaError::bad_args(format!(
-                    "material: unsupported kind {other:?} (expected Elastic / Steel01 / Steel02 / Concrete01 / Concrete02 / ElasticPP)"
+                    "material: unsupported kind {other:?} (expected Elastic / Steel01 / Steel02 / Concrete01 / Concrete02 / Concrete04 / BoucWen / ElasticPP)"
                 )));
             }
         };
@@ -3670,6 +3714,187 @@ impl Concrete02 {
     #[wasm_bindgen(getter)]
     pub fn kind(&self) -> String {
         "Concrete02".to_string()
+    }
+}
+
+/// `new Concrete04({ fpc, epsc0, epscu, Ec0, ft?, etu?, beta? })` — Popovics 混凝土 + Karsan–Jirsa 卸载退化 + 指数受拉软化（M7-03）。
+/// 缺省 `ft=0`、`etu=0`、`beta=0.1`；仅给 `ft` 未给 `etu` 时按 OpenSees 3.8.0 5 参数解析忽略受拉。
+#[wasm_bindgen]
+pub struct Concrete04 {
+    fpc: f64,
+    epsc0: f64,
+    epscu: f64,
+    ec0: f64,
+    ft: f64,
+    etu: f64,
+    beta: f64,
+}
+
+#[wasm_bindgen]
+impl Concrete04 {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<Concrete04, JsValue> {
+        let fpc = get_f64(&opts, "fpc").map_err(to_js_err)?;
+        let epsc0 = get_f64(&opts, "epsc0").map_err(to_js_err)?;
+        let epscu = get_f64(&opts, "epscu").map_err(to_js_err)?;
+        let ec0 = get_f64(&opts, "Ec0").map_err(to_js_err)?;
+        let ft_opt = opt_f64(&opts, "ft").map_err(to_js_err)?;
+        let etu_opt = opt_f64(&opts, "etu").map_err(to_js_err)?;
+        let beta = opt_f64(&opts, "beta").map_err(to_js_err)?.unwrap_or(0.1);
+        let (ft, etu) = if ft_opt.is_some() && etu_opt.is_none() {
+            (0.0, 0.0)
+        } else {
+            (ft_opt.unwrap_or(0.0), etu_opt.unwrap_or(0.0))
+        };
+        CoreConcrete04::new(fpc, epsc0, epscu, ec0, ft, etu, beta).map_err(to_js_err)?;
+        Ok(Concrete04 {
+            fpc,
+            epsc0,
+            epscu,
+            ec0,
+            ft,
+            etu,
+            beta,
+        })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn fpc(&self) -> f64 {
+        self.fpc
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn epsc0(&self) -> f64 {
+        self.epsc0
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn epscu(&self) -> f64 {
+        self.epscu
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn Ec0(&self) -> f64 {
+        self.ec0
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn ft(&self) -> f64 {
+        self.ft
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn etu(&self) -> f64 {
+        self.etu
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn beta(&self) -> f64 {
+        self.beta
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "Concrete04".to_string()
+    }
+}
+
+/// `new BoucWen({ alpha, ko, n, gamma, beta, Ao, deltaA, deltaNu, deltaEta })` — Bouc–Wen–Baber–Noori 光滑滞回（M7-03）。
+/// 9 个参数全部必填（OpenSees 3.8.0 同）。
+#[wasm_bindgen]
+pub struct BoucWen {
+    alpha: f64,
+    ko: f64,
+    n: f64,
+    gamma: f64,
+    beta: f64,
+    ao: f64,
+    delta_a: f64,
+    delta_nu: f64,
+    delta_eta: f64,
+}
+
+#[wasm_bindgen]
+impl BoucWen {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<BoucWen, JsValue> {
+        let alpha = get_f64(&opts, "alpha").map_err(to_js_err)?;
+        let ko = get_f64(&opts, "ko").map_err(to_js_err)?;
+        let n = get_f64(&opts, "n").map_err(to_js_err)?;
+        let gamma = get_f64(&opts, "gamma").map_err(to_js_err)?;
+        let beta = get_f64(&opts, "beta").map_err(to_js_err)?;
+        let ao = get_f64(&opts, "Ao").map_err(to_js_err)?;
+        let delta_a = get_f64(&opts, "deltaA").map_err(to_js_err)?;
+        let delta_nu = get_f64(&opts, "deltaNu").map_err(to_js_err)?;
+        let delta_eta = get_f64(&opts, "deltaEta").map_err(to_js_err)?;
+        CoreBoucWen::new(alpha, ko, n, gamma, beta, ao, delta_a, delta_nu, delta_eta)
+            .map_err(to_js_err)?;
+        Ok(BoucWen {
+            alpha,
+            ko,
+            n,
+            gamma,
+            beta,
+            ao,
+            delta_a,
+            delta_nu,
+            delta_eta,
+        })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn alpha(&self) -> f64 {
+        self.alpha
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn ko(&self) -> f64 {
+        self.ko
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn n(&self) -> f64 {
+        self.n
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn gamma(&self) -> f64 {
+        self.gamma
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn beta(&self) -> f64 {
+        self.beta
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn Ao(&self) -> f64 {
+        self.ao
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn deltaA(&self) -> f64 {
+        self.delta_a
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn deltaNu(&self) -> f64 {
+        self.delta_nu
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn deltaEta(&self) -> f64 {
+        self.delta_eta
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "BoucWen".to_string()
     }
 }
 

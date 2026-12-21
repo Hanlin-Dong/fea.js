@@ -59,6 +59,8 @@ dof 名字（按 `ndm`/`ndf`）：`"ux" "uy" "uz" "rx" "ry" "rz"`（1-based 索�
 | `Steel02` | `{ fy, E, b, R0, cR1, cR2 }` |
 | `Concrete01` | `{ fpc, epsc0, fpcu, epsU }` |
 | `Concrete02` | `{ fpc, epsc0, fpcu, epsU, lam, ft, Ets }` |
+| `Concrete04` | `{ fpc, epsc0, epscu, Ec0, ft?, etu?, beta? }` |
+| `BoucWen` | `{ alpha, ko, n, gamma, beta, Ao, deltaA, deltaNu, deltaEta }` |
 | `Hysteretic` | `{ pinchX, pinchY, damage1, damage2, beta, envelopes }` |
 | `Parallel` / `Series` | `{ materials: [...] }` |
 

@@ -10,7 +10,7 @@
 //! - 时程：Newmark + Rayleigh 4 项（含 `rayleigh_k0` 缓存）与 TRBDF2（奇偶/历史）中断续算；
 //! - M4 线性：FourNodeQuad + eleLoad（bodyForce/surfaceLoad）+ PlainPattern(Linear) + `loadConst`、
 //!   ShellMITC4 + ElasticMembranePlateSection + rigidDiaphragm、Brick + ElasticIsotropic；
-//! - 全部 12 种内置单元、6 种内置单轴材料、4 种时间序列的往返；
+//! - 全部 12 种内置单元、8 种内置单轴材料、4 种时间序列的往返；
 //! - 不支持项：recorders / envelopes / uniformExcitation / 自定义材料；空模型与单节点边界；
 //! - `save_binary/load_binary` 文件便捷方法与错误码。
 
@@ -20,8 +20,8 @@ use feajs_api::{
 };
 use feajs_core::{ElemCtx, FeaError, UniaxialMaterial};
 use feajs_materials::{
-    rect_patch_fibers, straight_layer_fibers, Concrete01, Concrete02, Elastic, ElasticIsotropic,
-    ElasticPP, FiberSection2D, Steel01, Steel02,
+    rect_patch_fibers, straight_layer_fibers, BoucWen, Concrete01, Concrete02, Concrete04, Elastic,
+    ElasticIsotropic, ElasticPP, FiberSection2D, Steel01, Steel02,
 };
 use feajs_numerics::SolverKind;
 
@@ -1129,7 +1129,7 @@ fn m4_brick_elastic_isotropic_eleload_restore() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. 全部 12 种内置单元 / 6 种内置材料 / 4 种时间序列
+// 6. 全部 12 种内置单元 / 8 种内置材料 / 4 种时间序列
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1417,6 +1417,16 @@ fn all_builtin_uniaxial_materials_roundtrip_and_continue() {
             "Concrete02",
             Box::new(Concrete02::new(-4.0, -0.002, -0.5, -0.02, 0.1, 0.4, 200.0).unwrap()),
             -1.5,
+        ),
+        (
+            "Concrete04",
+            Box::new(Concrete04::new(-4.0, -0.002, -0.02, 4000.0, 0.4, 0.001, 0.5).unwrap()),
+            -1.0,
+        ),
+        (
+            "BoucWen",
+            Box::new(BoucWen::new(0.02, 1000.0, 1.0, 0.5, 0.5, 1.0, 0.02, 0.01, 0.01).unwrap()),
+            1.0,
         ),
     ];
     let mut dmax = 0.0f64;
