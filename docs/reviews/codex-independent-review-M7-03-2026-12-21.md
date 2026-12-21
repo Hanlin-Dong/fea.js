@@ -51,4 +51,4 @@
 - `cargo fmt --all -- --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓ · `cargo test --workspace` **416 passed / 0 failed / 2 ignored** · `pnpm test` **32 files / 215 tests** · examples **30/30** · `pnpm docs:build` ✓ · `site/` 无 `codex`/`审查`/`M[0-9]-`。
 - 宿主 release wasm raw **1,380,581 B** / gzip-9 **479,837 B**（预算 1,572,864 / 512,000 B）；`pnpm --filter feajs-web build` + `test:e2e` **11 passed**（2.5 min）。
 - 探针实跑：`probe_boucwen.py`（`Ao=2` initial tangent=1700、`setStrain(0)=1000`；`n=10` 多根 `σ=-850.853987, Et=377.670912`；极端 `n=0.5, ε=1000` OpenSees 告警返回最后值 vs fea.js `convergence` 错误+回滚）与 `probe_concrete04.py`（峰前卸载 `Ec0` 截断：`-0.001 → σ=-3.2, Et=1920`；`-0.0005 → σ=-1.2, Et=4000`；零增量保持状态）均 OK。
-- 审查报告入库 `docs/reviews/codex-independent-review-M7-03-2026-12-21.md`；审查修订提交紧随 `66157e2`（见 `git log`）。
+- 审查报告入库 `docs/reviews/codex-independent-review-M7-03-2026-12-21.md`；审查修订提交 `fb32cea`（`M7-03 审查修订`，紧随 `66157e2`）。
