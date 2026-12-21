@@ -16,7 +16,8 @@
 //!   E_t = (fpc/epsc0)·r·(r-1)·(1 - x^r) / (r - 1 + x^r)^2
 //! 受压卸载/再加载（Karsan–Jirsa）：
 //!   η = ε_min/epsc0；η<2: ρ=0.145η²+0.13η，η≥2: ρ=0.707(η-2)+0.834
-//!   ε_p = ρ·epsc0，E_un = σ_min/(ε_min - ε_p)
+//!   ε_p = ρ·epsc0，E_un = min(σ_min/(ε_min - ε_p), Ec0)
+//!   若 E_un 被 Ec0 截断（峰前早期卸载），有效 ε_p = ε_min - σ_min/Ec0
 //!   线性段 ε_min ≥ ε ≤ ε_p：σ = E_un(ε - ε_p)；ε_p < ε < 0 间隙 σ=0
 //! 受拉包络（ε > 0）：
 //!   ε_cr = ft/Ec0；ε ≤ ε_cr: σ = Ec0·ε；ε_cr < ε ≤ etu:
@@ -25,7 +26,8 @@
 //! ```
 //! 额外规则（OpenSees 3.8.0 黑盒实测）：`ε < epscu` 触发压碎（此后受压恒 0，受拉仍可用）；
 //! `ε > etu` 触发受拉失效（此后受拉恒 0，受压仍可用）；仅 `ft>0` 时启用受拉（`ft=0` 不置失效）；
-//! `ε == 0` 的切线按进入方向与历史状态取（见 `set_trial_strain`）；零增量保持 committed 状态。
+//! `ε == 0` 的切线按进入方向与历史状态取（见 `set_trial_strain`）；零增量按 OpenSees 的
+//! `|Δε| < DBL_EPSILON`（= `f64::EPSILON`）判定：保持 committed 状态与 trial 应变/切线。
 //! 注意 OpenSees 3.8.0 会把正的 `fpc/epsc0/epscu` 静默取负、且不做值域校验；fea.js 按上述
 //! 物理域以 `bad_args` 拒绝（差异见 `docs/specs/M7-03-*.md`）。
 //!
@@ -229,11 +231,14 @@ impl UniaxialMaterial for Concrete04 {
         if !rate.is_finite() {
             return Err(FeaError::NonFinite(format!("Concrete04: rate = {rate}")));
         }
-        self.t = self.c.clone();
-        self.t.strain = strain;
-        if strain == self.c.strain {
+        // OpenSees 用 `|Δε| < DBL_EPSILON` 判定零增量（Rust `f64::EPSILON` 与 C `DBL_EPSILON`
+        // 同为 2.220446049250313e-16）：保持 committed 状态，trial 应变/切线不更新。
+        if (strain - self.c.strain).abs() < f64::EPSILON {
+            self.t = self.c.clone();
             return Ok(());
         }
+        self.t = self.c.clone();
+        self.t.strain = strain;
         if strain > 0.0 {
             if self.c.tfailed || self.ft <= 0.0 {
                 self.t.stress = 0.0;
@@ -277,7 +282,16 @@ impl UniaxialMaterial for Concrete04 {
                     self.t.tangent = tan;
                     self.t.min_strain = strain;
                     self.t.min_stress = sig;
-                    self.t.eps_p = self.eps_p_of(strain);
+                    // 卸载线刚度上限 Ec0：Karsan–Jirsa 的 ε_p 在峰前早期卸载时会使
+                    // σ_min/(ε_min−ε_p) > Ec0；此时封顶 E_un = Ec0 并同步有效
+                    // ε_p = ε_min − σ_min/Ec0（之后卸载/再加载斜率由 (min_stress,
+                    // min_strain, eps_p) 推出即为 Ec0）。
+                    let mut eps_p = self.eps_p_of(strain);
+                    let e_un = sig / (strain - eps_p);
+                    if e_un > self.ec0 {
+                        eps_p = strain - sig / self.ec0;
+                    }
+                    self.t.eps_p = eps_p;
                 }
             } else if strain < self.c.eps_p {
                 let slope = self.c.min_stress / (self.c.min_strain - self.c.eps_p);
@@ -554,6 +568,74 @@ mod tests {
             assert!((gs - s).abs() < 1e-7, "reload({e}) sig={gs} vs {s}");
             assert!((gt - t).abs() < 1e-4, "reload({e}) tan={gt} vs {t}");
         }
+    }
+
+    #[test]
+    fn prepeak_unloading_caps_slope_at_ec0() {
+        // 峰前早期卸载：Karsan–Jirsa 的 ε_p 在峰前使 E_un = σ_min/(ε_min−ε_p) > Ec0；
+        // OpenSees 取 min(E_un, Ec0) 并同步有效 ε_p = ε_min − σ_min/Ec0。
+        // 数值为 OpenSeesPy 3.8.0 实测（0→-0.001→-0.0005 时 σ=-1.2, E_t=4000）。
+        let mut m = mat();
+        for (e, s, t) in [
+            (0.0, 0.0, 4000.0),
+            (-0.001, -3.2, 1920.0),
+            (-0.0005, -1.2000000000000002, 4000.0),
+            (-0.00025, -0.2000000000000001, 4000.0),
+            (-0.0001, 0.0, 0.0),
+            (0.0, 0.0, 4000.0),
+            (-0.0003, -0.39999999999999997, 4000.0),
+            (-0.001, -3.2, 1920.0),
+            (-0.0015, -3.84, 716.8),
+            (-0.0005, -0.47711001642036144, 3362.8899835796383),
+        ] {
+            let (gs, gt) = drive(&mut m, e);
+            assert!((gs - s).abs() < 1e-9, "prepeak({e}) sig={gs} vs {s}");
+            assert!((gt - t).abs() < 1e-6, "prepeak({e}) tan={gt} vs {t}");
+        }
+        // 不同 Ec0 的峰前卸载同样封顶（OpenSeesPy 3.8.0 实测）
+        let mut m = Concrete04::new(-4.0, -0.002, -0.02, 3000.0, 0.4, 0.001, 0.5).unwrap();
+        for (e, s, t) in [
+            (0.0, 0.0, 3000.0),
+            (-0.0003, -0.8984838085730329, 2979.8096569342533),
+            (-0.001, -2.823529411764706, 2325.2595155709346),
+            (-0.0006, -1.6235294117647057, 3000.0),
+            (-0.0002, -0.42352941176470593, 3000.0),
+            (0.0, 0.0, 3000.0),
+            (-0.002, -4.0, 0.0),
+            (-0.0005, 0.0, 0.0),
+            (-0.0012, -1.7931034482758614, 2758.6206896551726),
+            (-0.0004, 0.0, 0.0),
+            (0.0, 0.0, 3000.0),
+        ] {
+            let (gs, gt) = drive(&mut m, e);
+            assert!((gs - s).abs() < 1e-9, "Ec3000({e}) sig={gs} vs {s}");
+            assert!((gt - t).abs() < 1e-6, "Ec3000({e}) tan={gt} vs {t}");
+        }
+    }
+
+    #[test]
+    fn zero_increment_threshold_matches_dbl_epsilon() {
+        // Rust f64::EPSILON == C DBL_EPSILON = 2.220446049250313e-16
+        assert_eq!(f64::EPSILON, 2.220446049250313e-16);
+        let mut m = mat();
+        let (s0, t0) = drive(&mut m, -0.001);
+        // |Δε| < f64::EPSILON：OpenSees 保持状态，trial 应变也不更新（实测 getStrain=-0.001）
+        let tiny: f64 = -0.001 + 1e-17;
+        assert!(tiny != -0.001 && (tiny - (-0.001f64)).abs() < f64::EPSILON);
+        m.set_trial_strain(tiny, 0.0).unwrap();
+        assert_eq!(m.strain(), -0.001);
+        assert_eq!(m.stress(), s0);
+        assert_eq!(m.tangent(), t0);
+        // |Δε| 刚超过阈值：按卸载线更新（峰前封顶斜率 Ec0）
+        let just_above: f64 = -0.001 + 1e-15;
+        assert!((just_above - (-0.001f64)).abs() > f64::EPSILON);
+        m.set_trial_strain(just_above, 0.0).unwrap();
+        assert!(
+            (m.stress() - s0).abs() > 1e-12,
+            "expected unloading update, got {}",
+            m.stress()
+        );
+        assert_eq!(m.tangent(), 4000.0);
     }
 
     #[test]

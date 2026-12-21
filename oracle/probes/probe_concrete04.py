@@ -14,12 +14,14 @@
   2. 受压包络 Popovics：`r=Ec0/(Ec0-fpc/epsc0)`，
      `σ=fpc·r·x/(r-1+x^r)`，`E_t=(fpc/epsc0)·r(r-1)(1-x^r)/(r-1+x^r)^2`（x=ε/epsc0）。
      卸载/再加载 Karsan–Jirsa：`εp=ρ·epsc0`（ρ=0.145η²+0.13η，η<2；否则 0.707(η-2)+0.834），
-     线性卸载斜率 `E_un=σ_min/(ε_min-εp)`（εp<ε<0 间隙应力 0）。
+     线性卸载斜率 `E_un=min(σ_min/(ε_min-εp), Ec0)`；若被 Ec0 截断（峰前早期卸载）则
+     有效 `εp=ε_min−σ_min/Ec0`（`0→-0.001→-0.0005`: σ=-1.2, E_t=4000）；εp<ε<0 间隙应力 0。
   3. 受拉：ε≤εcr=ft/Ec0 线性 `Ec0·ε`；εcr<ε≤etu 指数 `ft·beta^((ε-εcr)/(etu-εcr))`；
      ε>etu 受拉失效（此后受拉恒 0）；受拉卸载/再加载为过原点割线（斜率 σ_tmax/ε_tmax）。
      受压 ε<epscu 压碎（此后受压恒 0，受拉仍可用）；压碎/受拉失效互相独立。
   4. `setStrain` 的 `rate` 不参与（0/1/1000 逐位一致）；fresh `getTangent()` = Ec0。
-  5. ε==0 的切线由进入方向与历史决定（从正侧/负侧规则见 spec M7-03 §3.4；零增量保持 committed）。
+  5. ε==0 的切线由进入方向与历史决定（从正侧/负侧规则见 spec M7-03 §3.2；零增量
+     `|Δε| < DBL_EPSILON` 保持 committed 状态与 trial 应变/切线）。
 """
 import importlib.util
 import json
@@ -132,6 +134,30 @@ def main() -> int:
     assert ops.getTangent() == 4000.0
     print(f"rate-independent (0/1/1000 identical): {results[0][0]:.15g} / {results[0][1]:.15g}")
     print("fresh tangent = Ec0 = 4000.0")
+
+    # 峰前早期卸载：E_un 被 Ec0 截断并重算有效 ε_p（OpenSees 实测 σ=-1.2, E_t=4000）
+    ops.wipe()
+    ops.uniaxialMaterial("Concrete04", 1, -4.0, -0.002, -0.02, 4000.0, 0.4, 0.001, 0.5)
+    ops.testUniaxialMaterial(1)
+    ops.setStrain(0.0, 0.0)
+    ops.setStrain(-0.001, 0.0)
+    s_pre, t_pre = ops.getStress(), ops.getTangent()
+    ops.setStrain(-0.0005, 0.0)
+    s_un, t_un = ops.getStress(), ops.getTangent()
+    assert abs(s_pre + 3.2) < 1e-12 and abs(s_un + 1.2) < 1e-12 and t_un == 4000.0, (s_pre, s_un, t_un)
+    print(
+        f"prepeak unload Ec0 cap: -0.001 -> sig={s_pre:.12g} tan={t_pre:.6f}; "
+        f"-0.0005 -> sig={s_un:.12g} tan={t_un:.6f}"
+    )
+
+    # 零增量阈值 DBL_EPSILON：|Δε|=1e-17 保持状态（getStrain 不更新）
+    ops.wipe()
+    ops.uniaxialMaterial("Concrete04", 1, -4.0, -0.002, -0.02, 4000.0, 0.4, 0.001, 0.5)
+    ops.testUniaxialMaterial(1)
+    ops.setStrain(-0.001, 0.0)
+    ops.setStrain(-0.001 + 1e-17, 0.0)
+    assert ops.getStrain() == -0.001 and ops.getStress() == -3.2 and ops.getTangent() == 1920.0
+    print("zero increment |deps|<DBL_EPSILON: state kept (getStrain=-0.001, sig=-3.2, tan=1920)")
     print("probe_concrete04: OK")
     return 0
 

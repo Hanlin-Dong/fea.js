@@ -180,10 +180,12 @@ new Concrete04({ fpc: -4, epsc0: -0.002, epscu: -0.02, Ec0: 4000 });  // ft=0, e
 
 本构要点：
 - 受压：Popovics 包络 `σ = fpc·r·x/(r−1+x^r)`（`x=ε/epsc0`、`r=Ec0/(Ec0−fpc/epsc0)`）；`initialTangent=Ec0`。
-- 卸载/再加载：Karsan–Jirsa 线性规则（残余应变 `ε_p` + 卸载斜率 `E_un`；`ε_p<ε<0` 间隙应力 0）。
+- 卸载/再加载：Karsan–Jirsa 线性规则（残余应变 `ε_p` + 卸载斜率 `E_un = min(σ_min/(ε_min−ε_p), Ec0)`；
+  峰前被 `Ec0` 截断时有效 `ε_p = ε_min − σ_min/Ec0`；`ε_p<ε<0` 间隙应力 0）。
 - 受拉：`ε≤ε_cr=ft/Ec0` 线性；`ε_cr<ε≤etu` 指数软化 `ft·beta^((ε−ε_cr)/(etu−ε_cr))`；`ε>etu` 受拉失效
   （此后受拉恒 0，受压仍可）；受拉卸载/再加载为过原点割线。
-- 压碎（`ε<epscu`）与受拉失效互相独立、不可逆；`ε==0` 切线按到达方向与历史。
+- 压碎（`ε<epscu`）与受拉失效互相独立、不可逆；`ε==0` 切线按到达方向与历史；
+  `|Δε| < f64::EPSILON` 视为零增量（保持 committed 状态）。
 - 错误：NaN/Inf → `nonFinite`；正 `fpc/epsc0/epscu`、`epscu≥epsc0`、`Ec0≤0` 或 `≤fpc/epsc0`、`ft<0`、
   `etu<0`、`beta∉(0,1]` → `badArgs`。
 
@@ -201,7 +203,7 @@ const bw = new BoucWen({
 | 选项 | 约束 | 说明 |
 |---|---|---|
 | `alpha` | `[0, 1)` | 屈服后/初始刚度比 |
-| `ko` | `> 0` | 初始弹性刚度（`initialTangent = ko`） |
+| `ko` | `> 0` | 初始弹性刚度（`initialTangent = α·ko + (1−α)·ko·Ao`） |
 | `n` | `> 0` | 光滑过渡指数 |
 | `gamma` | 有限 | 滞回环形状参数（不限制符号） |
 | `beta` | 有限 | 滞回环形状参数（不限制符号） |
@@ -212,8 +214,10 @@ const bw = new BoucWen({
 
 9 个参数全部必填。本构：`F = α·ko·ε + (1−α)·ko·z`，
 `dz/dε = [A − ν(β|dε||z|^{n−1}z + γ·dε·|z|^n)]/η`，`A=Ao−δA·e`、`ν=1+δNu·e`、`η=1+δEta·e`
-（`e` 滞回耗能）；每步隐式后向 Euler + Newton（`|Δz|≤1e-8`、最多 20 次），切线为隐函数解析微分。
-零增量保持应力、切线按公式重算（`z=0` 为 `ko`）。缺失参数 / 越界 / 非有限 → `badArgs` / `nonFinite`。
+（`e` 滞回耗能）；每步隐式后向 Euler + Newton（每步固定从 `z=0.01` 起算，`|Δz|≤1e-8`、最多 20 次），切线为隐函数解析微分。
+初始切线 `α·ko + (1−α)·ko·Ao`（`setTrialStrain(0)` 后因 `z=0` 为 `ko`）。零增量保持应力、切线按公式重算（`z=0` 为 `ko`）。
+未收敛/奇异 → `FeaError("convergence")`，非有限 → `FeaError("nonFinite")`，并回滚 trial 到 committed 状态。
+缺失参数 / 越界 / 非有限 → `badArgs` / `nonFinite`。
 
 getters：`alpha` · `ko` · `n` · `gamma` · `beta` · `Ao` · `deltaA` · `deltaNu` · `deltaEta` · `kind = "BoucWen"`。
 

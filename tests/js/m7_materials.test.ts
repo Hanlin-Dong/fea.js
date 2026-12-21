@@ -76,11 +76,13 @@ function checkGolden(file: any, kind: "BoucWen" | "Concrete04") {
     for (let i = 1; i < pts.length; i++) {
       const [e, sw] = pts[i];
       const du = e - prev;
-      const an = m.analysis("static", {
-        integrator: new DisplacementControl({ node: n2, dof: "ux", step: du }),
-        algorithm: newton(),
-      });
-      an.run(1);
+      if (du !== 0) {
+        const an = m.analysis("static", {
+          integrator: new DisplacementControl({ node: n2, dof: "ux", step: du }),
+          algorithm: newton(),
+        });
+        an.run(1);
+      }
       const u = n2.disp()[0];
       expect(Math.abs(u - e), `${kind}/${proto.name} pt ${i}: u ${u} vs ${e}`).toBeLessThan(1e-9);
       const s = el.axialForce();
@@ -100,8 +102,44 @@ function checkGolden(file: any, kind: "BoucWen" | "Concrete04") {
 describe("M7-03 · BoucWen (Bouc–Wen–Baber–Noori smooth hysteresis + degradation)", () => {
   it("truss displacement-control golden path matches OpenSees 3.8 (stress at every point)", () => {
     const { points, maxStressDiff } = checkGolden(goldenBw, "BoucWen");
-    expect(points).toBe(28 + 16 + 21 + 17 + 12 - 5);
+    expect(points).toBe(28 + 16 + 21 + 17 + 12 + 7 + 7 + 6 - 8);
     expect(maxStressDiff).toBeLessThan(1e-7);
+  });
+
+  it("Ao != 1: initial tangent in snapshot, setTrialStrain(0) -> ko, fromJSON roundtrip", () => {
+    const matOf = (m: any) => JSON.parse(m.toJSON()).elements[0].material;
+    for (const [ao, alpha, expected] of [
+      [0.01, 0, 10],
+      [0.01, 0.02, 29.8],
+      [2, 0, 2000],
+      [2, 0.02, 1980],
+      [2, 0.3, 1700],
+    ] as const) {
+      const m = new Model({ ndm: 2, ndf: 2 });
+      const n1 = m.addNode(1, 0, 0);
+      const n2 = m.addNode(2, 1, 0);
+      n1.fix("all");
+      n2.fix("all");
+      m.addElement(
+        new Truss({
+          i: n1,
+          j: n2,
+          A: 1,
+          material: new BoucWen({ alpha, ko: 1000, n: 1, gamma: 0.5, beta: 0.5, Ao: ao, deltaA: 0, deltaNu: 0, deltaEta: 0 }),
+        }),
+      );
+      const before = matOf(m);
+      expect(before.state.commit.tangent).toBeCloseTo(expected, 9);
+      expect(before.state.trial.tangent).toBeCloseTo(expected, 9);
+      // 零外力静力步：u=0 → setTrialStrain(0) → z=0 → tangent = ko = 1000
+      m.plainPattern();
+      m.analysis("static", { algorithm: newton() }).run(1);
+      const after = matOf(m);
+      expect(after.state.trial.tangent).toBe(1000);
+      expect(after.state.commit.tangent).toBe(1000);
+      const r = Model.fromJSON(m.toJSON());
+      expect(matOf(r).state.commit.tangent).toBe(1000);
+    }
   });
 
   it("constructor, getters, validation and defaults", () => {
@@ -160,8 +198,31 @@ describe("M7-03 · BoucWen (Bouc–Wen–Baber–Noori smooth hysteresis + degra
 describe("M7-03 · Concrete04 (Popovics + Karsan–Jirsa + exponential tension)", () => {
   it("truss displacement-control golden path matches OpenSees 3.8 (stress at every point)", () => {
     const { points, maxStressDiff } = checkGolden(goldenC04, "Concrete04");
-    expect(points).toBe(42 + 16 + 7 + 13 + 17 + 9 + 13 - 7);
+    expect(points).toBe(42 + 16 + 7 + 13 + 17 + 9 + 13 + 10 + 11 - 9);
     expect(maxStressDiff).toBeLessThan(1e-7);
+  });
+
+  it("prepeak unloading caps tangent at Ec0 (M1): -0.001 -> -0.0005 gives sigma=-1.2, tangent=4000", () => {
+    const { m, n2, el } = buildTruss(
+      new Concrete04({ fpc: -4, epsc0: -0.002, epscu: -0.02, Ec0: 4000, ft: 0.4, etu: 0.001, beta: 0.5 }),
+    );
+    let prev = 0;
+    for (const [e, s] of [
+      [-0.001, -3.2],
+      [-0.0005, -1.2],
+    ] as [number, number][]) {
+      m.analysis("static", {
+        integrator: new DisplacementControl({ node: n2, dof: "ux", step: e - prev }),
+        algorithm: newton(),
+      }).run(1);
+      expect(Math.abs(el.axialForce() - s)).toBeLessThan(1e-9);
+      prev = e;
+      if (e === -0.0005) {
+        const mat = JSON.parse(m.toJSON()).elements[0].material;
+        expect(mat.type).toBe("Concrete04");
+        expect(mat.state.trial.tangent).toBe(4000);
+      }
+    }
   });
 
   it("constructor defaults (ft=0, etu=0, beta=0.1), 5-arg quirk, getters and errors", () => {

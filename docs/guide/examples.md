@@ -310,10 +310,11 @@ a.run(1);
 - **Concrete04**（`fpc=-4, epsc0=-0.002, epscu=-0.02, Ec0=4000, ft=0.4, etu=0.001, beta=0.5`）18 步压–拉循环：
   受压峰值 `-4.000000`（理论 −4 @ `ε=-0.002`）、受拉峰值 `0.400000`、闭环滞回耗能 `0.009177`、末态 0。
 - **纤维截面压弯**：`RectPatch Concrete04` + 2×`StraightLayer BoucWen`（`DispBeamColumn2D` Lobatto3）6 步位移控制
-  （`ux 0.05→0.30`）：`base Rx 8.7284→32.0321`、`N_top -347.9697→-1188.5363`、`M_base -872.2697→-3211.8000`。
-- 验证：`tests/js/m7_materials.test.ts` 8 tests（两材料 golden 94+117 点桁架逐点应力、构造/校验、`FiberSection`
-  `{kind}` 路径、JSON+二进制快照续算 max diff 0）；完整公式/参数/差异见
-  [`../specs/M7-03-materials-boucwen-concrete04.md`](../specs/M7-03-materials-boucwen-concrete04.md)。
+  （`ux 0.05→0.30`）：`base Rx 8.7284→32.0174`、`N_top -347.9697→-1188.5572`、`M_base -872.2697→-3207.7215`
+  （审查修订后实跑；BoucWen Newton 固定初值 `z=0.01` 使纤维截面末位略变）。
+- 验证：`tests/js/m7_materials.test.ts` 10 tests（两材料 golden 114+138 点桁架逐点应力、`Ao≠1` 初始切线/零应变步、
+  Concrete04 峰前卸载切线、构造/校验、`FiberSection` `{kind}` 路径、JSON+二进制快照续算 max diff 0）；完整公式/
+  参数/差异见 [`../specs/M7-03-materials-boucwen-concrete04.md`](../specs/M7-03-materials-boucwen-concrete04.md)。
 
 ## 17. 这些数字怎么来的
 

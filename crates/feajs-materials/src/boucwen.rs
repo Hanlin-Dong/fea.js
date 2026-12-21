@@ -13,10 +13,15 @@
 //! A = Ao - deltaA·e,  nu = 1 + deltaNu·e,  eta = 1 + deltaEta·e
 //! ```
 //! 其中 `e` 为滞回耗能（增量式 `e = e_commit + (1-alpha)·ko·Δu·z`）。在每步内以隐式
-//! 后向 Euler 离散并 Newton 迭代求解 `z`（`|Δz| ≤ 1e-8` 或 20 次；与 OpenSees 3.8.0
-//! 默认 `tol/maxNumIter` 一致）；切线由隐函数微分给出解析式（`z=0` 时与 OpenSees 一致
-//! 返回 `ko`）。被积函数对 `dStrain·z` 的符号判别：`x > 0` 为 `+1`，否则 `-1`
+//! 后向 Euler 离散并 Newton 迭代求解 `z`（每步固定从 `z = 0.01` 起算，`|Δz| ≤ 1e-8` 或
+//! 最多 20 次；与 OpenSees 3.8.0 默认 `tol/maxNumIter` 一致；`z=0` 时 `|z|^n` 及其导数按 0 处理）；
+//! 迭代后检查残差 `|f| ≤ 1e-8`、有限性与 `|f_z|`，失败则回滚 trial 到 committed 状态并返回
+//! `FeaError::Convergence` / `FeaError::NonFinite`（OpenSees 仅告警并返回最后迭代值——差异见
+//! `docs/specs/M7-03-*.md`）。切线由隐函数微分给出解析式（`z=0` 时与 OpenSees 一致返回 `ko`）。
+//! 被积函数对 `dStrain·z` 的符号判别：`x > 0` 为 `+1`，否则 `-1`
 //! （与 OpenSees 3.8.0 实测一致；零增量时为 `gamma - beta`）。
+//! `initial_tangent()` = `α·ko + (1−α)·ko·Ao`（OpenSees `getInitialTangent`；构造初值与
+//! `revert_to_start()` 的切线同此式；`set_trial_strain(0)` 处 `z=0` 切线为 `ko`）。
 //!
 //! 黑盒对拍：`oracle/cases/M7_materials_boucwen.py` → `tests/golden/M7_materials_boucwen.json`
 //! （OpenSeesPy 3.8.0；多组参数/多步循环，应力/切线误差见 spec `docs/specs/M7-03-*.md`）。
@@ -27,6 +32,10 @@ use feajs_core::{FeaError, StateValue, UniaxialMaterial};
 const TOL: f64 = 1.0e-8;
 /// Newton 最大迭代数（OpenSees `BoucWen` 可选参数 `maxNumIter` 默认值）。
 const MAX_ITER: usize = 20;
+/// Newton 固定初值：OpenSees 3.8 每步 trial 求解都从 `z = 0.01` 起算（而非 committed `z`）。
+const Z_INIT: f64 = 0.01;
+/// `|f_z|` 近零判据（奇异/停滞 → `convergence` 错误，不静默返回最后迭代值）。
+const FZ_MIN: f64 = 1.0e-12;
 
 #[derive(Clone, Debug)]
 pub struct BoucWen {
@@ -122,6 +131,7 @@ impl BoucWen {
                  got deltaA={delta_a}, deltaNu={delta_nu}, deltaEta={delta_eta}"
             )));
         }
+        let k_init = alpha * ko + (1.0 - alpha) * ko * ao;
         Ok(Self {
             alpha,
             ko,
@@ -134,12 +144,12 @@ impl BoucWen {
             delta_eta,
             c_strain: 0.0,
             c_stress: 0.0,
-            c_tangent: ko,
+            c_tangent: k_init,
             c_z: 0.0,
             c_energy: 0.0,
             t_strain: 0.0,
             t_stress: 0.0,
-            t_tangent: ko,
+            t_tangent: k_init,
             t_z: 0.0,
             t_energy: 0.0,
         })
@@ -206,27 +216,83 @@ impl BoucWen {
         (f, f_z, f_u, e)
     }
 
-    /// 求解 trial `(z, energy, tangent)`（以 committed 状态为起点）。
-    fn solve_trial(&self, strain: f64) -> (f64, f64, f64) {
+    /// 求解 trial `(z, energy, tangent)`。
+    ///
+    /// Newton 每步固定从 `Z_INIT = 0.01` 起算（与 OpenSees 3.8 一致；多根/强非线性方程
+    /// 由此选取与 OpenSees 相同的根）。收敛判据 `|Δz| ≤ TOL`（最多 `MAX_ITER` 次）；
+    /// 迭代后检查残差 `|f| ≤ TOL`、所有量有限且 `|f_z| ≥ FZ_MIN`。任何失败返回
+    /// `FeaError::Convergence`（`test = "BoucWen Newton"`，`iter`/`norm=残差`）或
+    /// `FeaError::NonFinite`（消息含材料/应变/迭代/中间量），由调用方回滚 trial 状态。
+    fn solve_trial(&self, strain: f64) -> Result<(f64, f64, f64), FeaError> {
         let d = strain - self.c_strain;
-        let mut z = self.c_z;
-        for _ in 0..MAX_ITER {
+        let mut z = Z_INIT;
+        let mut converged = false;
+        let mut iter = 0usize;
+        for i in 1..=MAX_ITER {
             let (f, f_z, ..) = self.eval(z, d, self.c_z, self.c_energy);
+            if !f.is_finite() || !f_z.is_finite() {
+                return Err(FeaError::NonFinite(format!(
+                    "BoucWen: non-finite Newton iterate at strain={strain}, iter={i}, \
+                     z={z}, f={f}, f_z={f_z}"
+                )));
+            }
+            if f_z.abs() < FZ_MIN {
+                return Err(FeaError::Convergence {
+                    iter: i,
+                    norm: f.abs(),
+                    test: "BoucWen Newton (f_z≈0)",
+                });
+            }
             let znew = z - f / f_z;
-            let converged = (znew - z).abs() <= TOL;
+            if !znew.is_finite() {
+                return Err(FeaError::NonFinite(format!(
+                    "BoucWen: non-finite z iterate at strain={strain}, iter={i}, \
+                     z={z}, f={f}, f_z={f_z}"
+                )));
+            }
+            let dz = znew - z;
             z = znew;
-            if converged {
+            iter = i;
+            if dz.abs() <= TOL {
+                converged = true;
                 break;
             }
         }
-        let (_, f_z, f_u, e) = self.eval(z, d, self.c_z, self.c_energy);
+        let (f, f_z, f_u, e) = self.eval(z, d, self.c_z, self.c_energy);
+        if !(f.is_finite() && f_z.is_finite() && f_u.is_finite() && e.is_finite()) {
+            return Err(FeaError::NonFinite(format!(
+                "BoucWen: non-finite residual at strain={strain}, iter={iter}, \
+                 z={z}, f={f}, f_z={f_z}, e={e}"
+            )));
+        }
+        if !converged || f.abs() > TOL || f_z.abs() < FZ_MIN {
+            return Err(FeaError::Convergence {
+                iter,
+                norm: f.abs(),
+                test: "BoucWen Newton",
+            });
+        }
         let tangent = if z == 0.0 {
             self.ko
         } else {
             let dzdu = -f_u / f_z;
             self.alpha * self.ko + (1.0 - self.alpha) * self.ko * dzdu
         };
-        (z, e, tangent)
+        if !tangent.is_finite() {
+            return Err(FeaError::NonFinite(format!(
+                "BoucWen: non-finite tangent at strain={strain}, iter={iter}, \
+                 z={z}, f_z={f_z}, f_u={f_u}"
+            )));
+        }
+        Ok((z, e, tangent))
+    }
+
+    fn reset_trial_to_commit(&mut self) {
+        self.t_strain = self.c_strain;
+        self.t_stress = self.c_stress;
+        self.t_tangent = self.c_tangent;
+        self.t_z = self.c_z;
+        self.t_energy = self.c_energy;
     }
 }
 
@@ -237,18 +303,34 @@ impl UniaxialMaterial for BoucWen {
 
     fn set_trial_strain(&mut self, strain: f64, rate: f64) -> Result<(), FeaError> {
         if !strain.is_finite() {
+            self.reset_trial_to_commit();
             return Err(FeaError::NonFinite(format!("BoucWen: strain = {strain}")));
         }
         if !rate.is_finite() {
+            self.reset_trial_to_commit();
             return Err(FeaError::NonFinite(format!("BoucWen: rate = {rate}")));
         }
-        self.t_strain = strain;
-        let (z, e, tan) = self.solve_trial(strain);
-        self.t_z = z;
-        self.t_energy = e;
-        self.t_stress = self.alpha * self.ko * strain + (1.0 - self.alpha) * self.ko * z;
-        self.t_tangent = tan;
-        Ok(())
+        match self.solve_trial(strain) {
+            Ok((z, e, tan)) => {
+                let stress = self.alpha * self.ko * strain + (1.0 - self.alpha) * self.ko * z;
+                if !stress.is_finite() {
+                    self.reset_trial_to_commit();
+                    return Err(FeaError::NonFinite(format!(
+                        "BoucWen: non-finite stress at strain={strain}, z={z}"
+                    )));
+                }
+                self.t_strain = strain;
+                self.t_z = z;
+                self.t_energy = e;
+                self.t_stress = stress;
+                self.t_tangent = tan;
+                Ok(())
+            }
+            Err(err) => {
+                self.reset_trial_to_commit();
+                Err(err)
+            }
+        }
     }
 
     fn strain(&self) -> f64 {
@@ -264,7 +346,7 @@ impl UniaxialMaterial for BoucWen {
     }
 
     fn initial_tangent(&self) -> f64 {
-        self.ko
+        self.alpha * self.ko + (1.0 - self.alpha) * self.ko * self.ao
     }
 
     fn commit_state(&mut self) -> Result<(), FeaError> {
@@ -277,18 +359,14 @@ impl UniaxialMaterial for BoucWen {
     }
 
     fn revert_to_last_commit(&mut self) -> Result<(), FeaError> {
-        self.t_strain = self.c_strain;
-        self.t_stress = self.c_stress;
-        self.t_tangent = self.c_tangent;
-        self.t_z = self.c_z;
-        self.t_energy = self.c_energy;
+        self.reset_trial_to_commit();
         Ok(())
     }
 
     fn revert_to_start(&mut self) -> Result<(), FeaError> {
         self.c_strain = 0.0;
         self.c_stress = 0.0;
-        self.c_tangent = self.ko;
+        self.c_tangent = self.initial_tangent();
         self.c_z = 0.0;
         self.c_energy = 0.0;
         self.revert_to_last_commit()
@@ -589,6 +667,183 @@ mod tests {
             b.commit_state().unwrap();
         }
         assert!(b.stress() != a.stress());
+    }
+
+    #[test]
+    fn initial_tangent_and_state_with_ao_not_one() {
+        // OpenSees 3.8 实测：initialTangent = α·ko + (1−α)·ko·Ao；
+        // setStrain(0) 后 z=0 → getTangent = ko；revert_to_start 回到初始切线。
+        let mut m = BoucWen::new(0.0, 1000.0, 1.0, 0.5, 0.5, 0.01, 0.0, 0.0, 0.0).unwrap();
+        assert_eq!(m.initial_tangent(), 10.0);
+        assert_eq!(m.tangent(), 10.0);
+        assert_eq!(m.stress(), 0.0);
+        m.commit_state().unwrap();
+        assert_eq!(m.tangent(), 10.0);
+        m.set_trial_strain(0.0, 0.0).unwrap();
+        assert_eq!(m.stress(), 0.0);
+        assert_eq!(m.tangent(), 1000.0);
+        m.commit_state().unwrap();
+        assert_eq!(m.tangent(), 1000.0);
+        // OpenSees 实测响应（alpha=0, ko=1000, Ao=0.01, ε=0.001）
+        m.set_trial_strain(0.001, 0.0).unwrap();
+        assert!((m.stress() - 0.00999000999000999).abs() < 1e-12);
+        assert!((m.tangent() - 9.980029960049942).abs() < 1e-9);
+        m.commit_state().unwrap();
+        m.revert_to_start().unwrap();
+        assert_eq!(m.strain(), 0.0);
+        assert_eq!(m.stress(), 0.0);
+        assert_eq!(m.tangent(), 10.0);
+        assert_eq!(m.initial_tangent(), 10.0);
+
+        // alpha 非零 + Ao=2（OpenSees 实测 fresh=1980 / setStrain(0)=1000）
+        let mut m = BoucWen::new(0.02, 1000.0, 1.0, 0.5, 0.5, 2.0, 0.0, 0.0, 0.0).unwrap();
+        assert_eq!(m.initial_tangent(), 1980.0);
+        assert_eq!(m.tangent(), 1980.0);
+        m.set_trial_strain(0.0, 0.0).unwrap();
+        assert_eq!(m.tangent(), 1000.0);
+        m.commit_state().unwrap();
+        assert_eq!(m.tangent(), 1000.0);
+        m.revert_to_start().unwrap();
+        assert_eq!(m.tangent(), 1980.0);
+        assert_eq!(m.initial_tangent(), 1980.0);
+
+        // alpha=0, Ao=2：initial = 2000；setStrain(0) = 1000；revert_to_start 恢复 2000
+        let mut m = BoucWen::new(0.0, 1000.0, 1.0, 0.5, 0.5, 2.0, 0.0, 0.0, 0.0).unwrap();
+        assert_eq!(m.initial_tangent(), 2000.0);
+        assert_eq!(m.tangent(), 2000.0);
+        m.set_trial_strain(0.0, 0.0).unwrap();
+        assert_eq!(m.tangent(), 1000.0);
+        m.revert_to_start().unwrap();
+        assert_eq!(m.tangent(), 2000.0);
+        // alpha=0.3, Ao=2：300 + 0.7·1000·2 = 1700（OpenSees 实测）
+        let m = BoucWen::new(0.3, 1000.0, 1.0, 0.5, 0.5, 2.0, 0.0, 0.0, 0.0).unwrap();
+        assert_eq!(m.initial_tangent(), 1700.0);
+        assert_eq!(m.tangent(), 1700.0);
+    }
+
+    #[test]
+    fn multi_root_n10_and_large_reverse_match_opensees() {
+        // n=10 多根路径（OpenSees 3.8 固定初值 z=0.01 选根；旧实现从 committed z 起算给
+        // 1641.756072 / 159.928561 而非以下 OpenSees 值）。含重复点（零增量重算切线）。
+        let mut m = BoucWen::new(0.0, 1000.0, 10.0, 1.0, 0.5, 2.0, 0.0, 0.0, 0.0).unwrap();
+        for (e, s, t) in [
+            (0.0, 0.0, 1000.0),
+            (0.5, 850.8539872886652, 618.1515136963961),
+            (0.5, 850.8539872886652, 1900.56932485911),
+            (-0.5, -850.8539872886653, 377.6709123064399),
+            (0.25, 636.8081804941596, 1661.6193261933852),
+            (0.0, 136.80818078125802, 2000.00004082254),
+            (-0.5, -791.1443637032834, 971.3353229367642),
+        ] {
+            let (gs, gt) = drive(&mut m, e);
+            assert!((gs - s).abs() < 1e-7, "n10({e}) sig={gs} vs {s}");
+            assert!((gt - t).abs() < 1e-6, "n10({e}) tan={gt} vs {t}");
+        }
+        // 大步长反向（n=1）
+        let mut m = mat();
+        for (e, s, t) in [
+            (0.0, 0.0, 1000.0),
+            (0.25, 201.0, 647.2),
+            (-0.35, -251.99999999999997, 479.375),
+            (0.5, 327.8378378378379, 377.9254930606282),
+            (-0.1, -170.8513513513513, 526.9679054054054),
+            (0.2, 100.26819126819134, 699.7936990244682),
+        ] {
+            let (gs, gt) = drive(&mut m, e);
+            assert!((gs - s).abs() < 1e-8, "big({e}) sig={gs} vs {s}");
+            assert!((gt - t).abs() < 1e-7, "big({e}) tan={gt} vs {t}");
+        }
+        // 零增量重算切线：同应变重复调用应力不变、切线按公式重算（可与新状态一致）
+        let mut z = mat();
+        drive(&mut z, 0.002);
+        let s_commit = z.stress();
+        let t_commit = z.tangent();
+        z.set_trial_strain(0.002, 0.0).unwrap();
+        assert_eq!(z.stress(), s_commit);
+        assert!((z.tangent() - 1000.0).abs() < 1e-9);
+        assert!(
+            (z.tangent() - t_commit).abs() > 1e-3,
+            "zero increment recomputes"
+        );
+        let t_zero = z.tangent();
+        z.set_trial_strain(0.002, 0.0).unwrap();
+        assert_eq!(z.tangent(), t_zero);
+    }
+
+    #[test]
+    fn newton_failure_rolls_back_and_recovers() {
+        let params = || BoucWen::new(0.0, 1000.0, 0.5, -1.0, 1.0, 0.01, 0.1, 0.1, 0.1).unwrap();
+        let mut m = params();
+        m.set_trial_strain(0.0, 0.0).unwrap();
+        assert_eq!(m.tangent(), 1000.0);
+        m.commit_state().unwrap();
+        let committed = m.snapshot().unwrap();
+        // 极端 n=0.5, ε=1000：OpenSees 告警并返回最后迭代值（σ=938693.108）；
+        // fea.js 返回 convergence 并回滚 trial 到 committed 等价状态。
+        let err = m.set_trial_strain(1000.0, 0.0).unwrap_err();
+        assert_eq!(err.code(), "convergence");
+        let msg = err.to_string();
+        assert!(msg.contains("BoucWen"), "{msg}");
+        assert!(msg.contains("iter=20"), "{msg}");
+        assert_eq!(m.strain(), 0.0);
+        assert_eq!(m.stress(), 0.0);
+        assert_eq!(m.tangent(), 1000.0);
+        assert_eq!(m.snapshot().unwrap(), committed, "trial must roll back");
+        m.revert_to_last_commit().unwrap();
+        assert_eq!(m.snapshot().unwrap(), committed);
+        // 后续合法应变不受污染：与新鲜材料同路径一致
+        m.set_trial_strain(0.002, 0.0).unwrap();
+        assert!((m.stress() - 0.019991923295282477).abs() < 1e-12);
+        assert!((m.tangent() - 9.987888236849237).abs() < 1e-9);
+        m.commit_state().unwrap();
+        let after_commit = m.snapshot().unwrap();
+        // 已 committed 非零状态下另一应变失败：仍保持该 committed 状态
+        let err2 = m.set_trial_strain(1000.0, 0.0).unwrap_err();
+        assert_eq!(err2.code(), "convergence");
+        assert_eq!(m.snapshot().unwrap(), after_commit);
+        m.set_trial_strain(-0.001, 0.0).unwrap();
+        assert!((m.stress() - -0.009986883670178004).abs() < 1e-12);
+        assert!((m.tangent() - 9.980837217615036).abs() < 1e-9);
+        m.commit_state().unwrap();
+
+        // f_z = 0（奇异）：n=2、0→50→-50 首步即 f_z=0 → convergence，状态回滚
+        let mut m = BoucWen::new(0.0, 1000.0, 2.0, 1.0, 0.5, 2.0, 0.0, 0.0, 0.0).unwrap();
+        for e in [0.0, 50.0] {
+            m.set_trial_strain(e, 0.0).unwrap();
+            m.commit_state().unwrap();
+        }
+        let committed = m.snapshot().unwrap();
+        let err = m.set_trial_strain(-50.0, 0.0).unwrap_err();
+        assert_eq!(err.code(), "convergence");
+        assert!(err.to_string().contains("iter=1"), "{err}");
+        assert!(err.to_string().contains("f_z"), "{err}");
+        assert_eq!(m.snapshot().unwrap(), committed);
+        // 失败后其他应变仍可继续（与连续路径一致）
+        let mut fresh = BoucWen::new(0.0, 1000.0, 2.0, 1.0, 0.5, 2.0, 0.0, 0.0, 0.0).unwrap();
+        for e in [0.0, 50.0, 10.0] {
+            fresh.set_trial_strain(e, 0.0).unwrap();
+            fresh.commit_state().unwrap();
+        }
+        m.set_trial_strain(10.0, 0.0).unwrap();
+        assert_eq!(m.stress(), fresh.stress());
+        assert_eq!(m.tangent(), fresh.tangent());
+
+        // 非有限中间量：ε=1e308 → eval 溢出 NaN → nonFinite，状态回滚
+        let mut m = mat();
+        let committed = m.snapshot().unwrap();
+        let err = m.set_trial_strain(1e308, 0.0).unwrap_err();
+        assert_eq!(err.code(), "nonFinite");
+        let msg = err.to_string();
+        assert!(msg.contains("BoucWen"), "{msg}");
+        assert!(msg.contains("strain="), "{msg}");
+        assert!(msg.contains("iter="), "{msg}");
+        assert_eq!(m.snapshot().unwrap(), committed);
+        // 非有限输入同样回滚并报 nonFinite
+        let err = m.set_trial_strain(f64::NAN, 0.0).unwrap_err();
+        assert_eq!(err.code(), "nonFinite");
+        assert_eq!(m.snapshot().unwrap(), committed);
+        m.set_trial_strain(0.001, 0.0).unwrap();
+        assert!(m.stress().is_finite());
     }
 
     #[test]

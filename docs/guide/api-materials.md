@@ -226,14 +226,15 @@ getters：`fpc` · `epsc0` · `epscu` · `Ec0` · `ft` · `etu` · `beta` · `ki
 **本构要点**（完整公式/分支规则见 [`docs/specs/M7-03-materials-boucwen-concrete04.md`](../specs/M7-03-materials-boucwen-concrete04.md)）：
 - 受压包络 Popovics：`σ = fpc·r·x/(r−1+x^r)`（`x = ε/epsc0`），切线为其解析导数；`σ(epsc0)=fpc`、`initialTangent=Ec0`。
 - 卸载/再加载 Karsan–Jirsa：残余应变 `ε_p = ρ·epsc0`（`η = ε_min/epsc0`；`η<2: ρ=0.145η²+0.13η`，
-  否则 `ρ=0.707(η−2)+0.834`），卸载线斜率 `E_un = σ_min/(ε_min−ε_p)`；`ε_p<ε<0` 间隙 σ=0；
-  再加载沿同一卸载线返回旧峰值，再沿包络更新。
+  否则 `ρ=0.707(η−2)+0.834`），卸载线斜率 `E_un = min(σ_min/(ε_min−ε_p), Ec0)`；若被 `Ec0` 截断
+  （峰前早期卸载），有效 `ε_p = ε_min − σ_min/Ec0`；`ε_p<ε<0` 间隙 σ=0；再加载沿同一卸载线返回旧峰值，再沿包络更新。
 - 受拉：`ε≤ε_cr=ft/Ec0` 线性 `Ec0·ε`；`ε_cr<ε≤etu` 指数 `ft·beta^((ε−ε_cr)/(etu−ε_cr))`；
   `ε>etu` 受拉失效（此后受拉恒 0，受压仍可）。受拉卸载/再加载为过原点割线（斜率 `σ_tmax/ε_tmax`）。
-- 压碎（`ε<epscu`）与受拉失效互相独立、均不可逆；`ε==0` 切线按到达方向与历史（见 spec §3.2）。
+- 压碎（`ε<epscu`）与受拉失效互相独立、均不可逆；`ε==0` 切线按到达方向与历史（见 spec §3.2）；
+  零增量按 `|Δε| < f64::EPSILON`（= OpenSees `DBL_EPSILON`）保持 committed 状态（trial 应变/切线不变）。
 - 错误：NaN/Inf → `nonFinite`；正 `fpc/epsc0/epscu`、`epscu≥epsc0`、`Ec0≤0` 或 `≤fpc/epsc0`、`ft<0`、
   `etu<0`、`beta∉(0,1]` → `badArgs`（OpenSees 3.8 会静默取负正值压缩参数并不做范围校验，差异见 spec §5）。
-- 可用于 `Truss` 与纤维截面 patch/layer；golden `tests/golden/M7_materials_concrete04.json`（7 组 117 点，应力/切线 ≤1e-8）。
+- 可用于 `Truss` 与纤维截面 patch/layer；golden `tests/golden/M7_materials_concrete04.json`（9 组 138 点，应力/切线 ≤1e-8）。
 
 ## `BoucWen` — Bouc–Wen–Baber–Noori 光滑滞回 + 退化/捏缩（**M7-03**）
 
@@ -248,7 +249,7 @@ const bw = new BoucWen({
 | 选项 | 约束 | 说明 |
 |---|---|---|
 | `alpha` | `[0, 1)` | 屈服后/初始刚度比（`E_t → alpha·ko` 大应变渐近） |
-| `ko` | `> 0` | 初始弹性刚度（`initialTangent = ko`） |
+| `ko` | `> 0` | 初始弹性刚度（`initialTangent = α·ko + (1−α)·ko·Ao`） |
 | `n` | `> 0` | 光滑过渡指数（越大过渡越尖锐） |
 | `gamma` | 有限（不限符号） | 滞回环形状参数（`β+γ<0 & β−γ>0` 硬化；`β+γ=0` 准线性） |
 | `beta` | 有限（不限符号） | 滞回环形状参数 |
@@ -263,11 +264,15 @@ const bw = new BoucWen({
 **本构要点**（完整离散/切线公式见 spec M7-03 §2）：
 - `F = α·ko·ε + (1−α)·ko·z`；`dz/dε = [A − ν·(β|dε||z|^{n−1}z + γ·dε·|z|^n)]/η`；
   `A=Ao−δA·e`、`ν=1+δNu·e`、`η=1+δEta·e`，滞回耗能 `e = e_commit + (1−α)·ko·Δε·z`。
-- 每步隐式后向 Euler + Newton（`|Δz|≤1e-8`、最多 20 次；与 OpenSees 3.8 默认一致），切线为隐函数解析微分。
+- 每步隐式后向 Euler + Newton（每步固定从 `z=0.01` 起算，`|Δz|≤1e-8`、最多 20 次；与 OpenSees 3.8 默认一致），切线为隐函数解析微分。
+- 初始切线 `initialTangent = α·ko + (1−α)·ko·Ao`（构造初值与 `revertToStart` 同此式）；`setTrialStrain(0)` 处 `z=0` 切线为 `ko`。
 - 反向/卸载 `sign(Δε·z)` 改变滞回项符号形成光滑环；零增量保持应力、切线按公式重算（`z=0` 为 `ko`）。
+- 迭代后检查残差 `|f|≤1e-8`、有限性与 `|f_z|`：未收敛/奇异 → `FeaError("convergence")`（`iter`/`norm`），
+  非有限 → `FeaError("nonFinite")`；两者均回滚 trial 到 committed 状态，之后可继续调用或 `revert()`。
+  （OpenSees 3.8 对未收敛仅告警并返回最后迭代值——差异见 spec §5。）
 - 错误：缺失参数 → `badArgs`；NaN/Inf → `nonFinite`；`ko≤0`、`n≤0`、`Ao≤0`、`alpha∉[0,1)`、`delta*<0`
   → `badArgs`（OpenSees 3.8 仅校验参数个数、不做范围校验；其可选 `tol/maxNumIter` 未暴露，固定默认）。
-- 可用于 `Truss` 与纤维截面 patch/layer；golden `tests/golden/M7_materials_boucwen.json`（5 组 94 点，应力/切线 ≤1e-8）。
+- 可用于 `Truss` 与纤维截面 patch/layer；golden `tests/golden/M7_materials_boucwen.json`（8 组 114 点，应力/切线 ≤1e-8）。
 
 ## `Concrete01` — 单轴 Kent–Scott–Park 混凝土（**M2-03**）
 

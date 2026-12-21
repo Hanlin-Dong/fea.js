@@ -11,7 +11,10 @@ values.protocols = 多组参数 + 应变历史（含起始 0 点）：每个点
   - n2_softening：n=2 与软化组合；
   - degradation：Ao/deltaA/deltaNu/deltaEta 非零退化；
   - hard_gamma_neg：alpha=0、Ao=2、n=1.5、gamma<0 刚度/强度退化；
-  - hardening：beta+gamma<0 且 beta-gamma>0 硬化组合。
+  - hardening：beta+gamma<0 且 beta-gamma>0 硬化组合；
+  - ao_lt1_initial：Ao=0.01 的非 1 初始切线参数响应；
+  - multiroot_n10：n=10、Ao=2、大增量/多根路径（含重复点零增量重算切线）；
+  - big_reverse：n=1 大步长反向。
 """
 TOLERANCE = {"rtol": 1e-8, "atol": 1e-8}
 
@@ -189,6 +192,24 @@ def run():
                 -0.001,
                 0.0,
             ],
+        ),
+        _protocol(
+            "ao_lt1_initial",
+            KEYS,
+            [0.0, 1000.0, 1.0, 0.5, 0.5, 0.01, 0.0, 0.0, 0.0],
+            [0.0, 0.001, 0.005, 0.02, 0.005, -0.002, 0.0],
+        ),
+        _protocol(
+            "multiroot_n10",
+            KEYS,
+            [0.0, 1000.0, 10.0, 1.0, 0.5, 2.0, 0.0, 0.0, 0.0],
+            [0.0, 0.5, 0.5, -0.5, 0.25, 0.0, -0.5],
+        ),
+        _protocol(
+            "big_reverse",
+            KEYS,
+            [0.02, 1000.0, 1.0, 0.5, 0.5, 1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.25, -0.35, 0.5, -0.1, 0.2],
         ),
     ]
     return {"protocols": protocols}

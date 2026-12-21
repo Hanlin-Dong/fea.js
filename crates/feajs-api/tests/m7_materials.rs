@@ -94,7 +94,7 @@ fn boucwen_golden_matches_opensees() {
     let (ms, mt, n) = check_protocols("M7_materials_boucwen.json", "BoucWen", |r, p| {
         create_from_golden(r, "BoucWen", p)
     });
-    assert_eq!(n, 28 + 16 + 21 + 17 + 12);
+    assert_eq!(n, 28 + 16 + 21 + 17 + 12 + 7 + 7 + 6);
     assert!(ms <= 1e-10, "boucwen golden max stress diff {ms:e}");
     assert!(mt <= 1e-9, "boucwen golden max tangent diff {mt:e}");
 }
@@ -104,9 +104,73 @@ fn concrete04_golden_matches_opensees() {
     let (ms, mt, n) = check_protocols("M7_materials_concrete04.json", "Concrete04", |r, p| {
         create_from_golden(r, "Concrete04", p)
     });
-    assert_eq!(n, 42 + 16 + 7 + 13 + 17 + 9 + 13);
+    assert_eq!(n, 42 + 16 + 7 + 13 + 17 + 9 + 13 + 10 + 11);
     assert!(ms <= 1e-10, "concrete04 golden max stress diff {ms:e}");
     assert!(mt <= 1e-9, "concrete04 golden max tangent diff {mt:e}");
+}
+
+#[test]
+fn review_regressions_prepeak_ao_initial_tangent_and_multiroot() {
+    // M1：Concrete04 峰前早期卸载被 Ec0 截断（OpenSees 实测 σ=-1.2, E_t=4000）
+    let mut c = Concrete04::new(-4.0, -0.002, -0.02, 4000.0, 0.4, 0.001, 0.5).unwrap();
+    for e in [-0.001, -0.0005] {
+        c.set_trial_strain(e, 0.0).unwrap();
+        c.commit_state().unwrap();
+    }
+    assert!((c.stress() - -1.2).abs() < 1e-12, "got {}", c.stress());
+    assert_eq!(c.tangent(), 4000.0);
+
+    // M3：BoucWen Ao≠1 的 initial_tangent / 初始 tangent / setStrain(0) / revert_to_start / commit
+    let mut b = BoucWen::new(0.0, 1000.0, 1.0, 0.5, 0.5, 0.01, 0.0, 0.0, 0.0).unwrap();
+    assert_eq!(b.initial_tangent(), 10.0);
+    assert_eq!(b.tangent(), 10.0);
+    b.commit_state().unwrap();
+    assert_eq!(b.tangent(), 10.0);
+    b.set_trial_strain(0.0, 0.0).unwrap();
+    assert_eq!(b.tangent(), 1000.0);
+    b.commit_state().unwrap();
+    b.set_trial_strain(0.001, 0.0).unwrap();
+    assert!((b.stress() - 0.00999000999000999).abs() < 1e-12);
+    assert!((b.tangent() - 9.980029960049942).abs() < 1e-9);
+    b.commit_state().unwrap();
+    b.revert_to_start().unwrap();
+    assert_eq!(b.tangent(), 10.0);
+    assert_eq!(b.initial_tangent(), 10.0);
+    let mut b2 = BoucWen::new(0.0, 1000.0, 1.0, 0.5, 0.5, 2.0, 0.0, 0.0, 0.0).unwrap();
+    assert_eq!(b2.initial_tangent(), 2000.0);
+    assert_eq!(b2.tangent(), 2000.0);
+    b2.set_trial_strain(0.0, 0.0).unwrap();
+    assert_eq!(b2.tangent(), 1000.0);
+    b2.revert_to_start().unwrap();
+    assert_eq!(b2.tangent(), 2000.0);
+
+    // M2：n=10 多根路径（固定初值 z=0.01 与 OpenSees 同根）与极端失败回滚
+    let mut bw = BoucWen::new(0.0, 1000.0, 10.0, 1.0, 0.5, 2.0, 0.0, 0.0, 0.0).unwrap();
+    for (e, s, t) in [
+        (0.5, 850.8539872886652, 618.1515136963961),
+        (-0.5, -850.8539872886653, 377.6709123064399),
+        (0.25, 636.8081804941596, 1661.6193261933852),
+    ] {
+        bw.set_trial_strain(e, 0.0).unwrap();
+        assert!(
+            (bw.stress() - s).abs() < 1e-7,
+            "n10({e}) sig={}",
+            bw.stress()
+        );
+        assert!(
+            (bw.tangent() - t).abs() < 1e-6,
+            "n10({e}) tan={}",
+            bw.tangent()
+        );
+        bw.commit_state().unwrap();
+    }
+    let mut bw = BoucWen::new(0.0, 1000.0, 0.5, -1.0, 1.0, 0.01, 0.1, 0.1, 0.1).unwrap();
+    let snap = bw.snapshot().unwrap();
+    let err = bw.set_trial_strain(1000.0, 0.0).unwrap_err();
+    assert_eq!(err.code(), "convergence");
+    assert_eq!(bw.snapshot().unwrap(), snap);
+    bw.set_trial_strain(0.001, 0.0).unwrap();
+    assert!(bw.stress().is_finite());
 }
 
 #[test]

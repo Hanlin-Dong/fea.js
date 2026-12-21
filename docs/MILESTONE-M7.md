@@ -1,6 +1,6 @@
 # MILESTONE M7（首批 + 优先级 3 第一批）— 静力积分器 `ArcLength` / `MinUnbalDispNorm` + `eigen` 特征值 / 模态分析 + `BoucWen` / `Concrete04`
 
-> 日期：2026-12-21 · 状态：**M7 首批（`docs/02` 优先级 1–2）已提交 `6318257`**；独立审查结论 **0 Blocker / 3 Major / 6 Minor / 3 Nit** → **审查修订完成**；**M7-03（优先级 3 第一批）`BoucWen` / `Concrete04` 单轴材料完成**（规格 [`docs/specs/M7-03-materials-boucwen-concrete04.md`](specs/M7-03-materials-boucwen-concrete04.md)）——修订与 M7-03 均在当前工作树，未 `git add/commit`，待父代理提交；`docs/reviews/` 未改动：
+> 日期：2026-12-21 · 状态：**M7 首批（`docs/02` 优先级 1–2）已提交 `6318257`**；独立审查结论 **0 Blocker / 3 Major / 6 Minor / 3 Nit** → **审查修订完成**；**M7-03（优先级 3 第一批）`BoucWen` / `Concrete04` 单轴材料**原实现已入库 **`66157e2`**，独立审查结论 **不通过：0 Blocker / 3 Major / 2 Minor / 2 Nit** → **审查修订完成**（修订提交占位 `<待父代理提交>`；当前工作树未 `git add/commit`；`docs/reviews/` 未改动）：
 > Major 1 峰后方向随 M6.5 快照序列化（`arcLengthPrevDu`，JSON+二进制，旧快照缺省兼容）；Major 2 ArcLength 预测纳入非零初始不平衡 `R0 = P(t0) − f_int(u0)`（Path/Trig 支持）；Major 3 `MinUnbalDispNorm + Linear` 拒绝且未指定算法时默认 `NewtonRaphson`；Minor 4–9：`run(0)` 校验统一、NormDispIncr 假收敛警示、`eigen` 真正只读（`toJSON()` 逐位一致）+ Truss 回滚查询缓存、Jacobi 未收敛报 `convergence`、文档状态回填、`r.norms` 语义；Nit 10：极限点措辞、首步不 clamp 说明+测试、Cholesky 相对阈值已知限制+对比度测试。
 > 规格：[`docs/specs/M7-01-integrators.md`](specs/M7-01-integrators.md) · [`docs/specs/M7-02-eigen-modal.md`](specs/M7-02-eigen-modal.md) · [`docs/specs/M7-03-materials-boucwen-concrete04.md`](specs/M7-03-materials-boucwen-concrete04.md) ·
 > 计划：[`docs/02-feajs-开发计划.md`](02-feajs-开发计划.md) §M7 · 进度：[`docs/00-开发路径.md`](00-开发路径.md) §3k / §3l / §3m ·
@@ -25,11 +25,11 @@
 
 | 层 | 交付 |
 |---|---|
-| `feajs-materials` | `boucwen.rs`（Bouc–Wen–Baber–Noori：`F=αkoε+(1−α)koz`；`dz/dε=[A−ν(β|dε||z|^{n−1}z+γ dε |z|^n)]/η`；`A=Ao−δA e,ν=1+δNu e,η=1+δEta e`；隐式后向 Euler + Newton `tol=1e-8/maxIter=20`；解析隐函数切线；`signum(0)=-1`、零增量重算切线、`z=0` 切线 `ko`；参数校验 9 必填）· `concrete04.rs`（Popovics 受压 `r=Ec0/(Ec0−fpc/epsc0)` + Karsan–Jirsa 残余应变/卸载线 + 指数受拉 `ft·beta^((ε−εcr)/(etu−εcr))` + 割线卸载/再加载 + 压碎/受拉失效 + `ε==0` 方向/历史切线规则；参数校验 4 必填 + `ft/etu/beta` 可选默认 `0/0/0.1`）· 两材料完整 `UniaxialMaterial` + `snapshot/restore_state` · `lib.rs` 导出 · `registry.rs` 工厂 |
+| `feajs-materials` | `boucwen.rs`（Bouc–Wen–Baber–Noori：`F=αkoε+(1−α)koz`；`dz/dε=[A−ν(β|dε||z|^{n−1}z+γ dε |z|^n)]/η`；`A=Ao−δA e,ν=1+δNu e,η=1+δEta e`；隐式后向 Euler + Newton（每步固定初值 `z=0.01`）`tol=1e-8/maxIter=20`；解析隐函数切线；`signum(0)=-1`、零增量重算切线、`z=0` 切线 `ko`；`initial_tangent=α·ko+(1−α)·ko·Ao`；未收敛/奇异/非有限回滚 trial 并报 `convergence`/`nonFinite`；参数校验 9 必填）· `concrete04.rs`（Popovics 受压 `r=Ec0/(Ec0−fpc/epsc0)` + Karsan–Jirsa 残余应变/卸载线 `E_un=min(σ_min/(ε_min−ε_p),Ec0)`（截断时有效 `ε_p=ε_min−σ_min/Ec0`）+ 指数受拉 `ft·beta^((ε−εcr)/(etu−εcr))` + 割线卸载/再加载 + 压碎/受拉失效 + `ε==0` 方向/历史切线规则 + `|Δε|<f64::EPSILON` 零增量；参数校验 4 必填 + `ft/etu/beta` 可选默认 `0/0/0.1`）· 两材料完整 `UniaxialMaterial` + `snapshot/restore_state` · `lib.rs` 导出 · `registry.rs` 工厂 |
 | `feajs-api` | `model_io.rs`：`UNIAXIAL_TYPE_NAMES` 6→8（`Concrete04`、`BoucWen`），`uniaxial_from_state` 参数读取 + 状态恢复；M6.5 支持矩阵文档同步 |
 | `feajs-wasm` / facade | `classes.rs` 新增 `BoucWen` / `Concrete04` 类（构造校验 + getters + `kind`）；`MatSpec::from_js` 支持 2 种 `kind` 与可选键（`Concrete04` 5 参数 quirk 由 registry 复现）；`lib.rs` 导出；`build.mjs` node/web 导出 + `index.d.ts`（45 个 wasm 导出类 + `UniaxialMaterialSpec`） |
-| golden / 探针 | `oracle/cases/M7_materials_{boucwen,concrete04}.py` → `tests/golden/M7_materials_{boucwen,concrete04}.json`（BoucWen 5 协议 94 点；Concrete04 7 协议 117 点；容差 1e-8；旧 21 个 golden 未改；总 23）· `oracle/probes/probe_{boucwen,concrete04}.py`（golden 复现 max diff 0；rate 无关、fresh 切线、参数个数、正值取负、5 参数 quirk） |
-| 测试 | Rust `feajs-materials` +12 单测（62 total）· `crates/feajs-api/tests/m7_materials.rs` 6 tests · `m6_5_save_restore.rs` 24 tests（全内置材料列表 8 种）· JS `tests/js/m7_materials.test.ts` 8 tests（两 golden 桁架逐点应力、构造/校验、FiberSection `{kind}`、两材料 JSON+二进制快照续算） |
+| golden / 探针 | `oracle/cases/M7_materials_{boucwen,concrete04}.py` → `tests/golden/M7_materials_{boucwen,concrete04}.json`（BoucWen 8 协议 114 点；Concrete04 9 协议 138 点；容差 1e-8；旧 21 个 golden 未改；总 23；原协议数值逐位未变）· `oracle/probes/probe_{boucwen,concrete04}.py`（golden 复现 max diff 0；rate 无关、初始切线 `Ao≠1`、`setStrain(0)` 后 ko、n=10 多根、极端告警、峰前 `Ec0` 截断、`DBL_EPSILON` 零增量、参数个数、正值取负、5 参数 quirk） |
+| 测试 | Rust `feajs-materials` +17 单测（67 total；BoucWen 9 + Concrete04 8，含 M1 峰前卸载/`DBL_EPSILON`、M3 `Ao≠1`、M2 多根/大步长反向/失败回滚/非有限）· `crates/feajs-api/tests/m7_materials.rs` 7 tests（新增修订回归）· `m6_5_save_restore.rs` 24 tests（全内置材料列表 8 种）· JS `tests/js/m7_materials.test.ts` 10 tests（两 golden 桁架逐点应力、构造/校验、`Ao≠1` 初始切线/零应变步、Concrete04 峰前卸载切线、FiberSection `{kind}`、两材料 JSON+二进制快照续算） |
 | 示例 | `examples/materials_boucwen_concrete04.js`（BoucWen 40 步闭环滞回 + Concrete04 18 步循环 + 纤维截面压弯 6 步；`examples/README.md` 30 个） |
 | 文档 | `docs/specs/M7-03-materials-boucwen-concrete04.md` · `docs/00` §3m/头部/§4/§5 · `README.md` · `docs/02` M7 状态脚注 · `docs/specs/M6-5-save-restore.md` §4.2/§4.6 · `docs/guide/api-materials.md` / `site/guide/materials.md` · `docs/04` · `packages/fea.js/README.md` · `docs/guide/api-model.md` / `site/guide/model.md` · `examples/README.md` 等 |
 
@@ -38,15 +38,22 @@
 - 参数/公式：见 spec M7-03 §2/§3；OpenSees 3.8 参数签名 `BoucWen tag alpha ko n gamma beta Ao deltaA deltaNu deltaEta`（9 必填）、
   `Concrete04 tag fpc epsc0 epscu Ec0 <ft etu <beta>>`（4 必填，5 参数仅 ft 时受拉忽略，默认 `beta=0.1`）。
 - golden 对拍（Rust `m7_materials.rs --nocapture`，容差 1e-8；断言更严 ≤1e-10/≤1e-9）：
-  BoucWen 94 点 `max|Δσ|=1.421e-14`、`max|ΔE_t|=3.411e-13`；Concrete04 117 点 `max|Δσ|=4.441e-16`、
+  BoucWen 114 点 `max|Δσ|=1.421e-14`、`max|ΔE_t|=3.411e-13`；Concrete04 138 点 `max|Δσ|=4.441e-16`、
   `max|ΔE_t|=4.547e-13`（Python 独立参考：BW `≤1.5e-14/2.3e-13`、C04 `≤2.2e-16/4.6e-13`；无放宽）。
+- 独立 OpenSees 扫描（scratch）：Concrete04 24 组/1152 点 0 失败/0 超差 `1.776e-15 / 1.819e-12`（审查同集修复前
+  5 组失败 max `0.6447/1144` → 修复后 0 组 `2.665e-15 / 1.819e-12`）；BoucWen 26 组/740 点收敛 25 组 738 点
+  0 超差 `1.137e-13 / 1.364e-12`，极端 `n=0.5, ε=1000` 返回 `convergence` 回滚（OpenSees 告警返回
+  `938693.108`）；`Ao≠1` 初始切线差 0；90 组强非线性 `n>1` 72 组/312 点匹配、18 组 `convergence` 回滚。
 - 快照续算（Rust + JS，`toJSON`/`fromJSON` 与 `saveBinary`/`loadBinary`）：BoucWen 与 Concrete04 均
   `max diff = 0.000e0`（≤1e-12 断言）；`m6_5_save_restore` 6→8 材料往返通过。
 - 示例：BoucWen `peak σ=46.945879`、`min σ=-47.125582`、闭环耗能 `0.095365`；Concrete04 受压峰值 `-4.000000`、
-  受拉峰值 `0.400000`、耗能 `0.009177`；纤维截面 6 步末 `ux=0.300000`、`base Rx=32.0321`、`N=-1188.5363`、`M=-3211.8000`。
+  受拉峰值 `0.400000`、耗能 `0.009177`；纤维截面 6 步末 `ux=0.300000`、`base Rx=32.0174`、`N=-1188.5572`、`M=-3207.7215`
+  （修订后实跑：BoucWen 固定初值 `z=0.01` 使纤维截面末位略变，已回填）。
 - 与 OpenSees 行为差异（详见 spec M7-03 §5）：OpenSees 对数值不做范围校验（BoucWen 接受任意有限值、Concrete04
   正值压缩参数静默取负、`beta≤0` 产生 NaN），fea.js 以 `badArgs` 拒绝；BoucWen 可选 `tol/maxNumIter` 未暴露（固定
-  默认 1e-8/20）；其余响应（应力/切线/零增量/`ε==0`/5 参数 quirk）与 OpenSees 一致。
+  默认 1e-8/20）；**BoucWen 未收敛/奇异/非有限：OpenSees 告警并返回最后迭代值，fea.js 报错并回滚 trial**；
+  收敛协议上的响应（应力/切线/零增量/`ε==0`/5 参数 quirk/`Ec0` 截断/Newton 初值/`Ao` 初始切线/`DBL_EPSILON`）与
+  OpenSees 对齐到浮点舍入，不宣称完全一致。
 
 **不改动**：既有 `LoadControl` / `DisplacementControl` 行为、既有材料/单元/截面公式、既有 golden（原 21 个；M7-03 仅新增 2 个）、既有测试与 `docs/reviews/`。
 
@@ -102,16 +109,16 @@ const r = m.eigen(3); // 或 m.eigen() / m.eigen({ numModes: 3 })
 |---|---|
 | `cargo fmt --all -- --check` | ✓ |
 | `cargo clippy --workspace --all-targets -- -D warnings` | ✓ |
-| `cargo test --workspace` | **410 passed / 0 failed / 2 ignored**（392 + M7-03 18：`feajs-materials` 50→62（BoucWen 6 + Concrete04 6）· `feajs-api` `m7_materials.rs` +6；2 ignored = 既有 doctest + CLI 冒烟） |
+| `cargo test --workspace` | **416 passed / 0 failed / 2 ignored**（410 + 6：`feajs-materials` 62→67（+5：BoucWen 6→9 + Concrete04 6→8）· `feajs-api` `m7_materials.rs` 6→7；2 ignored = 既有 doctest + CLI 冒烟） |
 | `cargo test -p feajs-api --test m7_integrators --test m7_eigen` | **22 passed / 0 failed**（16 + 6） |
-| `cargo test -p feajs-api --test m7_materials` | **6 passed / 0 failed**（golden 2 · registry/校验 · 快照续算 2 · 支持矩阵；`--nocapture` 打印误差与 max diff 0） |
-| `pnpm --filter fea.js build:release` | ✓（wasm raw **1,378,729 B**；Node zlib gzip-9 **479,178 B**；较 392 基线 1,355,139 / 471,620 +23,590 / +7,558 B，来自 M7-03 两材料/registry/序列化/JS 类；≤1,572,864 / ≤512,000 ✓） |
-| `pnpm --filter feajs-web check:budget` | ✓（wasm-web / wasm-node raw 1,378,729 B ≤1,572,864 · gzip-9 479,178 B ≤512,000） |
-| `pnpm test`（vitest） | **32 files / 213 tests passed**（+1 file/8：`m7_materials.test.ts`；0 failed） |
+| `cargo test -p feajs-api --test m7_materials` | **7 passed / 0 failed**（golden 2（BoucWen 8 组 114 点、Concrete04 9 组 138 点）· 修订回归 1 · registry/校验 · 快照续算 2 · 支持矩阵；`--nocapture` 打印误差 `1.421e-14/3.411e-13`、`4.441e-16/4.547e-13` 与 max diff 0） |
+| `pnpm --filter fea.js build:release` | ✓（wasm raw **1,380,581 B**；Node zlib gzip-9 **479,837 B**；较 410 基线 +1,852 / +659 B；≤1,572,864 / ≤512,000 ✓） |
+| `pnpm --filter feajs-web check:budget` | ✓（wasm-web / wasm-node raw 1,380,581 B ≤1,572,864 · gzip-9 479,837 B ≤512,000） |
+| `pnpm test`（vitest） | **32 files / 215 tests passed**（+2：`m7_materials.test.ts` 8→10；0 failed） |
 | `node examples/*.js` | **30/30**（新增 `materials_boucwen_concrete04.js`；旧 29 个未改） |
-| `pnpm --filter feajs-web build` | ✓（wasm 1,355.13 kB / gzip 476.72 kB；主 JS 3,393.27 kB / gzip 869.67 kB；worker 87.78 kB；CSS 106.55 kB） |
-| `pnpm --filter feajs-web test:e2e` | **11 passed / 0 failed**（2.9 min，默认 msedge + SwiftShader；未改 demo，无回归） |
-| `pnpm docs:build` | ✓（vitepress v1.6.4；首跑 18.45 s，文档回填后复跑 13.67 s） |
+| `pnpm --filter feajs-web build` | ✓（wasm 1,380.58 kB / gzip 484.94 kB；主 JS 3,393.27 kB / gzip 869.67 kB；worker 90.49 kB；CSS 106.55 kB） |
+| `pnpm --filter feajs-web test:e2e` | **11 passed / 0 failed**（2.6 min，默认 msedge + SwiftShader；未改 demo，无回归） |
+| `pnpm docs:build` | ✓（vitepress v1.6.4；12.22 s 末次复跑） |
 | `site/` 内部词检查 | `grep -rn "codex\|审查\|M[0-9]-" site --include=*.md` 空（exit 1） |
 | goldens | **23**（原 21 未改 + `M7_materials_boucwen.json` / `M7_materials_concrete04.json`） |
 
@@ -157,7 +164,7 @@ const r = m.eigen(3); // 或 m.eigen() / m.eigen({ numModes: 3 })
 |---|---|---|
 | 优先级 1：`ArcLength` / `MinUnbalDispNorm` 积分器 | Rust `Integrator` 变体 + 独立求解函数 + `Session` 分派 + wasm/facade 类 + d.ts | ✅ 软化路径越过极限点（t 先升后降）；自适应步长符合公式；失败回滚；参数错误明确 |
 | 优先级 2：`eigen` 特征值 + 模态（自写） | `feajs-analysis/src/eigen.rs`（Cholesky + 循环 Jacobi，无新依赖）+ `Session::eigen` + `Model.eigen` + d.ts | ✅ 1-DOF/3-DOF 解析 ≤`7.2e-16`；悬臂梁 vs Euler–Bernoulli / NumPy ≤`5.7e-13`；残差 ≤`9.4e-13`；正交性 `4.3e-15`；切线频率变化；错误路径 |
-| 测试（Rust `m7_integrators.rs` / `m7_eigen.rs`，JS `m7_integrators.test.ts` / `m7_eigen.test.ts`） | 16 + 6 Rust（+ 分析层单测 4）；14 + 6 JS | ✅ 全过（M7 首批时 392 Rust / 31 files·205 vitest；M7-03 后 **410 / 32·213**） |
+| 测试（Rust `m7_integrators.rs` / `m7_eigen.rs`，JS `m7_integrators.test.ts` / `m7_eigen.test.ts`） | 16 + 6 Rust（+ 分析层单测 4）；14 + 6 JS | ✅ 全过（M7 首批时 392 Rust / 31 files·205 vitest；M7-03 修订后 **416 / 32·215**） |
 | 示例 `examples/arc_length_pushover.js` / `examples/modal_analysis.js` | 两示例可跑并打印对照数字 | ✅ |
 | 文档（specs / MILESTONE / 00 / README / guide / site / 04 / 包 README / 示例 README） | 本报告与链接文档 | ✅ |
 | 不回归既有行为 | `LoadControl` / `DisplacementControl` / 旧 21 golden 未改（现 23）/ 既有测试 | ✅（见 §4 实测） |
@@ -190,5 +197,5 @@ const r = m.eigen(3); // 或 m.eigen() / m.eigen({ numModes: 3 })
 - **`eigen` 振型符号**：最大幅值分量取正（确定性输出）。
 - **`MinUnbalDispNorm` 首步不裁剪**：`minLambda` / `maxLambda` 只约束后续步（首步固定 `dlambda1`）；`NormDispIncr` 假收敛风险已写入 spec/guide（建议收紧 `tol` 或用残差判据 `ArcLength`）。
 - **快照范围**：`ArcLength` 方向状态 `arcLengthPrevDu` 已随 M6.5 JSON/二进制快照保存（旧快照缺省 `null`，峰后恢复旧快照可能回弹已文档警示）；`MinUnbalDispNorm` 自适应状态仍不保存。
-- **M7-03（`BoucWen` / `Concrete04`）偏差**：fea.js 额外做物理域校验（OpenSees 3.8 对数值不做范围校验、Concrete04 正值压缩参数静默取负、`beta≤0` 产生 NaN），差异逐项列于 `docs/specs/M7-03-materials-boucwen-concrete04.md` §5；BoucWen 可选 `tol/maxNumIter` 固定默认不暴露；`Concrete04` 5 参数（仅 ft 无 etu）按 OpenSees 行为关闭受拉（registry/JS 类复现）；其余响应与 OpenSees 一致到浮点舍入（应力 ≤1.5e-14、切线 ≤4.6e-13）。`BoucWen` 参数 `gamma/beta` 不限制符号（允许硬化/软化组合）；Concrete04 压碎/受拉失效互相独立不可逆。
-- **未 `git add/commit/push/reset`**：审查修订与 M7-03（含文档回填与 release dist）在当前工作树，待父代理提交；`docs/reviews/` 未改动（审查报告由父代理归档）。
+- **M7-03（`BoucWen` / `Concrete04`）偏差**：fea.js 额外做物理域校验（OpenSees 3.8 对数值不做范围校验、Concrete04 正值压缩参数静默取负、`beta≤0` 产生 NaN），差异逐项列于 `docs/specs/M7-03-materials-boucwen-concrete04.md` §5；BoucWen 可选 `tol/maxNumIter` 固定默认不暴露；**OpenSees 3.8 对 BoucWen 未收敛仅告警并返回最后迭代值（继续 commit），fea.js 返回 `convergence`/`nonFinite` 并回滚 trial 到 committed 等价状态**（`n>1` 90 组扫描 18 组触发；极端 `n=0.5, ε=1000` 典型）；`Concrete04` 5 参数（仅 ft 无 etu）按 OpenSees 行为关闭受拉（registry/JS 类复现）。已对齐项：`Concrete04` 卸载刚度 `E_un=min(σ_min/(ε_min−ε_p), Ec0)` 与有效 `ε_p`（峰前卸载）、BoucWen Newton 固定初值 `z=0.01`（`n=10` 多根同根）、`Ao≠1` 初始切线 `α·ko+(1−α)·ko·Ao`、`Concrete04` `|Δε|<f64::EPSILON` 零增量边界。收敛协议上应力/切线匹配到浮点舍入（golden ≤`1.5e-14`/`4.6e-13`；独立扫描 ≤`1.14e-13`/`1.82e-12`）；不宣称与 OpenSees 完全一致。`BoucWen` 参数 `gamma/beta` 不限制符号（允许硬化/软化组合）；Concrete04 压碎/受拉失效互相独立不可逆。
+- **未 `git add/commit/push/reset`**：原 M7-03 实现已入库 `66157e2`；本次审查修订（代码/测试/golden/探针/文档/release dist）在当前工作树，待父代理提交（修订提交占位 `<待父代理提交>`）；`docs/reviews/` 未改动（审查报告由父代理归档）。

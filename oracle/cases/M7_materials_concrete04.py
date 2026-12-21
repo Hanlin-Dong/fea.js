@@ -6,7 +6,8 @@ Oracle: OpenSeesPy 3.8.0（dev-only；不随包发布）。参数：
 values.protocols = 多组参数（按实际传入的可选参数个数记录 `params` 键）+ 应变历史：
 每个点 `[strain, stress, tangent]`（`testUniaxialMaterial` + `setStrain` → `getStress/getTangent`；
 逐点提交）。覆盖：受压包络/卸载/再加载/压碎；受拉线性/指数软化/割线卸载/失效；
-默认 ft/etu/0.1；5 参数（仅 ft、缺 etu → 受拉忽略）；显式 etu=0；不同 Ec0/beta；过零点。
+默认 ft/etu/0.1；5 参数（仅 ft、缺 etu → 受拉忽略）；显式 etu=0；不同 Ec0/beta；过零点；
+峰前早期卸载（Karsan–Jirsa ε_p 给出 E_un > Ec0 时 OpenSees 封顶 Ec0 并重算有效 ε_p）。
 """
 TOLERANCE = {"rtol": 1e-8, "atol": 1e-8}
 
@@ -191,6 +192,41 @@ def run():
                 0.0011,
                 0.0,
                 -0.002,
+            ],
+        ),
+        _protocol(
+            "prepeak_ec0_cap",
+            BASE_KEYS,
+            [-4.0, -0.002, -0.02, 4000.0, 0.4, 0.001, 0.5],
+            [
+                0.0,
+                -0.001,
+                -0.0005,
+                -0.00025,
+                -0.0001,
+                0.0,
+                -0.0003,
+                -0.001,
+                -0.0015,
+                -0.0005,
+            ],
+        ),
+        _protocol(
+            "prepeak_ec0_cap_Ec3000",
+            BASE_KEYS,
+            [-4.0, -0.002, -0.02, 3000.0, 0.4, 0.001, 0.5],
+            [
+                0.0,
+                -0.0003,
+                -0.001,
+                -0.0006,
+                -0.0002,
+                0.0,
+                -0.002,
+                -0.0005,
+                -0.0012,
+                -0.0004,
+                0.0,
             ],
         ),
     ]
