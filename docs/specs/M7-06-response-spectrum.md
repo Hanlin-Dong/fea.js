@@ -1,6 +1,6 @@
 # M7-06 · `responseSpectrum` 反应谱分析
 
-> 日期：2026-12-21 · 状态：**M7-06（`docs/02` §M7 优先级 9 前半）实现完成，提交占位 `父代理验收后提交`**。clean-room、无新外部依赖；未硬编码 OpenSees 对拍（按标准结构动力学教材公式自写，见 §8 文献）。
+> 日期：2026-12-21 · 状态：**M7-06（`docs/02` §M7 优先级 9 前半）实现完成（提交 `86834be`；独立审查结论 通过 0 Blocker / 0 Major / 2 Minor → 2 Minor 已修订：`numModes=0` 两层文案注明、单点谱说明）**。clean-room、无新外部依赖；未硬编码 OpenSees 对拍（按标准结构动力学教材公式自写，见 §8 文献）。
 > 位置：`crates/feajs-analysis/src/response_spectrum.rs`（新模块）·
 > `crates/feajs-api/src/session.rs`（`Session::response_spectrum`）·
 > `crates/feajs-wasm/src/classes.rs`（`Model.responseSpectrum` + 选项解析）·
@@ -206,7 +206,7 @@ interp(T):
     否则               → Sa_k + (T − T_k)/(T_{k+1} − T_k) · (Sa_{k+1} − Sa_k)
 ```
 
-- **范围外约定：端点常值外推**（`T < T_min → Sa(T_min)`、`T > T_max → Sa(T_max)`），不报错、不隐藏；`T = 0` 点允许（PGA），`Sa = 0` 允许；`T_i = 2π/ω_i > 0`。
+- **范围外约定：端点常值外推**（`T < T_min → Sa(T_min)`、`T > T_max → Sa(T_max)`），不报错、不隐藏；`T = 0` 点允许（PGA），`Sa = 0` 允许；**单点谱**（仅一点 `(T0,Sa0)`）时任意 `T` 均取该点 `Sa0`（常数外推，已由测试锁定）；`T_i = 2π/ω_i > 0`。
 - `interpolate_spectrum` 公开辅助：空谱 / 非有限 `period` → `NaN`（调用方先 `validate_spectrum`）。
 
 ### 3.4 模态量
@@ -259,7 +259,7 @@ V    = sqrt( max(0, Σ_i Σ_k ρ_ik V_i V_k) )
 | 未知选项键 / 非对象（`null`/数组/原始值/缺参） / 缺 `spectrum` 或 `direction` / 点非 `[T,Sa]` 数组 / 长度≠2 / 元素非数 / `combine` 非字符串或未知 / `damping` 非数 / `direction` 或 `numModes` 非数或非正整数或负数 | `badArgs` | 选项校验（JS 层） |
 | 谱点 `T`/`Sa` 非有限；`direction` / `damping` / `numModes` 为 `NaN`/`±Inf` | `nonFinite` | 参数非有限 |
 | 谱为空 / `T<0` / `Sa<0` / `T` 非严格递增（含重复 `T`） | `badArgs` | `spectrum ...` / `strictly increasing` |
-| `numModes = 0` | `badArgs` | `numModes must be >= 1` |
+| `numModes = 0` | `badArgs` | Rust：`numModes must be >= 1`；JS 解析层：`responseSpectrum: numModes must be a positive integer, got 0` |
 | `numModes > n_free` | `badArgs` | `exceeds number of free dofs` |
 | 全固定（无自由 dof） | `badArgs` | `no free dofs (all dofs are fixed)` |
 | `direction >= ndf` | `badArgs` | `direction ... out of range (must be < ndf)` |
