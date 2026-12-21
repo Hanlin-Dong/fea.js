@@ -1170,6 +1170,16 @@ impl Session {
         if step_size == 0.0 {
             return Err(FeaError::bad_args("LoadControl: stepSize must be non-zero"));
         }
+        // M7-04：新算法的参数校验（steps == 0 也执行；既有 Linear/Newton 行为不变）
+        if matches!(
+            algorithm,
+            Algorithm::NewtonLineSearch { .. }
+                | Algorithm::Broyden { .. }
+                | Algorithm::BFGS { .. }
+                | Algorithm::KrylovNewton { .. }
+        ) {
+            validate_nonlinear_algorithm(algorithm, "LoadControl")?;
+        }
         let res = (|| -> Result<(), FeaError> {
             for _ in 0..steps {
                 let t_new = self.time + step_size;
@@ -1915,6 +1925,16 @@ impl Session {
         // 切换积分器：清除 ArcLength 方向延续 / MinUnbalDispNorm 自适应状态（M7-01）
         self.arc_length_prev_du = None;
         self.min_unbal_state = None;
+        // M7-04：新算法的参数校验（steps == 0 也执行；既有 Newton/ModifiedNewton 行为不变）
+        if matches!(
+            algorithm,
+            Algorithm::NewtonLineSearch { .. }
+                | Algorithm::Broyden { .. }
+                | Algorithm::BFGS { .. }
+                | Algorithm::KrylovNewton { .. }
+        ) {
+            validate_nonlinear_algorithm(algorithm, "DisplacementControl")?;
+        }
         let ndf = self.domain.ndf;
         let order = self.domain.node_order();
         let pos: FxHashMap<Tag, usize> = order.iter().enumerate().map(|(i, &tg)| (tg, i)).collect();

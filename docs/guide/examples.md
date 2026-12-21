@@ -66,6 +66,7 @@ node examples/modal_analysis.js
 | [`save_restore_pushover.js`](../../examples/save_restore_pushover.js) | **M6.5** · save / restore：非线性纤维柱 pushover（Concrete02 + Steel01）连续 10 步 vs 第 5 步后 `toJSON/fromJSON`、`saveBinary/loadBinary` 恢复续 5 步；打印快照规模/往返一致/max diff | `tests/js/m6_5_save_restore.test.ts` | —（与连续路径对比） |
 | [`arc_length_pushover.js`](../../examples/arc_length_pushover.js) | **M7-01** · `ArcLength`（`‖Δu‖₂=Δs`）Concrete01 受压软化桁架 15 步越过峰值（t 先升后降）+ 与 `DisplacementControl` 同 u 对照 + `MinUnbalDispNorm` 自适应 Δλ 上升段 | `tests/js/m7_integrators.test.ts` | —（解析平衡路径） |
 | [`modal_analysis.js`](../../examples/modal_analysis.js) | **M7-02** · `m.eigen(3)` 2D 悬臂梁前 3 阶（Euler–Bernoulli 理论对照）+ 残差/正交性 + Steel01 屈服前后切线频率 | `tests/js/m7_eigen.test.ts` | —（解析 / 理论） |
+| [`advanced_algorithms.js`](../../examples/advanced_algorithms.js) | **M7-04** · `NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton` 与 `NewtonRaphson` 对照：Concrete01 软化 `LoadControl 0.5×8`、BoucWen `n=10` 单步 `P=970`（`KrylovNewton` 9<10，`maxIter=9` 回滚）、`ArcLength` + `KrylovNewton` 15 步 | `tests/js/m7_algorithms.test.ts` | —（与 Newton 对照） |
 
 ## 1. `example1_1.js` · 2D 三杆桁架
 

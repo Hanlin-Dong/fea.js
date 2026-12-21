@@ -34,6 +34,7 @@
 | [`arc_length_pushover.js`](arc_length_pushover.js) | **M7-01** · `ArcLength`（位移范数 `‖Δu‖₂=Δs`）软化路径 pushover：Concrete01 受压软化桁架（L=10, A=2）15 步越过峰值 `t=8 @ u=-0.02`（采样峰值步 7 `t=7.961111`、末步 `7.027778`）+ 与 `DisplacementControl` 同 u 对照 `max |Δt| = 8.882e-16` + `MinUnbalDispNorm` 上升段 8 步自适应 Δλ | `tests/js/m7_integrators.test.ts` | —（解析平衡路径） |
 | [`modal_analysis.js`](modal_analysis.js) | **M7-02** · `eigen` 模态分析：2D 悬臂梁（8 单元 `ElasticBeamColumn2D` 一致质量）前 3 阶 `λ/ω/f/T` + Euler–Bernoulli 理论对照（一阶 ω 相对误差 2.08e-6）+ 振型摘要 + 残差 `9.43e-13` / `ΦᵀMΦ−I` `4.31e-15` + Steel01 屈服前后切线频率 λ 100→10 | `tests/js/m7_eigen.test.ts` | —（解析 / 理论） |
 | [`materials_boucwen_concrete04.js`](materials_boucwen_concrete04.js) | **M7-03** · `BoucWen`（Bouc–Wen–Baber–Noori 光滑滞回 + 退化，40 步闭环）与 `Concrete04`（Popovics + Karsan–Jirsa + 指数受拉，18 步循环）；纤维截面压弯（`RectPatch Concrete04 + 2×StraightLayer BoucWen` + `DispBeamColumn2D` Lobatto3，6 步） | —（解析/能量） | —（解析） |
+| [`advanced_algorithms.js`](advanced_algorithms.js) | **M7-04** · 四种静力收敛算法：Concrete01 软化桁架 `LoadControl 0.5×8` 下 `NewtonRaphson` / `NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton` 迭代数与末态对照（与 Newton 差 ≤`1e-14`）；BoucWen `n=10` 单步 `P=970` 展示 `KrylovNewton` 9 次 < Newton 10 次（`maxIter=9` 时 Newton 失败并回滚、Krylov 成功）；`ArcLength` + `KrylovNewton` 15 步软化路径与 Newton 差 ≤`8.9e-16` | `tests/js/m7_algorithms.test.ts` | —（与 Newton 对照） |
 
 ## 运行
 
@@ -72,6 +73,7 @@ node examples/save_restore_pushover.js
 node examples/arc_length_pushover.js
 node examples/modal_analysis.js
 node examples/materials_boucwen_concrete04.js
+node examples/advanced_algorithms.js
 ```
 
 ## 预期输出
@@ -409,6 +411,27 @@ $ node examples/materials_boucwen_concrete04.js
      6    0.300000     32.0174  -1188.5572   -3207.7215  (t=32.017)
 
 materials_boucwen_concrete04: OK
+
+$ node examples/advanced_algorithms.js
+1) Concrete01 软化桁架 LoadControl（0.5 × 8 步，P=-t）
+   NewtonRaphson     its=[4,4,4,4,4,4,4,4]  u_end=-5.857864e-3  N_end=-4.000000
+   NewtonLineSearch   its=[4,4,4,4,4,4,4,4]  u_end=-5.857864e-3  max|Δu|=0.00e+0  max|ΔR|=0.00e+0  max|ΔN|=0.00e+0
+   Broyden            its=[4,4,4,5,5,5,5,5]  u_end=-5.857864e-3  max|Δu|=5.00e-16  max|ΔR|=0.00e+0  max|ΔN|=0.00e+0
+   BFGS               its=[4,4,4,5,5,5,5,5]  u_end=-5.857864e-3  max|Δu|=5.00e-16  max|ΔR|=0.00e+0  max|ΔN|=0.00e+0
+   KrylovNewton       its=[4,4,4,4,4,4,4,4]  u_end=-5.857864e-3  max|Δu|=0.00e+0  max|ΔR|=0.00e+0  max|ΔN|=0.00e+0
+
+2) BoucWen 大应变杆（n=10, P=970；NewtonLineSearch / Broyden / BFGS / KrylovNewton）
+   NewtonRaphson      it=10  u=3.69417033e+0  N=970.000000
+   NewtonLineSearch   it=10  u=3.69417033e+0  max|Δu|=0.00e+0  max|ΔN|=0.00e+0
+   Broyden            it=13  u=3.69417033e+0  max|Δu|=1.07e-14  max|ΔN|=0.00e+0
+   BFGS               it=13  u=3.69417033e+0  max|Δu|=1.07e-14  max|ΔN|=0.00e+0
+   KrylovNewton       it=9  u=3.69417033e+0  max|Δu|=2.66e-15  max|ΔN|=0.00e+0
+   maxIter=9: KrylovNewton OK (9 次) / NewtonRaphson → convergence（已回滚 time=0, u=0）
+
+3) ArcLength + KrylovNewton（Concrete01 软化 Δs=0.003 × 15 步，越过峰值）
+   t_end=7.027777778  u_end=-4.500000e-2  max|Δt vs Newton|=8.88e-16  max|‖Δu‖-Δs|=2.60e-18
+
+advanced_algorithms: OK（13/13 checks）
 ```
 
-共 **30** 个示例（全部 `node examples/*.js` 可跑；`save_restore_pushover.js` 退出码 0 且末行 `PASS`）。
+共 **31** 个示例（全部 `node examples/*.js` 可跑；`save_restore_pushover.js` 退出码 0 且末行 `PASS`）。

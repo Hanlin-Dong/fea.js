@@ -664,13 +664,10 @@ impl Model {
                                 parse_algo_opts(Some(alg.clone()), "ModifiedNewton")?;
                             algorithm = Algorithm::ModifiedNewton { tol, max_iter };
                         }
-                        other
-                            if ["KrylovNewton", "NewtonLineSearch", "BFGS", "Broyden"]
-                                .contains(&other) =>
-                        {
-                            return Err(to_js_err(FeaError::Unimplemented(format!(
-                                "algorithm {other:?}: not implemented yet (Linear / NewtonRaphson / ModifiedNewton only)"
-                            ))));
+                        "NewtonLineSearch" | "Broyden" | "BFGS" | "KrylovNewton" => {
+                            // M7-04：必须由对应 wasm 类构造（裸对象 {kind:"..."} 保持旧行为 → unimplemented）
+                            algorithm = parse_new_algorithm_instance(k.as_str(), &alg)
+                                .map_err(to_js_err)?;
                         }
                         other => {
                             return Err(to_js_err(FeaError::bad_args(format!(
@@ -705,6 +702,12 @@ impl Model {
                 }
             }
         }
+        if is_transient && is_m7_04_algorithm(algorithm) {
+            return Err(to_js_err(FeaError::Unimplemented(
+                "transient analysis supports algorithm Linear / NewtonRaphson / ModifiedNewton only (M7-04 algorithms are static-only)"
+                    .to_string(),
+            )));
+        }
         let flow = if is_transient {
             if static_integrator.is_some() {
                 return Err(to_js_err(FeaError::bad_args(
@@ -738,7 +741,7 @@ impl Model {
                 Some(Integrator::ArcLength { .. }) => {
                     if algorithm_explicit && matches!(algorithm, Algorithm::Linear) {
                         return Err(to_js_err(FeaError::bad_args(
-                            "ArcLength requires algorithm NewtonRaphson or ModifiedNewton (explicit Linear is not supported)",
+                            "ArcLength requires a nonlinear algorithm (NewtonRaphson / ModifiedNewton / NewtonLineSearch / Broyden / BFGS / KrylovNewton); explicit Linear is not supported",
                         )));
                     }
                     if !algorithm_explicit {
@@ -751,7 +754,7 @@ impl Model {
                 Some(Integrator::MinUnbalDispNorm { .. }) => {
                     if algorithm_explicit && matches!(algorithm, Algorithm::Linear) {
                         return Err(to_js_err(FeaError::bad_args(
-                            "MinUnbalDispNorm requires algorithm NewtonRaphson or ModifiedNewton (explicit Linear is not supported)",
+                            "MinUnbalDispNorm requires a nonlinear algorithm (NewtonRaphson / ModifiedNewton / NewtonLineSearch / Broyden / BFGS / KrylovNewton); explicit Linear is not supported",
                         )));
                     }
                     if !algorithm_explicit {
@@ -1833,6 +1836,10 @@ impl Truss {
 
 const CLASS_NODE: &str = "Node";
 const CLASS_SHELL_SECTION: &str = "ElasticMembranePlateSection";
+const CLASS_NEWTON_LINE_SEARCH: &str = "NewtonLineSearch";
+const CLASS_BROYDEN: &str = "Broyden";
+const CLASS_BFGS: &str = "BFGS";
+const CLASS_KRYLOV_NEWTON: &str = "KrylovNewton";
 
 thread_local! {
     /// facade 在模块加载（node）/ `init()`（web）时登记的 wasm-bindgen 类构造器（M4-03）。
@@ -1852,6 +1859,10 @@ pub fn feajs_register_class(name: &str, ctor: JsValue) -> Result<(), JsValue> {
     let key: &'static str = match name {
         CLASS_NODE => CLASS_NODE,
         CLASS_SHELL_SECTION => CLASS_SHELL_SECTION,
+        CLASS_NEWTON_LINE_SEARCH => CLASS_NEWTON_LINE_SEARCH,
+        CLASS_BROYDEN => CLASS_BROYDEN,
+        CLASS_BFGS => CLASS_BFGS,
+        CLASS_KRYLOV_NEWTON => CLASS_KRYLOV_NEWTON,
         other => {
             return Err(to_js_err(FeaError::bad_args(format!(
                 "__feajsRegisterClass: unknown class {other:?}"
@@ -4732,6 +4743,170 @@ fn parse_eigen_modes(v: &Option<JsValue>) -> Result<usize, FeaError> {
     }
 }
 
+/// 解析区间 `(0, 1)` 的可选数值键（未知键不读取；与 `parse_algo_opts` 行为一致）。
+fn parse_unit_interval_opt(
+    opts: Option<&JsValue>,
+    what: &str,
+    key: &str,
+    default: f64,
+) -> Result<f64, JsValue> {
+    let mut out = default;
+    if let Some(o) = opts {
+        if !o.is_undefined() && !o.is_null() {
+            if let Some(v) = opt_f64(o, key).map_err(to_js_err)? {
+                if !v.is_finite() {
+                    return Err(to_js_err(FeaError::NonFinite(format!(
+                        "{what}: {key} = {v}"
+                    ))));
+                }
+                if v <= 0.0 || v >= 1.0 {
+                    return Err(to_js_err(FeaError::bad_args(format!(
+                        "{what}: {key} must be in (0, 1), got {v}"
+                    ))));
+                }
+                out = v;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 读注册类实例的原型 getter 数值（实例校验已由 `is_instance_of_registered` 完成）。
+fn algo_getter_f64(
+    v: &JsValue,
+    class: &'static str,
+    prop: &str,
+    what: &str,
+) -> Result<f64, FeaError> {
+    let x = class_getter_value(v, class, prop)
+        .and_then(|z| z.as_f64())
+        .ok_or_else(|| FeaError::bad_args(format!("{what}: missing numeric getter {prop:?}")))?;
+    if !x.is_finite() {
+        return Err(FeaError::NonFinite(format!("{what}: {prop} = {x}")));
+    }
+    Ok(x)
+}
+
+fn algo_getter_usize(
+    v: &JsValue,
+    class: &'static str,
+    prop: &str,
+    what: &str,
+) -> Result<usize, FeaError> {
+    let x = algo_getter_f64(v, class, prop, what)?;
+    if x.fract() != 0.0 || x < 1.0 || x > 1e15 {
+        return Err(FeaError::bad_args(format!(
+            "{what}: {prop} must be a positive integer, got {x}"
+        )));
+    }
+    Ok(x as usize)
+}
+
+/// M7-04 算法实例解析（必须由对应 wasm 类构造；裸 `{kind}` 对象保持旧 `unimplemented` 行为）。
+fn parse_new_algorithm_instance(kind: &str, alg: &JsValue) -> Result<Algorithm, FeaError> {
+    match kind {
+        "NewtonLineSearch" => {
+            if !is_instance_of_registered(alg, CLASS_NEWTON_LINE_SEARCH) {
+                return Err(FeaError::Unimplemented(
+                    "algorithm \"NewtonLineSearch\": plain objects are not supported; construct with new NewtonLineSearch({ tol?, maxIter?, eta?, minAlpha? })"
+                        .to_string(),
+                ));
+            }
+            let tol = algo_getter_f64(alg, CLASS_NEWTON_LINE_SEARCH, "tol", kind)?;
+            let max_iter = algo_getter_usize(alg, CLASS_NEWTON_LINE_SEARCH, "maxIter", kind)?;
+            let eta = algo_getter_f64(alg, CLASS_NEWTON_LINE_SEARCH, "eta", kind)?;
+            let min_alpha = algo_getter_f64(alg, CLASS_NEWTON_LINE_SEARCH, "minAlpha", kind)?;
+            if tol <= 0.0 {
+                return Err(FeaError::bad_args(format!(
+                    "{kind}: tol must be > 0, got {tol}"
+                )));
+            }
+            if eta <= 0.0 || eta >= 1.0 || min_alpha <= 0.0 || min_alpha >= 1.0 {
+                return Err(FeaError::bad_args(format!(
+                    "{kind}: eta/minAlpha must be in (0, 1), got {eta}/{min_alpha}"
+                )));
+            }
+            Ok(Algorithm::NewtonLineSearch {
+                tol,
+                max_iter,
+                eta,
+                min_alpha,
+            })
+        }
+        "Broyden" => {
+            if !is_instance_of_registered(alg, CLASS_BROYDEN) {
+                return Err(FeaError::Unimplemented(
+                    "algorithm \"Broyden\": plain objects are not supported; construct with new Broyden({ tol?, maxIter? })"
+                        .to_string(),
+                ));
+            }
+            let tol = algo_getter_f64(alg, CLASS_BROYDEN, "tol", kind)?;
+            let max_iter = algo_getter_usize(alg, CLASS_BROYDEN, "maxIter", kind)?;
+            if tol <= 0.0 {
+                return Err(FeaError::bad_args(format!(
+                    "{kind}: tol must be > 0, got {tol}"
+                )));
+            }
+            Ok(Algorithm::Broyden { tol, max_iter })
+        }
+        "BFGS" => {
+            if !is_instance_of_registered(alg, CLASS_BFGS) {
+                return Err(FeaError::Unimplemented(
+                    "algorithm \"BFGS\": plain objects are not supported; construct with new BFGS({ tol?, maxIter? })"
+                        .to_string(),
+                ));
+            }
+            let tol = algo_getter_f64(alg, CLASS_BFGS, "tol", kind)?;
+            let max_iter = algo_getter_usize(alg, CLASS_BFGS, "maxIter", kind)?;
+            if tol <= 0.0 {
+                return Err(FeaError::bad_args(format!(
+                    "{kind}: tol must be > 0, got {tol}"
+                )));
+            }
+            Ok(Algorithm::BFGS { tol, max_iter })
+        }
+        "KrylovNewton" => {
+            if !is_instance_of_registered(alg, CLASS_KRYLOV_NEWTON) {
+                return Err(FeaError::Unimplemented(
+                    "algorithm \"KrylovNewton\": plain objects are not supported; construct with new KrylovNewton({ tol?, maxIter?, maxDim? })"
+                        .to_string(),
+                ));
+            }
+            let tol = algo_getter_f64(alg, CLASS_KRYLOV_NEWTON, "tol", kind)?;
+            let max_iter = algo_getter_usize(alg, CLASS_KRYLOV_NEWTON, "maxIter", kind)?;
+            let max_dim = algo_getter_usize(alg, CLASS_KRYLOV_NEWTON, "maxDim", kind)?;
+            if tol <= 0.0 {
+                return Err(FeaError::bad_args(format!(
+                    "{kind}: tol must be > 0, got {tol}"
+                )));
+            }
+            if max_dim > 8 {
+                return Err(FeaError::bad_args(format!(
+                    "{kind}: maxDim must be in 1..=8, got {max_dim}"
+                )));
+            }
+            Ok(Algorithm::KrylovNewton {
+                tol,
+                max_iter,
+                max_dim,
+            })
+        }
+        other => Err(FeaError::bad_args(format!(
+            "unknown algorithm kind {other:?}"
+        ))),
+    }
+}
+
+fn is_m7_04_algorithm(algorithm: Algorithm) -> bool {
+    matches!(
+        algorithm,
+        Algorithm::NewtonLineSearch { .. }
+            | Algorithm::Broyden { .. }
+            | Algorithm::BFGS { .. }
+            | Algorithm::KrylovNewton { .. }
+    )
+}
+
 /// 解析 `{ tol?, maxIter? }`：默认 `tol = 1e-10`、`maxIter = 30`。
 fn parse_algo_opts(opts: Option<JsValue>, what: &str) -> Result<(f64, usize), JsValue> {
     let mut tol = 1e-10f64;
@@ -4830,6 +5005,191 @@ impl ModifiedNewton {
     #[wasm_bindgen(getter)]
     pub fn kind(&self) -> String {
         "ModifiedNewton".to_string()
+    }
+}
+
+/// `new NewtonLineSearch({ tol?, maxIter?, eta?, minAlpha? })` — Newton + Armijo 回溯线搜索（M7-04）。
+///
+/// 默认 `tol = 1e-10`、`maxIter = 30`（与 `NewtonRaphson` 一致）、`eta = 0.5`、`minAlpha = 1e-4`；
+/// 已知键读取并校验（tol 有限 `>0`、maxIter 整数 `>=1`、eta/minAlpha 有限且 `∈ (0,1)`）；
+/// 与既有 `parse_algo_opts` 一致，未知键被忽略（不报错）。
+#[wasm_bindgen]
+pub struct NewtonLineSearch {
+    tol: f64,
+    max_iter: usize,
+    eta: f64,
+    min_alpha: f64,
+}
+
+#[wasm_bindgen]
+impl NewtonLineSearch {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: Option<JsValue>) -> Result<NewtonLineSearch, JsValue> {
+        let (tol, max_iter) = parse_algo_opts(opts.clone(), "NewtonLineSearch")?;
+        let eta = parse_unit_interval_opt(opts.as_ref(), "NewtonLineSearch", "eta", 0.5)?;
+        let min_alpha =
+            parse_unit_interval_opt(opts.as_ref(), "NewtonLineSearch", "minAlpha", 1e-4)?;
+        Ok(NewtonLineSearch {
+            tol,
+            max_iter,
+            eta,
+            min_alpha,
+        })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn tol(&self) -> f64 {
+        self.tol
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn maxIter(&self) -> f64 {
+        self.max_iter as f64
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn eta(&self) -> f64 {
+        self.eta
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn minAlpha(&self) -> f64 {
+        self.min_alpha
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "NewtonLineSearch".to_string()
+    }
+}
+
+/// `new Broyden({ tol?, maxIter? })` — good Broyden 逆 Jacobian 更新（M7-04）。
+/// 默认 `tol = 1e-10`、`maxIter = 30`；与 `parse_algo_opts` 一致未知键忽略。
+#[wasm_bindgen]
+pub struct Broyden {
+    tol: f64,
+    max_iter: usize,
+}
+
+#[wasm_bindgen]
+impl Broyden {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: Option<JsValue>) -> Result<Broyden, JsValue> {
+        let (tol, max_iter) = parse_algo_opts(opts, "Broyden")?;
+        Ok(Broyden { tol, max_iter })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn tol(&self) -> f64 {
+        self.tol
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn maxIter(&self) -> f64 {
+        self.max_iter as f64
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "Broyden".to_string()
+    }
+}
+
+/// `new BFGS({ tol?, maxIter? })` — BFGS 逆 Hessian 更新（M7-04）。
+/// 默认 `tol = 1e-10`、`maxIter = 30`；与 `parse_algo_opts` 一致未知键忽略。
+#[wasm_bindgen]
+pub struct BFGS {
+    tol: f64,
+    max_iter: usize,
+}
+
+#[wasm_bindgen]
+impl BFGS {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: Option<JsValue>) -> Result<BFGS, JsValue> {
+        let (tol, max_iter) = parse_algo_opts(opts, "BFGS")?;
+        Ok(BFGS { tol, max_iter })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn tol(&self) -> f64 {
+        self.tol
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn maxIter(&self) -> f64 {
+        self.max_iter as f64
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "BFGS".to_string()
+    }
+}
+
+/// `new KrylovNewton({ tol?, maxIter?, maxDim? })` — Newton + Anderson/Krylov(m) 加速（M7-04）。
+/// 默认 `tol = 1e-10`、`maxIter = 30`、`maxDim = 4`；`maxDim` 整数 `∈ [1, 8]`；未知键按既有行为忽略。
+#[wasm_bindgen]
+pub struct KrylovNewton {
+    tol: f64,
+    max_iter: usize,
+    max_dim: usize,
+}
+
+#[wasm_bindgen]
+impl KrylovNewton {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: Option<JsValue>) -> Result<KrylovNewton, JsValue> {
+        let (tol, max_iter) = parse_algo_opts(opts.clone(), "KrylovNewton")?;
+        let mut max_dim = 4usize;
+        if let Some(o) = opts {
+            if !o.is_undefined() && !o.is_null() {
+                if let Some(v) = opt_f64(&o, "maxDim").map_err(to_js_err)? {
+                    if !v.is_finite() {
+                        return Err(to_js_err(FeaError::NonFinite(format!(
+                            "KrylovNewton: maxDim = {v}"
+                        ))));
+                    }
+                    if v.fract() != 0.0 || !(1.0..=8.0).contains(&v) {
+                        return Err(to_js_err(FeaError::bad_args(format!(
+                            "KrylovNewton: maxDim must be an integer in 1..=8, got {v}"
+                        ))));
+                    }
+                    max_dim = v as usize;
+                }
+            }
+        }
+        Ok(KrylovNewton {
+            tol,
+            max_iter,
+            max_dim,
+        })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn tol(&self) -> f64 {
+        self.tol
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn maxIter(&self) -> f64 {
+        self.max_iter as f64
+    }
+
+    #[wasm_bindgen(getter)]
+    #[allow(non_snake_case)]
+    pub fn maxDim(&self) -> f64 {
+        self.max_dim as f64
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "KrylovNewton".to_string()
     }
 }
 

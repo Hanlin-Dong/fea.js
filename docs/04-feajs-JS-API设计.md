@@ -120,21 +120,25 @@ s.setTrialStrain(0.002); s.stress(); s.tangent();
 |---|---|
 | `LoadControl` | `{ stepSize }` |
 | `DisplacementControl` | `{ node, dof: "ux" \| 1, step }` |
-| `ArcLength` | `{ step }`（位移范数柱面弧长 `‖Δu‖₂ = Δs`；需 `NewtonRaphson`/`ModifiedNewton`，未指定 `algorithm` 时默认 `NewtonRaphson`；显式 `Linear` → `badArgs`） |
-| `MinUnbalDispNorm` | `{ dlambda1, Jd?, minLambda?, maxLambda? }`（自适应荷载步；`Δλ_next = sign·clamp(|Δλ|·Jd/max(k,1))`；需 `NewtonRaphson`/`ModifiedNewton`，未指定时默认 `NewtonRaphson`；显式 `Linear` → `badArgs`；首步不裁剪，min/max 仅约束后续步） |
+| `ArcLength` | `{ step }`（位移范数柱面弧长 `‖Δu‖₂ = Δs`；需非线性算法 `NewtonRaphson`/`ModifiedNewton`/`NewtonLineSearch`/`Broyden`/`BFGS`/`KrylovNewton`，未指定 `algorithm` 时默认 `NewtonRaphson`；显式 `Linear` → `badArgs`） |
+| `MinUnbalDispNorm` | `{ dlambda1, Jd?, minLambda?, maxLambda? }`（自适应荷载步；`Δλ_next = sign·clamp(|Δλ|·Jd/max(k,1))`；需非线性算法 `NewtonRaphson`/`ModifiedNewton`/`NewtonLineSearch`/`Broyden`/`BFGS`/`KrylovNewton`，未指定时默认 `NewtonRaphson`；显式 `Linear` → `badArgs`；首步不裁剪，min/max 仅约束后续步） |
 | `Newmark` | `{ gamma, beta }` |
 | `HHT` | `{ alpha }` |
 | `TRBDF2` | `{}`（M3 可后置） |
 | `Linear` | `{}`（算法） |
 | `NewtonRaphson` | `{ tol?, maxIter?, test?: "normDispIncr" \| "normUnbalance" \| "energyIncr" \| "fixedNumIter" }` |
 | `ModifiedNewton` | 同上（默认 `test: "normUnbalance"`） |
+| `NewtonLineSearch` | `{ tol?, maxIter?, eta?, minAlpha? }`（默认 `tol=1e-10`, `maxIter=30`, `eta=0.5`, `minAlpha=1e-4`；Armijo 回溯 + 非单调 GLL 参考；仅静力） |
+| `Broyden` | `{ tol?, maxIter? }`（默认同上；good Broyden 逆更新，每步 `H₀=K_t⁻¹`；仅静力） |
+| `BFGS` | `{ tol?, maxIter? }`（默认同上；BFGS 逆 Hessian 更新，支持非对称增广系统；仅静力） |
+| `KrylovNewton` | `{ tol?, maxIter?, maxDim? }`（默认 `maxDim=4`，整数 `1..=8`；Newton + Anderson(m) type-II 加速；仅静力） |
 
 `m.analysis(type, cfg)` 的 `cfg` 字段：
 
 ```ts
 {
   integrator?: LoadControl | DisplacementControl | ArcLength | MinUnbalDispNorm | Newmark | HHT | TRBDF2,   // 默认: static→LoadControl(1), transient→Newmark(0.5,0.25)
-  algorithm?:  Linear | NewtonRaphson | ModifiedNewton,                    // 默认: Linear
+  algorithm?:  Linear | NewtonRaphson | ModifiedNewton | NewtonLineSearch | Broyden | BFGS | KrylovNewton,  // 默认: Linear（新 4 种仅静力）
   solver?:     "bandGeneral" | "bandSPD" | "fullGeneral" | "profileSPD" | "sparseGeneral" | "sparseSYM" | "diagonal",  // 默认 bandGeneral
   numberer?:   "plain" | "rcm",                                            // 默认 rcm
   constraints?:"plain" | "transformation" | "penalty",                     // 默认 plain

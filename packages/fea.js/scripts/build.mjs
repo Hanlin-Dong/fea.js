@@ -212,6 +212,11 @@ Model_.prototype.addElement = function (el) {
 const __registerFacadeClasses = () => {
   wasm.__feajsRegisterClass("Node", wasm.Node);
   wasm.__feajsRegisterClass("ElasticMembranePlateSection", wasm.ElasticMembranePlateSection);
+  // M7-04 静力收敛算法类（instanceof 校验；裸 {kind} 对象仍按旧行为拒绝）
+  wasm.__feajsRegisterClass("NewtonLineSearch", wasm.NewtonLineSearch);
+  wasm.__feajsRegisterClass("Broyden", wasm.Broyden);
+  wasm.__feajsRegisterClass("BFGS", wasm.BFGS);
+  wasm.__feajsRegisterClass("KrylovNewton", wasm.KrylovNewton);
 };
 // facade: M6-03 WASM 插件运行时（loadWasmPlugin；Node / 浏览器 / Worker 通用）
 //   - uniaxial：校验 feajs_abi_version() === 1 → 构造 proto（内部句柄存 Symbol("feajs.plugin.handle")
@@ -828,7 +833,7 @@ __registerFacadeClasses();
 export const init = async () => {};
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Concrete04, BoucWen, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, ArcLength, MinUnbalDispNorm, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version, registerUniaxialMaterial } = wasm;
+export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Concrete04, BoucWen, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, ArcLength, MinUnbalDispNorm, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, NewtonLineSearch, Broyden, BFGS, KrylovNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version, registerUniaxialMaterial } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
 `,
 );
@@ -847,7 +852,7 @@ export async function init(...args) {
 }
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Concrete04, BoucWen, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, ArcLength, MinUnbalDispNorm, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version, registerUniaxialMaterial } = wasm;
+export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Concrete04, BoucWen, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, ArcLength, MinUnbalDispNorm, Newmark, HHT, TRBDF2, Linear, NewtonRaphson, ModifiedNewton, NewtonLineSearch, Broyden, BFGS, KrylovNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version, registerUniaxialMaterial } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
 `,
 );
@@ -927,7 +932,7 @@ export declare class Model {
   addShellMITC4(el: ShellMITC4): ElementRef;
   rigidDiaphragm(opts: { direction: 1 | 2 | 3 | "x" | "y" | "z"; master: Node; nodes: Node[] }): void;
   plainPattern(series?: LinearSeries | ConstantSeries | Path | Trig): PlainPattern;
-  analysis(kind: "static", opts?: { solver?: SolverName; integrator?: LoadControl | DisplacementControl | ArcLength | MinUnbalDispNorm; algorithm?: Linear | NewtonRaphson | ModifiedNewton }): Analysis;
+  analysis(kind: "static", opts?: { solver?: SolverName; integrator?: LoadControl | DisplacementControl | ArcLength | MinUnbalDispNorm; algorithm?: Linear | NewtonRaphson | ModifiedNewton | NewtonLineSearch | Broyden | BFGS | KrylovNewton }): Analysis;
   analysis(kind: "transient", opts: { dt: number; solver?: SolverName; integrator?: Newmark | HHT | TRBDF2; algorithm?: Linear | NewtonRaphson | ModifiedNewton }): Analysis;
   rayleigh(opts: { alphaM?: number; betaK?: number; betaKinit?: number; betaKcomm?: number }): void;
   /** 特征值 / 模态分析：自由 dof 上 K φ = λ M φ（当前切线刚度 K + 节点/单元质量 M；不修改模型状态）。 */
@@ -1246,6 +1251,37 @@ export declare class ModifiedNewton {
   readonly tol: number;
   readonly maxIter: number;
   readonly kind: "ModifiedNewton";
+}
+/** M7-04 Newton + Armijo 回溯线搜索（默认 tol=1e-10, maxIter=30, eta=0.5, minAlpha=1e-4；未知键忽略）。 */
+export declare class NewtonLineSearch {
+  constructor(opts?: { tol?: number; maxIter?: number; eta?: number; minAlpha?: number });
+  readonly tol: number;
+  readonly maxIter: number;
+  readonly eta: number;
+  readonly minAlpha: number;
+  readonly kind: "NewtonLineSearch";
+}
+/** M7-04 good Broyden 逆 Jacobian 更新（默认 tol=1e-10, maxIter=30；未知键忽略）。 */
+export declare class Broyden {
+  constructor(opts?: { tol?: number; maxIter?: number });
+  readonly tol: number;
+  readonly maxIter: number;
+  readonly kind: "Broyden";
+}
+/** M7-04 BFGS 逆 Hessian 更新（默认 tol=1e-10, maxIter=30；未知键忽略）。 */
+export declare class BFGS {
+  constructor(opts?: { tol?: number; maxIter?: number });
+  readonly tol: number;
+  readonly maxIter: number;
+  readonly kind: "BFGS";
+}
+/** M7-04 Newton + Anderson/Krylov(m) 加速（默认 tol=1e-10, maxIter=30, maxDim=4；maxDim ∈ [1,8]；未知键忽略）。 */
+export declare class KrylovNewton {
+  constructor(opts?: { tol?: number; maxIter?: number; maxDim?: number });
+  readonly tol: number;
+  readonly maxIter: number;
+  readonly maxDim: number;
+  readonly kind: "KrylovNewton";
 }
 export declare class PlainPattern {
   nodalLoad(node: Node, opts: { fx?: number; fy?: number; fz?: number; mx?: number; my?: number; mz?: number }): void;

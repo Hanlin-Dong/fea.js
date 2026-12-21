@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+mod algorithms;
 mod diaphragm;
 pub mod eigen;
 pub mod static_analysis;

@@ -17,11 +17,11 @@ const res = a.run(1);   // { ok: true, steps: 1, iterations: [...], norms: [...]
 | `opts.dt` | `number` | — | 动力时程必填：时间步（`> 0`）；静力不接受（→ `badArgs`） |
 | `opts.solver` | `SolverName` | `"bandGeneral"` | 线性解法器（见下表） |
 | `opts.integrator` | `LoadControl` \| `DisplacementControl` \| `ArcLength` \| `MinUnbalDispNorm` \| `Newmark` \| `HHT` \| `TRBDF2` | static：`new LoadControl({ stepSize: 1 })`；transient：`new Newmark()` | 荷载控制 / 位移控制 / 弧长法 / 自适应荷载步 / 时程积分（Newmark、HHT-α、TRBDF2） |
-| `opts.algorithm` | `Linear` \| `NewtonRaphson` \| `ModifiedNewton` | 普通静力 `new Linear()`；`ArcLength` / `MinUnbalDispNorm` 未指定时默认 `NewtonRaphson`（`tol=1e-10`, `maxIter=30`） | 一次线性求解或 Newton 迭代；`ArcLength` / `MinUnbalDispNorm` 显式 `Linear` → `badArgs` |
+| `opts.algorithm` | `Linear` \| `NewtonRaphson` \| `ModifiedNewton` \| `NewtonLineSearch` \| `Broyden` \| `BFGS` \| `KrylovNewton` | 普通静力 `new Linear()`；`ArcLength` / `MinUnbalDispNorm` 未指定时默认 `NewtonRaphson`（`tol=1e-10`, `maxIter=30`） | 一次线性求解或 6 种非线性迭代算法（新增 `NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton`）；`ArcLength` / `MinUnbalDispNorm` 显式 `Linear` → `badArgs` |
 
 - **未知选项键**（不在 `solver` / `integrator` / `algorithm` / `numberer` / `constraints`，以及仅 transient 的 `dt` 之内）→ `FeaError("badArgs")`。
 - `numberer` / `constraints` 是已识别但尚未实现的选项 → `FeaError("unimplemented")`。
-- 未知 `solver` 字符串 / 未知的 `integrator` / `algorithm` 类型 → `badArgs`；已知但未实现的名字（如 `KrylovNewton`）→ `unimplemented`。
+- 未知 `solver` 字符串 / 未知的 `integrator` / `algorithm` 类型 → `badArgs`；已知但未实现的名字 → `unimplemented`；`NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton` 已支持（仅静力）。
 
 ### 解法器 `solver`
 
@@ -117,7 +117,7 @@ const r1 = a.run(1);   // 受控 dof 位移 += step；r1.time = 参考荷载因�
 - 荷载因子 / 伪时间 `t` 是未知量，与其余自由 dof 的位移一起由增广方程 `K·Δu − (dP/dt)·Δt = R` 解出（残差判据 `‖R‖₂ < tol`）。
 - 需要有参考荷载（Linear 序列的 pattern，例如 `m.plainPattern().nodalLoad(n2, { fx: 1 })`）才能确定 `t`；没有的话增广矩阵奇异 → `singular`。
 - `run(1)` 返回的 `res.time` 就是当前的荷载因子 `t`（对线性参考荷载 = 该参考荷载的放大倍数）。
-- `dof` 为固定 dof → `badArgs`；`step` 为 0 → `badArgs`；算法不能用 `Linear`（`NewtonRaphson` / `ModifiedNewton`）。
+- `dof` 为固定 dof → `badArgs`；`step` 为 0 → `badArgs`；算法不能用 `Linear`（可用 `NewtonRaphson` / `ModifiedNewton` / `NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton`）。
 - 合适的 `step` 大小直接影响收敛：下降段建议用小步长。
 
 ## `ArcLength`（弧长法）
@@ -141,8 +141,9 @@ const r = a.run(1);   // r.time = 荷载因子（越过峰值后可下降）；r
   （线性弹性步 `iterations = [1]`）；收敛后写反力并提交。
 - 需要非零 `dP/dt`（默认 `LinearSeries` 参考荷载；`ConstantSeries` / `loadConst` 冻结 / 无荷载 / `Path` 冻结段 /
   `Trig` 窗口外 → `badArgs`）。
-- 算法须用 `NewtonRaphson` / `ModifiedNewton`（未指定时默认 `NewtonRaphson`；显式 `new Linear()` →
-  `badArgs`，`analysis(...)` 构造期即报错）；**不支持** `rigidDiaphragm`（`unimplemented`）。
+- 算法须用非线性算法（`NewtonRaphson` / `ModifiedNewton` / `NewtonLineSearch` / `Broyden` / `BFGS` /
+  `KrylovNewton`；未指定时默认 `NewtonRaphson`；显式 `new Linear()` → `badArgs`，`analysis(...)` 构造期即报错）；
+  **不支持** `rigidDiaphragm`（`unimplemented`）。
 - `run(0)` 仍校验 `step` / 算法 / `rigidDiaphragm`；合法参数下为空操作。
 - 失败（无实根 / 不收敛 / 奇异）→ 退回上一收敛步（位移 / 材料 / `time`）并抛 `FeaError`，可换 `maxIter`
   或更小 `step` 继续。
@@ -172,8 +173,8 @@ a.run(15);   // 每步 t += Δλ；下一步 Δλ 按上一步迭代次数 k 自
 
 - 每步以 `t_new = t + Δλ` 施加 `P(t_new)`，按荷载控制式 Newton 求平衡；收敛判据 `‖Δu‖₂ < tol`
   （`NormDispIncr`），`r.norms` 记录最终 `‖Δu‖₂`。
-- 算法须用 `NewtonRaphson` / `ModifiedNewton`（未指定时默认 `NewtonRaphson`；显式 `new Linear()` →
-  `badArgs`，`analysis(...)` 构造期即拒绝）。
+- 算法须用非线性算法（`NewtonRaphson` / `ModifiedNewton` / `NewtonLineSearch` / `Broyden` / `BFGS` /
+  `KrylovNewton`；未指定时默认 `NewtonRaphson`；显式 `new Linear()` → `badArgs`，`analysis(...)` 构造期即拒绝）。
 - 成功步后：`Δλ_next = sign(Δλ) · clamp(|Δλ| · Jd / max(k, 1), minLambda, maxLambda)`，`k` = 该步迭代次数
   （迭代多则缩步、少则增步）。**首步固定为 `dlambda1`（不裁剪）；`minLambda` / `maxLambda` 仅约束后续步**。
 - 注意 `NormDispIncr` 判据是位移增量而非残差：`tol` 过松或 `ModifiedNewton` 复用旧切线时可能残差仍大却判收敛，
@@ -188,9 +189,17 @@ a.run(15);   // 每步 t += Δλ；下一步 Δλ 按上一步迭代次数 k 自
 | `new Linear()` | 一次求解、不迭代（仅对线性问题精确） |
 | `new NewtonRaphson({ tol?, maxIter? })` | 全 Newton：每迭代重算切线刚度；`‖Δu‖₂ < tol` 判收敛（默认 `tol = 1e-10`, `maxIter = 30`） |
 | `new ModifiedNewton({ tol?, maxIter? })` | 修正 Newton：每步内复用第一次迭代的切线（默认同上） |
+| `new NewtonLineSearch({ tol?, maxIter?, eta?, minAlpha? })` | Newton 方向 + Armijo 回溯（最近 10 个残差范数的非单调参考）；默认 `eta=0.5`、`minAlpha=1e-4` |
+| `new Broyden({ tol?, maxIter? })` | good Broyden 逆更新；每步以当前切线逆 `H₀=K_t⁻¹` 重置，步内不重装切线 |
+| `new BFGS({ tol?, maxIter? })` | BFGS 逆 Hessian 更新；每步以当前切线逆重置；支持位移控制/弧长的非对称增广系统 |
+| `new KrylovNewton({ tol?, maxIter?, maxDim? })` | Newton 方向 + Anderson(m) type-II 加速；默认 `maxDim=4`（整数 `1..=8`） |
 
-- `NewtonRaphson` / `ModifiedNewton` 超过 `maxIter` 仍未收敛 → `FeaError("convergence")`（`err.code`）。
-- 非线性材料（`Steel01` / `Steel02` / `Concrete01` / `Concrete02` / `ElasticPP` / 纤维截面梁柱）必须配合 Newton 类算法；`Linear` 只做一次求解，不能跟踪屈服。
+- 6 种非线性算法默认 `tol = 1e-10`、`maxIter = 30`；`NewtonLineSearch` 的 `eta` / `minAlpha` 须在 `(0,1)`；`KrylovNewton` 的 `maxDim` 须为 `1..=8` 的整数。
+- `LoadControl` / `MinUnbalDispNorm` 的收敛判据为 `‖αΔu‖₂ < tol`（`NormDispIncr`）；`DisplacementControl` / `ArcLength` 为残差 `‖R_free‖₂ < tol`。
+- 超过 `maxIter` 仍未收敛 → `FeaError("convergence")`（`err.code`；`err.message` 含算法名）；位移/材料/`time` 回滚到上一收敛步。
+- 非线性材料（`Steel01` / `Steel02` / `Concrete01` / `Concrete02` / `ElasticPP` / 纤维截面梁柱）必须配合非线性迭代算法；`Linear` 只做一次求解，不能跟踪屈服。
+- 四种新算法仅用于静力分析；`analysis("transient", { dt, algorithm: new KrylovNewton() })` 等 → `unimplemented`。
+- 实测参考：Concrete01 1-DOF 软化 `LoadControl 0.5×8`：NLS/Krylov `[4×8]`、Broyden/BFGS `[4,4,4,5,5,5,5,5]`；BoucWen `n=10` 单步 `P=970`：Newton 10 次、**KrylovNewton 9 次**（`maxIter=9` 时 Newton 失败、KrylovNewton 成功）；`NewtonLineSearch` 在非凸软化区更稳，但步长过大时可能比 Newton 迭代更多，并非普遍替代。
 
 ## `Analysis.run(steps)`
 
@@ -272,7 +281,7 @@ m.setTime(2.0);                  // 只改时间（不动已冻结荷载）
 | `m.systemMatrix()` | 当前状态的全局切线刚度（COO 三元组，未消去约束）；`m.systemMatrix({ binary: true })` → `ArrayBuffer`（COO little-endian：`u32 n | u32 nnz | f64 values[nnz] | u32 rows[nnz] | u32 cols[nnz]`，总长 `8 + 16·nnz`） |
 | `m.massMatrix()` | 全局质量矩阵 `M`（COO 三元组，与 `systemMatrix()` 同形；节点质量 + 单元质量）；`m.massMatrix({ binary: true })` → `ArrayBuffer`（同布局） |
 | `a.iterations()` | 自创建以来每个成功步的迭代次数（`number[]`，多次 `run` 累积） |
-| `res.norms` | 本次 `run` 每步收敛测试的最终范数（时程 / 荷载控制或自适应步 + Newton = `‖Δu‖₂`；静力 `Linear` = 该步 `‖u_free‖₂`；位移控制与弧长法 = 残差 `‖R_free‖₂`） |
+| `res.norms` | 本次 `run` 每步收敛测试的最终范数（时程 / 荷载控制或自适应步 + 非线性算法 = `‖Δu‖₂`（新算法为 `‖αΔu‖₂`）；静力 `Linear` = 该步 `‖u_free‖₂`；位移控制与弧长法 = 残差 `‖R_free‖₂`） |
 | `a.testNorms()` | 自创建以来各成功步的收敛范数（累积；定义同 `res.norms`） |
 | `a.time` | 当前模型时间 |
 | `res.time` | 当前伪时间 / 荷载因子 |
@@ -318,6 +327,10 @@ const kvals = new Float64Array(kbuf, 8, nnz);
 | `m.analysis("static", { integrator: new HHT() })` | `badArgs`（时程积分器不能用于静力） |
 | `m.rayleigh({ betaKinit: -1 })` | `badArgs` |
 | `m.analysis("static", { solver: "nope" })` | `badArgs` |
+| `m.analysis("static", { algorithm: { kind: "KrylovNewton" } })`（裸对象） | `unimplemented`（须用 `new KrylovNewton(...)`） |
+| `m.analysis("transient", { dt: 0.1, algorithm: new KrylovNewton() })` | `unimplemented`（四种新算法仅静力） |
+| `new NewtonLineSearch({ tol: 0 })` / `{ eta: 1 }` / `{ minAlpha: 0 }` / `{ maxIter: 0 }` | `badArgs` |
+| `new Broyden({ tol: NaN })` / `new BFGS({ maxIter: 0 })` / `new KrylovNewton({ maxDim: 9 })` | `nonFinite` / `badArgs` / `badArgs` |
 | `m.analysis("static", { bogus: 1 })` | `badArgs`（未知选项） |
 | `m.analysis("static", { numberer: "rcm" })` / `{ constraints: "plain" }` | `unimplemented` |
 | `new LoadControl({ stepSize: 0 })` / `{ stepSize: NaN }` | `badArgs` / `nonFinite` |

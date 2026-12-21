@@ -606,6 +606,15 @@ fn validate_common(
             }
             (false, tol, max_iter, true)
         }
+        Algorithm::NewtonLineSearch { .. }
+        | Algorithm::Broyden { .. }
+        | Algorithm::BFGS { .. }
+        | Algorithm::KrylovNewton { .. } => {
+            return Err(FeaError::Unimplemented(
+                "transient analysis supports algorithm Linear / NewtonRaphson / ModifiedNewton only (M7-04 algorithms are static-only)"
+                    .to_string(),
+            ))
+        }
     };
     let ndof = ctx.order.len() * domain.ndf;
     if load_vector.len() != ndof {
