@@ -50,4 +50,4 @@
 ### 修订后复验（父代理实测，2026-12-21）
 
 - `pnpm docs:build` ✓；`site/` 无 `codex`/`审查`/`M[0-9]-`；代码/测试未改（行为与 `86834be` 相同：Rust 467 passed / vitest 35 files·246 / examples 33/33 / wasm raw 1,301,234 B、gzip 447,584 B / E2E 11）。
-- 审查报告入库 `docs/reviews/codex-independent-review-M7-06-2026-12-21.md`；审查修订提交紧随 `86834be`（见 `git log`）。
+- 审查报告入库 `docs/reviews/codex-independent-review-M7-06-2026-12-21.md`；审查修订提交 `efcd363`（`M7-06 审查修订`，紧随 `86834be`）。
