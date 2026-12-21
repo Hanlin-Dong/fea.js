@@ -6,15 +6,18 @@
 //    打印每算法迭代数、末态位移/轴力与相对 NewtonRaphson 最大差（应 ≤1e-8）；
 // 2) BoucWen 大应变杆（L=1, A=1, α=0, ko=1000, n=10, γ=β=0.5；单步 P=970）：展示 KrylovNewton
 //    Anderson 加速迭代数 9 < Newton 10（maxIter=9 时 Newton 失败、KrylovNewton 成功）；
-// 3) ArcLength + KrylovNewton（Concrete01 软化 Δs=0.003 × 15 步）：越过峰值，与 Newton 路径对照。
+// 3) ArcLength 仅支持 NewtonRaphson / ModifiedNewton（2-DOF Steel01 链 Δs=0.1 × 8 步）：
+//    Newton 与 ModifiedNewton 逐步满足 ‖Δu‖=Δs；四种新算法 + ArcLength → badArgs。
 import {
   Model,
   Truss,
   Concrete01,
+  Steel01,
   BoucWen,
   LoadControl,
   ArcLength,
   NewtonRaphson,
+  ModifiedNewton,
   NewtonLineSearch,
   Broyden,
   BFGS,
@@ -83,6 +86,28 @@ function buildBoucWen(load) {
   );
   m.plainPattern().nodalLoad(n2, { fx: load });
   return { m, n1, n2, el };
+}
+
+function buildSteelChain() {
+  const m = new Model({ ndm: 2, ndf: 2 });
+  const n1 = m.addNode(1, 0, 0);
+  const n2 = m.addNode(2, 10, 0);
+  const n3 = m.addNode(3, 20, 0);
+  n1.fix("all");
+  n2.fix("uy");
+  n3.fix("uy");
+  const steel = () => new Steel01({ Fy: 10, E: 1000, b: 0.05 });
+  m.addElement(new Truss({ i: n1, j: n2, A: 2, material: steel() }));
+  m.addElement(new Truss({ i: n2, j: n3, A: 1, material: steel() }));
+  const p = m.plainPattern();
+  p.nodalLoad(n2, { fx: -1 });
+  p.nodalLoad(n3, { fx: -0.5 });
+  return { m, n1, n2, n3 };
+}
+
+function freeResidual(m) {
+  const r = m.reactions();
+  return Math.hypot(r[2], r[4]);
 }
 
 // ---------------- 1) Concrete01 软化 LoadControl ----------------
@@ -186,34 +211,82 @@ check(krylovIt < bwRefR.iterations[0], `KrylovNewton should use fewer iterations
   );
 }
 
-// ---------------- 3) ArcLength + KrylovNewton ----------------
-console.log("\n3) ArcLength + KrylovNewton（Concrete01 软化 Δs=0.003 × 15 步，越过峰值）");
-const step = 0.003;
-const arcRef = buildConcrete();
-const arcRefAn = arcRef.m.analysis("static", {
-  integrator: new ArcLength({ step }),
-  algorithm: newton(),
+// ---------------- 3) ArcLength 仅 NewtonRaphson / ModifiedNewton ----------------
+console.log("\n3) ArcLength 仅支持 NewtonRaphson / ModifiedNewton（2-DOF Steel01 Δs=0.1 × 8 步）");
+const steelStep = 0.1;
+const steelSteps = 8;
+const steelRef = buildSteelChain();
+const steelRefAn = steelRef.m.analysis("static", {
+  integrator: new ArcLength({ step: steelStep }),
+  algorithm: new NewtonRaphson({ tol: TOL, maxIter: 60 }),
 });
-const arcRefT = [];
-for (let k = 0; k < 15; k++) arcRefT.push(arcRefAn.run(1).time);
-const arcK = buildConcrete();
-const arcKAn = arcK.m.analysis("static", {
-  integrator: new ArcLength({ step }),
-  algorithm: new KrylovNewton({ tol: TOL, maxIter: 50, maxDim: 4 }),
-});
-let maxDt = 0;
-let prevU = 0;
-let maxCon = 0;
-for (let k = 0; k < 15; k++) {
-  const r = arcKAn.run(1);
-  const u = arcK.n2.disp()[0];
-  maxDt = Math.max(maxDt, Math.abs(r.time - arcRefT[k]));
-  maxCon = Math.max(maxCon, Math.abs(Math.abs(u - prevU) - step));
-  prevU = u;
+const steelRefT = [];
+const steelRefU2 = [];
+const steelRefU3 = [];
+let sp2 = 0;
+let sp3 = 0;
+let maxConN = 0;
+let maxResN = 0;
+for (let k = 0; k < steelSteps; k++) {
+  const r = steelRefAn.run(1);
+  const u2 = steelRef.n2.disp()[0];
+  const u3 = steelRef.n3.disp()[0];
+  maxConN = Math.max(maxConN, Math.abs(Math.hypot(u2 - sp2, u3 - sp3) - steelStep));
+  maxResN = Math.max(maxResN, freeResidual(steelRef.m));
+  steelRefT.push(r.time);
+  steelRefU2.push(u2);
+  steelRefU3.push(u3);
+  sp2 = u2;
+  sp3 = u3;
 }
-check(maxDt < 1e-8 && maxCon < 1e-9, "ArcLength KrylovNewton path");
+check(maxConN <= 1e-12 && maxResN < 1e-8, "ArcLength Newton 2-DOF constraint/residual");
 console.log(
-  `   t_end=${arcKAn.time.toFixed(9)}  u_end=${arcK.n2.disp()[0].toExponential(6)}  max|Δt vs Newton|=${maxDt.toExponential(2)}  max|‖Δu‖-Δs|=${maxCon.toExponential(2)}`,
+  `   NewtonRaphson   Δs=${steelStep}×${steelSteps} t_end=${steelRefT[steelSteps - 1].toFixed(9)} max|‖Δu‖-Δs|=${maxConN.toExponential(2)} maxRes=${maxResN.toExponential(2)}`,
 );
+
+const steelMod = buildSteelChain();
+const steelModAn = steelMod.m.analysis("static", {
+  integrator: new ArcLength({ step: steelStep }),
+  algorithm: new ModifiedNewton({ tol: TOL, maxIter: 80 }),
+});
+let mp2 = 0;
+let mp3 = 0;
+let maxConM = 0;
+let maxDtM = 0;
+let maxDuM = 0;
+const modIts = [];
+for (let k = 0; k < steelSteps; k++) {
+  const r = steelModAn.run(1);
+  const u2 = steelMod.n2.disp()[0];
+  const u3 = steelMod.n3.disp()[0];
+  maxConM = Math.max(maxConM, Math.abs(Math.hypot(u2 - mp2, u3 - mp3) - steelStep));
+  maxDtM = Math.max(maxDtM, Math.abs(r.time - steelRefT[k]));
+  maxDuM = Math.max(maxDuM, Math.abs(u2 - steelRefU2[k]), Math.abs(u3 - steelRefU3[k]));
+  modIts.push(r.iterations[0]);
+  mp2 = u2;
+  mp3 = u3;
+}
+check(maxConM <= 1e-12 && maxDtM < 1e-8 && maxDuM < 1e-8, "ArcLength Modified 2-DOF constraint");
+console.log(
+  `   ModifiedNewton  Δs=${steelStep}×${steelSteps} its=[${modIts.join(",")}] max|‖Δu‖-Δs|=${maxConM.toExponential(2)} max|Δt|=${maxDtM.toExponential(2)}`,
+);
+
+let rejected = 0;
+for (const alg of [
+  new NewtonLineSearch({ tol: TOL }),
+  new Broyden({ tol: TOL }),
+  new BFGS({ tol: TOL }),
+  new KrylovNewton({ tol: TOL }),
+]) {
+  try {
+    buildSteelChain().m.analysis("static", { integrator: new ArcLength({ step: steelStep }), algorithm: alg });
+  } catch (e) {
+    if (e && e.code === "badArgs" && String(e.message).includes("ArcLength supports only NewtonRaphson/ModifiedNewton")) {
+      rejected++;
+    }
+  }
+}
+check(rejected === 4, "ArcLength + four new algorithms → badArgs");
+console.log(`   四种新算法 + ArcLength：${rejected}/4 均报 badArgs（ArcLength supports only NewtonRaphson/ModifiedNewton）`);
 
 console.log(`\nadvanced_algorithms: OK（${pass}/${total} checks）`);

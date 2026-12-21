@@ -120,7 +120,7 @@ s.setTrialStrain(0.002); s.stress(); s.tangent();
 |---|---|
 | `LoadControl` | `{ stepSize }` |
 | `DisplacementControl` | `{ node, dof: "ux" \| 1, step }` |
-| `ArcLength` | `{ step }`（位移范数柱面弧长 `‖Δu‖₂ = Δs`；需非线性算法 `NewtonRaphson`/`ModifiedNewton`/`NewtonLineSearch`/`Broyden`/`BFGS`/`KrylovNewton`，未指定 `algorithm` 时默认 `NewtonRaphson`；显式 `Linear` → `badArgs`） |
+| `ArcLength` | `{ step }`（位移范数柱面弧长 `‖Δu‖₂ = Δs`；**仅支持 `NewtonRaphson` / `ModifiedNewton`**，未指定 `algorithm` 时默认 `NewtonRaphson`；`NewtonLineSearch`/`Broyden`/`BFGS`/`KrylovNewton` + `ArcLength` → `badArgs`（`run(0)` 同）；显式 `Linear` → `badArgs`；`r.norms` 为最终残差 `‖R_free‖₂`） |
 | `MinUnbalDispNorm` | `{ dlambda1, Jd?, minLambda?, maxLambda? }`（自适应荷载步；`Δλ_next = sign·clamp(|Δλ|·Jd/max(k,1))`；需非线性算法 `NewtonRaphson`/`ModifiedNewton`/`NewtonLineSearch`/`Broyden`/`BFGS`/`KrylovNewton`，未指定时默认 `NewtonRaphson`；显式 `Linear` → `badArgs`；首步不裁剪，min/max 仅约束后续步） |
 | `Newmark` | `{ gamma, beta }` |
 | `HHT` | `{ alpha }` |

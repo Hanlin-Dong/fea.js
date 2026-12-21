@@ -2,8 +2,9 @@
 //! M7-04 静力收敛算法核心（clean-room，自写）：`NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton`。
 //!
 //! 本模块只负责抽象迭代：变量 `x ∈ R^n`、牛顿方程右端 `r(x)`（满足 `J(x) δx = r`）与（可选）雅可比 `J(x)`。
-//! 具体积分器（`LoadControl` / `MinUnbalDispNorm` / `DisplacementControl` / `ArcLength` 及刚性隔板投影）
+//! 具体积分器（`LoadControl` / `MinUnbalDispNorm` / `DisplacementControl` 及刚性隔板投影）
 //! 在 `static_analysis.rs` 中提供 `eval` 闭包：把 `x` 写入模型状态并按需装配 `r` 与 `J`。
+//! `ArcLength` 仅支持既有 `NewtonRaphson` / `ModifiedNewton` 路径（不接入本模块的新算法）。
 //!
 //! 约定（与既有 `NewtonRaphson` / `ModifiedNewton` 整数/数值一致）：
 //! - 令 `F(x) = f_int − P`（`J = ∂F/∂x`），则 `r = −F = P − f_int`（或增广系统的等价右端）。
@@ -23,7 +24,7 @@
 //!   取残差 2-范数较小者（平局取纯 Newton）；`max_dim = 1` 退化为 AA(1)（割线式加速）。
 //!
 //! 收敛测试由调用方以 [`Conv`] 指定：`LoadControl` / `MinUnbalDispNorm` 用步长范数 `‖αΔu‖₂ < tol`；
-//! `DisplacementControl` / `ArcLength` 沿用积分器既有残差测试 `‖R_free‖₂ < tol`（因受控位移已给定）。
+//! `DisplacementControl` 沿用积分器既有残差测试 `‖R_free‖₂ < tol`（因受控位移已给定）。
 //! 不收敛 → `FeaError::Convergence { iter, norm, test }`（`test` 为算法名）；回滚由调用方外层完成。
 
 use feajs_core::{Domain, FeaError};
@@ -42,11 +43,11 @@ pub(crate) enum Conv<'a> {
         /// 从实际步长向量（变量空间）映射到物理范数。
         step_norm: &'a dyn Fn(&[f64]) -> f64,
     },
-    /// 以残差范数判收敛（`conv_norm(r) < tol`；DisplacementControl / ArcLength）。
+    /// 以残差范数判收敛（`conv_norm(r) < tol`；DisplacementControl）。
     Resid {
-        /// 残差范数（可只取物理残差块，如 ArcLength 排除约束分量）。
+        /// 残差范数（`‖R_free‖₂`）。
         norm: &'a dyn Fn(&[f64]) -> f64,
-        /// 至少完成多少次迭代后才允许判收敛（DC = 0，ArcLength = 1）。
+        /// 至少完成多少次迭代后才允许判收敛（DC = 0）。
         min_iter: usize,
     },
 }

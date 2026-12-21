@@ -518,7 +518,9 @@ impl Model {
     /// - `"static"`：`opts = { solver?, integrator?: LoadControl | DisplacementControl | ArcLength | MinUnbalDispNorm, algorithm? }`（默认 `LoadControl(1)`）
     /// - `"transient"`：`opts = { dt, solver?, integrator?: Newmark | HHT | TRBDF2, algorithm? }`（`dt` 必填、`> 0`；默认 `new Newmark()`）
     /// - `opts.algorithm` 默认：普通静力/时程路径为 `Linear`；`ArcLength` / `MinUnbalDispNorm` **未显式给出**
-    ///   时默认 `NewtonRaphson { tol: 1e-10, maxIter: 30 }`（显式 `Linear` → `badArgs`，M7-01 修订）
+    ///   时默认 `NewtonRaphson { tol: 1e-10, maxIter: 30 }`（显式 `Linear` → `badArgs`，M7-01 修订；
+    ///   `ArcLength` 仅支持 `NewtonRaphson` / `ModifiedNewton`，四种 M7-04 新算法 → `badArgs`，
+    ///   `MinUnbalDispNorm` 支持六种非线性算法）
     /// - 未知选项键 → `badArgs`；`numberer` / `constraints` 识别但未实现 → `unimplemented`（不静默忽略）
     #[wasm_bindgen(js_name = analysis)]
     pub fn analysis(&self, kind: &str, opts: Option<JsValue>) -> Result<Analysis, JsValue> {
@@ -741,7 +743,12 @@ impl Model {
                 Some(Integrator::ArcLength { .. }) => {
                     if algorithm_explicit && matches!(algorithm, Algorithm::Linear) {
                         return Err(to_js_err(FeaError::bad_args(
-                            "ArcLength requires a nonlinear algorithm (NewtonRaphson / ModifiedNewton / NewtonLineSearch / Broyden / BFGS / KrylovNewton); explicit Linear is not supported",
+                            "ArcLength requires a nonlinear algorithm (NewtonRaphson / ModifiedNewton); explicit Linear is not supported",
+                        )));
+                    }
+                    if algorithm_explicit && is_m7_04_algorithm(algorithm) {
+                        return Err(to_js_err(FeaError::bad_args(
+                            "ArcLength supports only NewtonRaphson/ModifiedNewton (NewtonLineSearch / Broyden / BFGS / KrylovNewton are not supported with ArcLength)",
                         )));
                     }
                     if !algorithm_explicit {
@@ -4184,7 +4191,8 @@ fn parse_disp_ctl(integ: &JsValue, ndm: usize, ndf: usize) -> Result<(i32, usize
 ///
 /// 仅选项 `step`（弧长半径 `Δs`，有限且 `> 0`）；`kind = "ArcLength"`。
 /// 与 `analysis("static", { integrator: new ArcLength({ step }), algorithm: new NewtonRaphson(...) })`
-/// 配合；`Linear` 算法 / 仅 Constant（`dP/dt = 0`）/ `rigidDiaphragm` → 明确错误。
+/// 配合；算法仅支持 `NewtonRaphson` / `ModifiedNewton`（其余非线性算法 → `badArgs`）；
+/// `Linear` 算法 / 仅 Constant（`dP/dt = 0`）/ `rigidDiaphragm` → 明确错误。
 #[wasm_bindgen]
 pub struct ArcLength {
     step: f64,

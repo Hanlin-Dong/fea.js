@@ -1,6 +1,6 @@
 # M7-02 · `eigen` 特征值 / 模态分析
 
-> 日期：2026-12-21 · 状态：**M7 首批（优先级 2）已提交 `6318257`**；独立审查结论 **0 Blocker / 3 Major / 6 Minor / 3 Nit** → **审查修订完成**（当前工作树，未 `git add/commit`，待父代理提交）：本片相关修订为 `eigen` **真正只读**（在 `Domain` 克隆上装配切线/质量 → 冷启动/预热 `toJSON()` 逐位一致，含 Truss `length/dir` 与 Concrete01 `-0.0`）、Jacobi 100 轮后未收敛显式报 `convergence`（`test="Jacobi"`）、Cholesky 相对主元阈值 `1e-12·max_diag` 作为已知限制写明并加对比度回归、NumPy 对照数字说明。
+> 日期：2026-12-21 · 状态：**M7 首批（优先级 2）已提交 `6318257`**；独立审查结论 **0 Blocker / 3 Major / 6 Minor / 3 Nit** → **审查修订完成**（修订已入库 `99affb2` / `4082a05`）：本片相关修订为 `eigen` **真正只读**（在 `Domain` 克隆上装配切线/质量 → 冷启动/预热 `toJSON()` 逐位一致，含 Truss `length/dir` 与 Concrete01 `-0.0`）、Jacobi 100 轮后未收敛显式报 `convergence`（`test="Jacobi"`）、Cholesky 相对主元阈值 `1e-12·max_diag` 作为已知限制写明并加对比度回归、NumPy 对照数字说明。
 > 位置：`crates/feajs-analysis/src/eigen.rs`（自写 Cholesky + 循环 Jacobi）·
 > `crates/feajs-api/src/session.rs`（`Session::eigen`）· `crates/feajs-wasm/src/classes.rs`（`Model.eigen`）·
 > `packages/fea.js/scripts/build.mjs`（`index.d.ts` `EigenResult`）。

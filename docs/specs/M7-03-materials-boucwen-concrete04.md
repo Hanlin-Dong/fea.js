@@ -2,7 +2,7 @@
 
 > 状态：**完成 + 独立审查修订完成**（2026-12-21，M7 优先级 3 第一批）。原实现已入库 `66157e2`；独立审查报告
 > `docs/reviews/codex-independent-review-M7-03-2026-12-21.md` 结论 **不通过：0 Blocker / 3 Major / 2 Minor / 2 Nit**
-> → **本轮修订完成**（修订提交占位 `<待父代理提交>`；工作树未 `git add/commit/push/reset`，`docs/reviews/` 未改动）。
+> → **本轮修订完成**（修订已入库 `fb32cea`；`docs/reviews/` 未改动）。
 > 修订记录：**M1** Concrete04 卸载刚度 `E_un = min(σ_min/(ε_min−ε_p), Ec0)` 与有效 `ε_p` 重算（峰前早期卸载）；
 > **M2** BoucWen Newton 每步固定初值 `z=0.01`（对齐 OpenSees 3.8，`n=10` 多根同根）+ 未收敛/奇异/非有限 → 回滚
 > trial 并返回 `convergence`/`nonFinite`；**M3** BoucWen `initial_tangent` / 构造初值 / `revert_to_start` 的
@@ -372,8 +372,8 @@ probe_concrete04: Concrete04 golden reproduction: max|dsig|=0.000e+00 max|dtan|=
   `|Δε| < f64::EPSILON`（= `DBL_EPSILON`）保持状态且不更新 trial 应变；`ε==0` 切线方向规则与 OpenSees
   黑盒实测一致。正值压缩参数、`Ec0≤fpc/epsc0`、`beta` 越界在 fea.js 以 `badArgs` 拒绝（OpenSees 不校验）。
 - **状态与提交**：原实现入库 `66157e2`；审查结论（不通过 0 Blocker/3 Major/2 Minor/2 Nit）+ 本轮修订见
-  `docs/reviews/codex-independent-review-M7-03-2026-12-21.md` 与 `docs/MILESTONE-M7.md`（修订提交占位
-  `<待父代理提交>`）。本实现未修改 `docs/reviews/`、未 `git add/commit/push/reset`；release dist 已重建（数字见 §8）。
+  `docs/reviews/codex-independent-review-M7-03-2026-12-21.md` 与 `docs/MILESTONE-M7.md`；修订已入库 `fb32cea`
+  （docs 回填 `d369efc`）。本实现未修改 `docs/reviews/`；release dist 已重建（数字见 §8）。
 
 ## 8. 验证数字（2026-12-21 实测，最终复验）
 

@@ -34,7 +34,7 @@
 | [`arc_length_pushover.js`](arc_length_pushover.js) | **M7-01** · `ArcLength`（位移范数 `‖Δu‖₂=Δs`）软化路径 pushover：Concrete01 受压软化桁架（L=10, A=2）15 步越过峰值 `t=8 @ u=-0.02`（采样峰值步 7 `t=7.961111`、末步 `7.027778`）+ 与 `DisplacementControl` 同 u 对照 `max |Δt| = 8.882e-16` + `MinUnbalDispNorm` 上升段 8 步自适应 Δλ | `tests/js/m7_integrators.test.ts` | —（解析平衡路径） |
 | [`modal_analysis.js`](modal_analysis.js) | **M7-02** · `eigen` 模态分析：2D 悬臂梁（8 单元 `ElasticBeamColumn2D` 一致质量）前 3 阶 `λ/ω/f/T` + Euler–Bernoulli 理论对照（一阶 ω 相对误差 2.08e-6）+ 振型摘要 + 残差 `9.43e-13` / `ΦᵀMΦ−I` `4.31e-15` + Steel01 屈服前后切线频率 λ 100→10 | `tests/js/m7_eigen.test.ts` | —（解析 / 理论） |
 | [`materials_boucwen_concrete04.js`](materials_boucwen_concrete04.js) | **M7-03** · `BoucWen`（Bouc–Wen–Baber–Noori 光滑滞回 + 退化，40 步闭环）与 `Concrete04`（Popovics + Karsan–Jirsa + 指数受拉，18 步循环）；纤维截面压弯（`RectPatch Concrete04 + 2×StraightLayer BoucWen` + `DispBeamColumn2D` Lobatto3，6 步） | —（解析/能量） | —（解析） |
-| [`advanced_algorithms.js`](advanced_algorithms.js) | **M7-04** · 四种静力收敛算法：Concrete01 软化桁架 `LoadControl 0.5×8` 下 `NewtonRaphson` / `NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton` 迭代数与末态对照（与 Newton 差 ≤`1e-14`）；BoucWen `n=10` 单步 `P=970` 展示 `KrylovNewton` 9 次 < Newton 10 次（`maxIter=9` 时 Newton 失败并回滚、Krylov 成功）；`ArcLength` + `KrylovNewton` 15 步软化路径与 Newton 差 ≤`8.9e-16` | `tests/js/m7_algorithms.test.ts` | —（与 Newton 对照） |
+| [`advanced_algorithms.js`](advanced_algorithms.js) | **M7-04** · 四种静力收敛算法：Concrete01 软化桁架 `LoadControl 0.5×8` 下 `NewtonRaphson` / `NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton` 迭代数与末态对照（与 Newton 差 ≤`1e-14`）；BoucWen `n=10` 单步 `P=970` 展示 `KrylovNewton` 9 次 < Newton 10 次（`maxIter=9` 时 Newton 失败并回滚、Krylov 成功）；`ArcLength` 仅支持 `NewtonRaphson`/`ModifiedNewton`：2-DOF Steel01 `Δs=0.1×8` 逐步约束误差 ≤`1e-12`、四种新算法 + `ArcLength` → `badArgs` | `tests/js/m7_algorithms.test.ts` | —（与 Newton 对照） |
 
 ## 运行
 
@@ -428,10 +428,12 @@ $ node examples/advanced_algorithms.js
    KrylovNewton       it=9  u=3.69417033e+0  max|Δu|=2.66e-15  max|ΔN|=0.00e+0
    maxIter=9: KrylovNewton OK (9 次) / NewtonRaphson → convergence（已回滚 time=0, u=0）
 
-3) ArcLength + KrylovNewton（Concrete01 软化 Δs=0.003 × 15 步，越过峰值）
-   t_end=7.027777778  u_end=-4.500000e-2  max|Δt vs Newton|=8.88e-16  max|‖Δu‖-Δs|=2.60e-18
+3) ArcLength 仅支持 NewtonRaphson / ModifiedNewton（2-DOF Steel01 Δs=0.1 × 8 步）:
+   NewtonRaphson   Δs=0.1×8 t_end=16.141800340 max|‖Δu‖-Δs|=4.16e-17 maxRes=1.57e-14
+   ModifiedNewton  Δs=0.1×8 its=[1,18,1,1,1,1,1,1] max|‖Δu‖-Δs|=4.16e-17 max|Δt|=3.39e-11
+   四种新算法 + ArcLength：4/4 均报 badArgs（ArcLength supports only NewtonRaphson/ModifiedNewton）
 
-advanced_algorithms: OK（13/13 checks）
+advanced_algorithms: OK（15/15 checks）
 ```
 
 共 **31** 个示例（全部 `node examples/*.js` 可跑；`save_restore_pushover.js` 退出码 0 且末行 `PASS`）。

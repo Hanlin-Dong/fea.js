@@ -7,8 +7,9 @@
 use feajs_analysis::{
     assemble_mass_matrix, assemble_tangent, run_arc_length_step, run_disp_ctrl_step,
     run_min_unbal_step, run_newton_step, run_static_step, solve_eigen,
-    validate_nonlinear_algorithm, Algorithm, DampingK, EigenResult, Hht, Integrator, Newmark,
-    Rayleigh, RunStats, TransientContext, TransientIntegrator, Trbdf2State,
+    validate_arc_length_algorithm, validate_nonlinear_algorithm, Algorithm, DampingK, EigenResult,
+    Hht, Integrator, Newmark, Rayleigh, RunStats, TransientContext, TransientIntegrator,
+    Trbdf2State,
 };
 use feajs_core::{
     Domain, ElemCtx, Element, FeaError, FxHashMap, Linear, NDMaterial, Params, Registry, Section2D,
@@ -1707,8 +1708,9 @@ impl Session {
     /// 成功后 `self.time = t_new` 并记录上一步位移增量（自由 dof 缩减向量）用于方向延续；
     /// 失败（无实根 / 不收敛 / 奇异）→ domain 已回滚，`self.time` 与方向状态不变。
     ///
-    /// 循环前统一校验（`steps == 0` 也执行）：算法须 `NewtonRaphson` / `ModifiedNewton`（tol 有限
-    /// `> 0`、`max_iter >= 1`）、`step` 有限且 `> 0`、`time` 有限、无 `rigidDiaphragm`。
+    /// 循环前统一校验（`steps == 0` 也执行）：算法仅支持 `NewtonRaphson` / `ModifiedNewton`
+    /// （`Linear` 与 M7-04 四种新算法 → `badArgs`；tol 有限 `> 0`、`max_iter >= 1`）、
+    /// `step` 有限且 `> 0`、`time` 有限、无 `rigidDiaphragm`。
     pub fn run_arc_length_into(
         &mut self,
         solver: SolverKind,
@@ -1718,7 +1720,7 @@ impl Session {
         total: &mut RunStats,
     ) -> Result<(), FeaError> {
         // run(0) 也校验参数 / 算法 / 隔板组合（与 run_arc_length_step 相同的错误语义）
-        validate_nonlinear_algorithm(algorithm, "ArcLength")?;
+        validate_arc_length_algorithm(algorithm)?;
         if !step.is_finite() {
             return Err(FeaError::NonFinite(format!("ArcLength: step = {step}")));
         }

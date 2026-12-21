@@ -1,6 +1,6 @@
 # M7-01 · 静力积分器：`ArcLength` 与 `MinUnbalDispNorm`
 
-> 日期：2026-12-21 · 状态：**M7 首批（优先级 1）已提交 `6318257`**；独立审查结论 **0 Blocker / 3 Major / 6 Minor / 3 Nit** → **审查修订完成**（当前工作树，未 `git add/commit`，待父代理提交）：
+> 日期：2026-12-21 · 状态：**M7 首批（优先级 1）已提交 `6318257`**；独立审查结论 **0 Blocker / 3 Major / 6 Minor / 3 Nit** → **审查修订完成**（修订已入库 `99affb2` / `4082a05`）：
 > Major 1 峰后方向随 M6.5 快照序列化（`arcLengthPrevDu`，JSON+二进制，旧快照缺省兼容）；Major 2 ArcLength 预测纳入非零初始不平衡 `R0 = P(t0) − f_int(u0)`（Path/Trig 支持）；Major 3 `MinUnbalDispNorm + Linear` 拒绝且未显式给算法时默认 `NewtonRaphson`；同时处理 run(0) 校验、NormDispIncr 警示、Truss 回滚查询缓存（toJSON 逐位一致）、Jacobi 未收敛报错、文档回填、`r.norms` 语义、极限点/首步 clamp/Cholesky 阈值说明。
 > 位置：`crates/feajs-analysis/src/static_analysis.rs`（`Integrator` 变体 + `run_arc_length_step` + `run_min_unbal_step`）·
 > `crates/feajs-api/src/session.rs`（`run_with_into` 分派 + `run_arc_length_into` / `run_min_unbal_into`）·

@@ -2,14 +2,18 @@
 //! M7-04 · 四种静力收敛算法（`NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton`）测试。
 //!
 //! 覆盖：与既有 `NewtonRaphson` 在 Concrete01 软化（1-DOF / 2-DOF 链）、Steel01 杆、BoucWen 大应变
-//! 上的 `LoadControl` / `DisplacementControl` / `ArcLength` / `MinUnbalDispNorm` 对照（位移/反力 ≤1e-8，
-//! 迭代数表）、Krylov 迭代数优势（BoucWen n=10 大应变 9 < Newton 10，`maxIter=9` 时 Newton 失败而
-//! KrylovNewton 成功）、NewtonLineSearch 非单调 GLL 回溯保护（柔性复合杆/近峰值软化）、
-//! `max_iter=1` 失败回滚（`toJSON` 逐位不变 + 续跑成功）、参数校验与 `run(0)`、刚性隔板壳墙。
+//! 上的 `LoadControl` / `DisplacementControl` / `MinUnbalDispNorm` 对照（位移/反力 ≤1e-8，
+//! 迭代数表）、`ArcLength` 仅支持 NewtonRaphson/ModifiedNewton（2-DOF Steel01/Concrete01 多步
+//! 约束回归 + 四种新算法 `badArgs`，含 run(0)）、Krylov 迭代数优势（BoucWen n=10 大应变 9 < Newton 10，
+//! `maxIter=9` 时 Newton 失败而 KrylovNewton 成功）、NewtonLineSearch 非单调 GLL 回溯保护
+//! （柔性复合杆/近峰值软化）与多 DOF 3×2 网格反例（Newton 失败而四新算法成功）、
+//! `max_iter=1` 失败回滚（`toJSON` 逐位不变 + 续跑成功）、参数校验与 `run(0)`、刚性隔板壳墙、
+//! 高刚度绝对步长假收敛尺度回归。
 //!
-//! 说明：线搜索在现有材料/单元上（Concrete01 软化近峰值、2-DOF 极限点、Steel01、BoucWen n=10/软化、
-//! 纤维截面推覆、复合杆）参数扫描未找到「纯 Newton 在 `max_iter` 内失败而 NLS 收敛」的场景；
-//! 已保留一般对照与近峰值/非凸折点（非单调回溯避免停滞）测试，见 spec `docs/specs/M7-04-solvers.md`。
+//! 说明：线搜索在既有单模型（Concrete01 软化近峰值、2-DOF 极限点、Steel01、BoucWen n=10/软化、
+//! 纤维推覆柱、复合杆）参数扫描中未观察到「纯 Newton 在 `max_iter` 内失败而 NLS 收敛」；但
+//! 3×2 网格 Steel01（load=20, step=1, maxIter=100）是稳定反例：Newton 失败，NLS 与其余三种新算法
+//! 成功且末态一致。见 spec `docs/specs/M7-04-solvers.md` §5.4。
 
 #![allow(clippy::needless_range_loop)]
 
@@ -20,6 +24,9 @@ use feajs_numerics::SolverKind;
 
 fn newton(tol: f64, max_iter: usize) -> Algorithm {
     Algorithm::NewtonRaphson { tol, max_iter }
+}
+fn modified(tol: f64, max_iter: usize) -> Algorithm {
+    Algorithm::ModifiedNewton { tol, max_iter }
 }
 fn nls(tol: f64, max_iter: usize) -> Algorithm {
     Algorithm::NewtonLineSearch {
@@ -120,6 +127,112 @@ fn build_steel_1dof() -> Session {
     let p = m.plain_pattern();
     m.nodal_load(p, 2, vec![5.0, 0.0]).unwrap();
     m
+}
+
+/// 2-DOF Steel01 桁架链（L=10；A1=2, A2=1；Fy=10, E=1000, b=0.05；P=(-1, -0.5) 线性）。
+fn build_steel_chain() -> Session {
+    let mut m = Session::new(2, 2).unwrap();
+    m.add_node(1, &[0.0, 0.0]).unwrap();
+    m.add_node(2, &[10.0, 0.0]).unwrap();
+    m.add_node(3, &[20.0, 0.0]).unwrap();
+    m.fix_node(1, &[0, 1]).unwrap();
+    m.fix_node(2, &[1]).unwrap();
+    m.fix_node(3, &[1]).unwrap();
+    m.add_truss(
+        1,
+        2,
+        2.0,
+        Box::new(Steel01::new(10.0, 1000.0, 0.05).unwrap()),
+    )
+    .unwrap();
+    m.add_truss(
+        2,
+        3,
+        1.0,
+        Box::new(Steel01::new(10.0, 1000.0, 0.05).unwrap()),
+    )
+    .unwrap();
+    let p = m.plain_pattern();
+    m.nodal_load(p, 2, vec![-1.0, 0.0]).unwrap();
+    m.nodal_load(p, 3, vec![-0.5, 0.0]).unwrap();
+    m
+}
+
+/// 高刚度 1-DOF Steel01 杆（L=1, A=1, Fy=1, E=1e12, b=0.05；参考 fx=2）。
+/// 默认 `tol=1e-10` 下 `‖Δu‖=2e-12 < tol` 于第 1 次迭代判收敛，但残余 `‖f_int−P‖=0.95`。
+fn build_high_stiffness_steel() -> Session {
+    let mut m = Session::new(2, 2).unwrap();
+    m.add_node(1, &[0.0, 0.0]).unwrap();
+    m.add_node(2, &[1.0, 0.0]).unwrap();
+    m.fix_node(1, &[0, 1]).unwrap();
+    m.fix_node(2, &[1]).unwrap();
+    m.add_truss(
+        1,
+        2,
+        1.0,
+        Box::new(Steel01::new(1.0, 1.0e12, 0.05).unwrap()),
+    )
+    .unwrap();
+    let p = m.plain_pattern();
+    m.nodal_load(p, 2, vec![2.0, 0.0]).unwrap();
+    m
+}
+
+/// 3×2 网格 Steel01 桁架（`nx=3, ny=2` → 4×3 节点共 12 节点；左侧 x=0 三节点固支；
+/// 水平/竖向 A=1、斜撑 A=0.7；右侧每节点 `fx=load/3, fy=0.2·load/3`；Fy=10, E=1000, b=0.05）。
+fn build_steel_grid_3x2(load: f64) -> Session {
+    let (nx, ny) = (3usize, 2usize);
+    let mut m = Session::new(2, 2).unwrap();
+    let tag_of = |x: usize, y: usize| (y * (nx + 1) + x + 1) as i32;
+    for y in 0..=ny {
+        for x in 0..=nx {
+            m.add_node(tag_of(x, y), &[x as f64, y as f64]).unwrap();
+        }
+    }
+    for y in 0..=ny {
+        m.fix_node(tag_of(0, y), &[0, 1]).unwrap();
+    }
+    let mut add = |x0: usize, y0: usize, x1: usize, y1: usize, area: f64| {
+        m.add_truss(
+            tag_of(x0, y0),
+            tag_of(x1, y1),
+            area,
+            Box::new(Steel01::new(10.0, 1000.0, 0.05).unwrap()),
+        )
+        .unwrap();
+    };
+    for y in 0..=ny {
+        for x in 0..nx {
+            add(x, y, x + 1, y, 1.0);
+        }
+    }
+    for y in 0..ny {
+        for x in 0..=nx {
+            add(x, y, x, y + 1, 1.0);
+        }
+    }
+    for y in 0..ny {
+        for x in 0..nx {
+            add(x, y, x + 1, y + 1, 0.7);
+            add(x + 1, y, x, y + 1, 0.7);
+        }
+    }
+    let p = m.plain_pattern();
+    for y in 0..=ny {
+        m.nodal_load(
+            p,
+            tag_of(nx, y),
+            vec![load / (ny + 1) as f64, 0.2 * load / (ny + 1) as f64],
+        )
+        .unwrap();
+    }
+    m
+}
+
+/// 2-DOF 链自由 dof（节点 2 ux = dof 2、节点 3 ux = dof 4）反力残差 `‖R_free‖₂`。
+fn steel_chain_free_residual(m: &Session) -> f64 {
+    let r = m.reactions();
+    (r[2] * r[2] + r[4] * r[4]).sqrt()
 }
 
 /// 1-DOF BoucWen 大应变杆（L=1, A=1, α=0, ko=1000, n, γ=β=0.5, Ao=1；参考 fx=load）。
@@ -650,58 +763,486 @@ fn newton_line_search_near_peak_and_nonconvex_residual_safeguard() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn arc_length_softening_all_algorithms_match_newton() {
+fn arc_length_rejects_m7_04_algorithms() {
     let tol = 1e-10;
-    let step = 0.003;
-    let steps = 15;
+    for (name, alg) in new_algs(tol, 30) {
+        let mut m = build_steel_chain();
+        let json0 = m.to_json_string().unwrap();
+        let msg = expect_err(
+            m.run_with(
+                SolverKind::BandGeneral,
+                1,
+                Integrator::ArcLength { step: 0.1 },
+                alg,
+            ),
+            "badArgs",
+        );
+        assert!(
+            msg.contains("ArcLength supports only NewtonRaphson/ModifiedNewton"),
+            "{name} run(1) message: {msg}"
+        );
+        assert_eq!(m.time, 0.0);
+        assert_eq!(m.node_disp(2).unwrap(), vec![0.0, 0.0]);
+        assert_eq!(m.to_json_string().unwrap(), json0);
+        let msg0 = expect_err(
+            m.run_with(
+                SolverKind::BandGeneral,
+                0,
+                Integrator::ArcLength { step: 0.1 },
+                alg,
+            ),
+            "badArgs",
+        );
+        assert!(
+            msg0.contains("ArcLength supports only NewtonRaphson/ModifiedNewton"),
+            "{name} run(0) message: {msg0}"
+        );
+        assert_eq!(m.to_json_string().unwrap(), json0);
+        println!("{name} ArcLength: run(1)/run(0) → badArgs ({msg})");
+    }
+    // Linear 仍为原错误（requires a nonlinear algorithm）
+    let mut m = build_steel_chain();
+    let msg = expect_err(
+        m.run_with(
+            SolverKind::BandGeneral,
+            1,
+            Integrator::ArcLength { step: 0.1 },
+            Algorithm::Linear,
+        ),
+        "badArgs",
+    );
+    assert!(msg.contains("requires a nonlinear algorithm"), "{msg}");
+}
+
+#[test]
+fn arc_length_steel01_2dof_constraint_newton_modified_and_rollback() {
+    let tol = 1e-10;
+    // ---- Δs = 0.1：Newton / ModifiedNewton 8 步，逐步约束 / 残差 / 互差 ----
+    let step = 0.1;
+    let steps = 8;
     let integ = Integrator::ArcLength { step };
-    let mut m_ref = build_concrete_1dof();
-    let mut ref_its = Vec::new();
+    let mut m_ref = build_steel_chain();
     let mut ref_ts = Vec::new();
     let mut ref_us = Vec::new();
-    for _ in 0..steps {
+    let mut ref_its = Vec::new();
+    let mut prev = (0.0f64, 0.0f64);
+    let mut max_con_newton = 0.0f64;
+    let mut max_res_newton = 0.0f64;
+    for k in 0..steps {
         let st = m_ref
-            .run_with(SolverKind::BandGeneral, 1, integ, newton(tol, 30))
-            .unwrap();
-        assert!(st.norms[0] < tol, "Arc Newton norm {}", st.norms[0]);
+            .run_with(SolverKind::BandGeneral, 1, integ, newton(tol, 60))
+            .unwrap_or_else(|e| panic!("Newton Steel01 Arc Δs=0.1 step {}: {e}", k + 1));
+        assert!(
+            st.norms[0] < tol,
+            "Newton step {} norm {}",
+            k + 1,
+            st.norms[0]
+        );
+        let u2 = m_ref.node_disp(2).unwrap()[0];
+        let u3 = m_ref.node_disp(3).unwrap()[0];
+        let du = ((u2 - prev.0).powi(2) + (u3 - prev.1).powi(2)).sqrt();
+        let con = (du - step).abs();
+        max_con_newton = max_con_newton.max(con);
+        assert!(con <= 1e-12, "Newton step {} constraint {con:.3e}", k + 1);
+        let res = steel_chain_free_residual(&m_ref);
+        max_res_newton = max_res_newton.max(res);
+        assert!(res < 1e-8, "Newton step {} residual {res:.3e}", k + 1);
         ref_its.push(st.iterations[0]);
         ref_ts.push(st.time);
-        ref_us.push(m_ref.node_disp(2).unwrap()[0]);
+        ref_us.push((u2, u3));
+        prev = (u2, u3);
+    }
+    assert_eq!(ref_its, vec![1; steps]);
+    println!(
+        "Steel01 2-DOF ArcLength Δs=0.1 Newton×{steps}: its={ref_its:?} t_end={:.12} u2={:.12e} u3={:.12e} max|con|={max_con_newton:.3e} maxRes={max_res_newton:.3e}",
+        ref_ts[steps - 1], ref_us[steps - 1].0, ref_us[steps - 1].1
+    );
+
+    let mut m = build_steel_chain();
+    let mut prev = (0.0f64, 0.0f64);
+    let mut max_con = 0.0f64;
+    let mut max_res = 0.0f64;
+    let mut max_dt = 0.0f64;
+    let mut max_du = 0.0f64;
+    let mut its = Vec::new();
+    for k in 0..steps {
+        let st = m
+            .run_with(SolverKind::BandGeneral, 1, integ, modified(tol, 80))
+            .unwrap_or_else(|e| panic!("Modified Steel01 Arc Δs=0.1 step {}: {e}", k + 1));
+        assert!(
+            st.norms[0] < tol,
+            "Modified step {} norm {}",
+            k + 1,
+            st.norms[0]
+        );
+        let u2 = m.node_disp(2).unwrap()[0];
+        let u3 = m.node_disp(3).unwrap()[0];
+        let du = ((u2 - prev.0).powi(2) + (u3 - prev.1).powi(2)).sqrt();
+        let con = (du - step).abs();
+        max_con = max_con.max(con);
+        assert!(con <= 1e-12, "Modified step {} constraint {con:.3e}", k + 1);
+        let res = steel_chain_free_residual(&m);
+        max_res = max_res.max(res);
+        assert!(res < 1e-8, "Modified step {} residual {res:.3e}", k + 1);
+        max_dt = max_dt.max((st.time - ref_ts[k]).abs());
+        max_du = max_du.max((u2 - ref_us[k].0).abs().max((u3 - ref_us[k].1).abs()));
+        its.push(st.iterations[0]);
+        prev = (u2, u3);
+    }
+    assert!(max_dt < 1e-8, "Steel01 Modified max|Δt|={max_dt:.3e}");
+    assert!(max_du < 1e-8, "Steel01 Modified max|Δu|={max_du:.3e}");
+    assert_eq!(its[0], 1);
+    assert_eq!(its[1], 18, "Modified Steel01 Δs=0.1 step 2 iterations");
+    println!(
+        "Steel01 2-DOF ArcLength Δs=0.1 Modified×{steps}: its={its:?} max|Δt|={max_dt:.3e} max|Δu|={max_du:.3e} max|con|={max_con:.3e} maxRes={max_res:.3e}"
+    );
+
+    // 回滚：ModifiedNewton Δs=0.1 第 2 步 maxIter=1 失败 → toJSON/time/位移/反力逐位不变，续跑成功
+    let mut m = build_steel_chain();
+    m.run_with(SolverKind::BandGeneral, 1, integ, modified(tol, 80))
+        .unwrap();
+    let json0 = m.to_json_string().unwrap();
+    let time0 = m.time;
+    let disp0 = (m.node_disp(2).unwrap()[0], m.node_disp(3).unwrap()[0]);
+    let r0 = m.reactions();
+    let (iter, norm) = expect_conv_test(
+        m.run_with(SolverKind::BandGeneral, 1, integ, modified(tol, 1)),
+        "NormUnbalance",
+    );
+    assert_eq!(iter, 1);
+    assert!(norm.is_finite() && norm >= tol);
+    assert_eq!(m.time, time0);
+    assert_eq!(
+        (m.node_disp(2).unwrap()[0], m.node_disp(3).unwrap()[0]),
+        disp0
+    );
+    assert_eq!(m.reactions(), r0);
+    assert_eq!(m.to_json_string().unwrap(), json0);
+    let st = m
+        .run_with(SolverKind::BandGeneral, 1, integ, modified(tol, 80))
+        .unwrap();
+    assert!(st.norms[0] < tol);
+    assert!((st.time - ref_ts[1]).abs() < 1e-8);
+    assert!((m.node_disp(2).unwrap()[0] - ref_us[1].0).abs() < 1e-8);
+    assert!((m.node_disp(3).unwrap()[0] - ref_us[1].1).abs() < 1e-8);
+    println!(
+        "Steel01 ArcLength rollback (Modified Δs=0.1 step 2 maxIter=1): test=NormUnbalance iter={iter} norm={norm:.3e} rollback=bitwise retry it={}",
+        st.iterations[0]
+    );
+
+    // ---- Δs = 0.5：Newton 首步无实根失败回滚；ModifiedNewton 3 步成功、第 4 步失败回滚 ----
+    let step5 = 0.5;
+    let integ5 = Integrator::ArcLength { step: step5 };
+    let mut m = build_steel_chain();
+    let json0 = m.to_json_string().unwrap();
+    let (iter, norm) = expect_conv_test(
+        m.run_with(SolverKind::BandGeneral, 1, integ5, newton(tol, 60)),
+        "ArcLength",
+    );
+    assert_eq!(iter, 1);
+    assert!(
+        norm.is_finite() && norm > 1.0,
+        "Newton Δs=0.5 norm {norm:.3e}"
+    );
+    assert_eq!(m.time, 0.0);
+    assert_eq!(m.node_disp(2).unwrap()[0], 0.0);
+    assert_eq!(m.node_disp(3).unwrap()[0], 0.0);
+    assert_eq!(m.to_json_string().unwrap(), json0);
+    println!(
+        "Steel01 2-DOF ArcLength Δs=0.5 Newton step 1: convergence test=ArcLength iter={iter} norm={norm:.6e} rollback=bitwise"
+    );
+
+    let mut m = build_steel_chain();
+    let mut prev = (0.0f64, 0.0f64);
+    let mut max_con = 0.0f64;
+    let mut max_res = 0.0f64;
+    let mut its = Vec::new();
+    let mut ts = Vec::new();
+    for k in 0..3 {
+        let st = m
+            .run_with(SolverKind::BandGeneral, 1, integ5, modified(tol, 60))
+            .unwrap_or_else(|e| panic!("Modified Steel01 Arc Δs=0.5 step {}: {e}", k + 1));
+        assert!(
+            st.norms[0] < tol,
+            "Modified Δs=0.5 step {} norm {}",
+            k + 1,
+            st.norms[0]
+        );
+        let u2 = m.node_disp(2).unwrap()[0];
+        let u3 = m.node_disp(3).unwrap()[0];
+        let du = ((u2 - prev.0).powi(2) + (u3 - prev.1).powi(2)).sqrt();
+        let con = (du - step5).abs();
+        max_con = max_con.max(con);
+        assert!(
+            con <= 1e-12,
+            "Modified Δs=0.5 step {} constraint {con:.3e}",
+            k + 1
+        );
+        let res = steel_chain_free_residual(&m);
+        max_res = max_res.max(res);
+        assert!(
+            res < 1e-8,
+            "Modified Δs=0.5 step {} residual {res:.3e}",
+            k + 1
+        );
+        its.push(st.iterations[0]);
+        ts.push(st.time);
+        prev = (u2, u3);
+    }
+    assert_eq!(its, vec![22, 1, 1]);
+    let json0 = m.to_json_string().unwrap();
+    let time0 = m.time;
+    let disp0 = (m.node_disp(2).unwrap()[0], m.node_disp(3).unwrap()[0]);
+    let r0 = m.reactions();
+    let (iter, norm) = expect_conv_test(
+        m.run_with(SolverKind::BandGeneral, 1, integ5, modified(tol, 60)),
+        "NormUnbalance",
+    );
+    assert_eq!(iter, 60);
+    assert!(norm.is_finite() && norm >= tol);
+    assert_eq!(m.time, time0);
+    assert_eq!(
+        (m.node_disp(2).unwrap()[0], m.node_disp(3).unwrap()[0]),
+        disp0
+    );
+    assert_eq!(m.reactions(), r0);
+    assert_eq!(m.to_json_string().unwrap(), json0);
+    println!(
+        "Steel01 2-DOF ArcLength Δs=0.5 Modified 3 steps: its={its:?} t_end={:.12} max|con|={max_con:.3e} maxRes={max_res:.3e}; step 4 maxIter=60 → NormUnbalance iter={iter} norm={norm:.6e} rollback=bitwise",
+        ts[2]
+    );
+}
+
+#[test]
+fn arc_length_concrete01_2dof_chain_constraint_newton_modified_and_rollback() {
+    let tol = 1e-10;
+    let step = 0.01;
+    let steps = 12;
+    let integ = Integrator::ArcLength { step };
+    let mut m_ref = build_concrete_chain();
+    let mut ref_ts = Vec::new();
+    let mut ref_us = Vec::new();
+    let mut ref_its = Vec::new();
+    let mut prev = (0.0f64, 0.0f64);
+    let mut max_con_newton = 0.0f64;
+    let mut max_res_newton = 0.0f64;
+    for k in 0..steps {
+        let st = m_ref
+            .run_with(SolverKind::BandGeneral, 1, integ, newton(tol, 80))
+            .unwrap_or_else(|e| panic!("Newton Concrete01 Arc step {}: {e}", k + 1));
+        assert!(
+            st.norms[0] < tol,
+            "Newton Concrete step {} norm {}",
+            k + 1,
+            st.norms[0]
+        );
+        let u2 = m_ref.node_disp(2).unwrap()[0];
+        let u3 = m_ref.node_disp(3).unwrap()[0];
+        let du = ((u2 - prev.0).powi(2) + (u3 - prev.1).powi(2)).sqrt();
+        let con = (du - step).abs();
+        max_con_newton = max_con_newton.max(con);
+        assert!(
+            con <= 1e-12,
+            "Newton Concrete step {} constraint {con:.3e}",
+            k + 1
+        );
+        let res = steel_chain_free_residual(&m_ref);
+        max_res_newton = max_res_newton.max(res);
+        assert!(
+            res < 1e-8,
+            "Newton Concrete step {} residual {res:.3e}",
+            k + 1
+        );
+        ref_its.push(st.iterations[0]);
+        ref_ts.push(st.time);
+        ref_us.push((u2, u3));
+        prev = (u2, u3);
     }
     println!(
-        "ArcLength Newton (Δs={step}×{steps}): its={ref_its:?} t_end={:.12} u_end={:.12e}",
-        ref_ts[14], ref_us[14]
+        "Concrete01 2-DOF chain ArcLength Δs=0.01 Newton×{steps}: its={ref_its:?} t_end={:.12} u2={:.12e} u3={:.12e} max|con|={max_con_newton:.3e} maxRes={max_res_newton:.3e}",
+        ref_ts[steps - 1], ref_us[steps - 1].0, ref_us[steps - 1].1
     );
-    for (name, alg) in new_algs(tol, 60) {
-        let mut m = build_concrete_1dof();
-        let mut its = Vec::new();
-        let mut prev_u = 0.0;
-        let mut max_dt = 0.0f64;
-        let mut max_du = 0.0f64;
-        let mut max_con = 0.0f64;
-        for k in 0..steps {
-            let st = m
-                .run_with(SolverKind::BandGeneral, 1, integ, alg)
-                .unwrap_or_else(|e| panic!("{name} Arc step {}: {e}", k + 1));
-            assert!(
-                st.norms[0] < tol,
-                "{name} step {} norm {}",
-                k + 1,
-                st.norms[0]
-            );
-            let u = m.node_disp(2).unwrap()[0];
-            max_dt = max_dt.max((st.time - ref_ts[k]).abs());
-            max_du = max_du.max((u - ref_us[k]).abs());
-            max_con = max_con.max(((u - prev_u).abs() - step).abs());
-            its.push(st.iterations[0]);
-            prev_u = u;
-        }
-        assert!(max_dt < 1e-8, "{name}: max|Δt| {max_dt}");
-        assert!(max_du < 1e-8, "{name}: max|Δu| {max_du}");
-        assert!(max_con < 1e-9, "{name}: constraint {max_con}");
+
+    let mut m = build_concrete_chain();
+    let mut prev = (0.0f64, 0.0f64);
+    let mut max_con = 0.0f64;
+    let mut max_res = 0.0f64;
+    let mut max_dt = 0.0f64;
+    let mut max_du = 0.0f64;
+    let mut its = Vec::new();
+    for k in 0..steps {
+        let st = m
+            .run_with(SolverKind::BandGeneral, 1, integ, modified(tol, 80))
+            .unwrap_or_else(|e| panic!("Modified Concrete01 Arc step {}: {e}", k + 1));
+        assert!(
+            st.norms[0] < tol,
+            "Modified Concrete step {} norm {}",
+            k + 1,
+            st.norms[0]
+        );
+        let u2 = m.node_disp(2).unwrap()[0];
+        let u3 = m.node_disp(3).unwrap()[0];
+        let du = ((u2 - prev.0).powi(2) + (u3 - prev.1).powi(2)).sqrt();
+        let con = (du - step).abs();
+        max_con = max_con.max(con);
+        assert!(
+            con <= 1e-12,
+            "Modified Concrete step {} constraint {con:.3e}",
+            k + 1
+        );
+        let res = steel_chain_free_residual(&m);
+        max_res = max_res.max(res);
+        assert!(
+            res < 1e-8,
+            "Modified Concrete step {} residual {res:.3e}",
+            k + 1
+        );
+        max_dt = max_dt.max((st.time - ref_ts[k]).abs());
+        max_du = max_du.max((u2 - ref_us[k].0).abs().max((u3 - ref_us[k].1).abs()));
+        its.push(st.iterations[0]);
+        prev = (u2, u3);
+    }
+    assert!(max_dt < 1e-8, "Concrete Modified max|Δt|={max_dt:.3e}");
+    assert!(max_du < 1e-8, "Concrete Modified max|Δu|={max_du:.3e}");
+    println!(
+        "Concrete01 2-DOF chain ArcLength Δs=0.01 Modified×{steps}: its={its:?} max|Δt|={max_dt:.3e} max|Δu|={max_du:.3e} max|con|={max_con:.3e} maxRes={max_res:.3e}"
+    );
+
+    // 回滚：Newton 第 2 步 maxIter=1 失败 → 状态逐位不变，续跑成功并与参考一致
+    let mut m = build_concrete_chain();
+    m.run_with(SolverKind::BandGeneral, 1, integ, newton(tol, 80))
+        .unwrap();
+    let json0 = m.to_json_string().unwrap();
+    let time0 = m.time;
+    let disp0 = (m.node_disp(2).unwrap()[0], m.node_disp(3).unwrap()[0]);
+    let r0 = m.reactions();
+    let (iter, norm) = expect_conv_test(
+        m.run_with(SolverKind::BandGeneral, 1, integ, newton(tol, 1)),
+        "NormUnbalance",
+    );
+    assert_eq!(iter, 1);
+    assert!(norm.is_finite() && norm >= tol);
+    assert_eq!(m.time, time0);
+    assert_eq!(
+        (m.node_disp(2).unwrap()[0], m.node_disp(3).unwrap()[0]),
+        disp0
+    );
+    assert_eq!(m.reactions(), r0);
+    assert_eq!(m.to_json_string().unwrap(), json0);
+    let st = m
+        .run_with(SolverKind::BandGeneral, 1, integ, newton(tol, 80))
+        .unwrap();
+    assert!(st.norms[0] < tol);
+    assert!((st.time - ref_ts[1]).abs() < 1e-8);
+    assert!((m.node_disp(2).unwrap()[0] - ref_us[1].0).abs() < 1e-8);
+    assert!((m.node_disp(3).unwrap()[0] - ref_us[1].1).abs() < 1e-8);
+    println!(
+        "Concrete01 ArcLength rollback (Newton Δs=0.01 step 2 maxIter=1): test=NormUnbalance iter={iter} norm={norm:.3e} rollback=bitwise retry it={}",
+        st.iterations[0]
+    );
+}
+
+#[test]
+fn load_control_absolute_step_tolerance_high_stiffness_false_convergence() {
+    // m1：Steel01 E=1e12 高刚度 → 默认 tol=1e-10 下 ‖αΔu‖=2e-12 < tol 第 1 次迭代判收敛，
+    // 但残差 ‖f_int − P‖ = 0.95（绝对位移尺度判据的已知假收敛，非新算法独有）。
+    let mut algs = vec![("NewtonRaphson", newton(1e-10, 30))];
+    algs.extend(new_algs(1e-10, 30));
+    for (name, alg) in algs {
+        let mut m = build_high_stiffness_steel();
+        let st = m
+            .run_static_with(SolverKind::BandGeneral, 1, 1.0, alg)
+            .unwrap_or_else(|e| panic!("{name} high-K: {e}"));
+        let u = m.node_disp(2).unwrap()[0];
+        let n = m.axial_force(1).unwrap();
+        let res = (n - 2.0).abs();
+        assert_eq!(st.iterations, vec![1], "{name} high-K iterations");
+        assert!(st.norms[0] < 1e-10 && st.norms[0] > 0.0);
+        assert!((u - 2.0e-12).abs() < 1e-16, "{name} u={u:.3e}");
+        assert!((n - 1.05).abs() < 1e-12, "{name} N={n:.12}");
+        assert!((res - 0.95).abs() < 1e-12, "{name} residual={res:.12}");
         println!(
-            "{name} ArcLength: its={its:?} max|Δt|={max_dt:.3e} max|Δu|={max_du:.3e} max|con|={max_con:.3e} t_end={:.12}",
-            m.time
+            "{name} high-K Steel01 default tol: ok it={} norm={:.3e} u={u:.3e} N={n:.6} |f_int−P|={res:.3e}（已知假收敛）",
+            st.iterations[0], st.norms[0]
+        );
+    }
+    // 收紧 tol ≤ 位移尺度（1e-12）后 Newton 正常平衡到 u=2.1e-11、N=2、残差 ~0
+    let mut m = build_high_stiffness_steel();
+    let st = m
+        .run_static_with(SolverKind::BandGeneral, 1, 1.0, newton(1e-12, 50))
+        .unwrap();
+    let u = m.node_disp(2).unwrap()[0];
+    let n = m.axial_force(1).unwrap();
+    let res = (n - 2.0).abs();
+    assert_eq!(st.iterations, vec![3]);
+    assert!(st.norms[0] < 1e-12);
+    assert!((u - 2.1e-11).abs() < 1e-16, "tightened u={u:.3e}");
+    assert!(res < 1e-9, "tightened residual={res:.3e}");
+    println!(
+        "NewtonRaphson high-K Steel01 tol=1e-12: it={} norm={:.3e} u={u:.3e} N={n:.6} |f_int−P|={res:.3e}",
+        st.iterations[0], st.norms[0]
+    );
+}
+
+#[test]
+fn newton_line_search_multidof_grid_counterexample() {
+    // m3 反例：3×2 网格 Steel01（load=20, LoadControl step=1, 5 步, maxIter=100）
+    // NewtonRaphson 失败，而 NLS / Broyden / BFGS / KrylovNewton 全部成功且末态一致。
+    let tol = 1e-10;
+    let load = 20.0;
+    let steps = 5;
+    let step = 1.0;
+    let max_iter = 100;
+    let mut m_n = build_steel_grid_3x2(load);
+    let (iter, norm) = expect_conv_test(
+        m_n.run_static_with(SolverKind::BandGeneral, steps, step, newton(tol, max_iter)),
+        "NormDispIncr",
+    );
+    assert_eq!(iter, max_iter);
+    assert!(
+        (norm - 8.781189e-1).abs() < 1e-6,
+        "grid Newton failure norm {norm:.9e}"
+    );
+    println!(
+        "3×2 Steel01 grid (load=20, step=1, maxIter=100): NewtonRaphson → NormDispIncr iter={iter} norm={norm:.6e}"
+    );
+
+    let mut ref_u: Option<Vec<f64>> = None;
+    for (name, alg) in new_algs(tol, max_iter) {
+        let mut m = build_steel_grid_3x2(load);
+        let st = m
+            .run_static_with(SolverKind::BandGeneral, steps, step, alg)
+            .unwrap_or_else(|e| panic!("{name} grid: {e}"));
+        assert!(st.iterations.iter().all(|&it| it >= 1));
+        assert!(
+            st.norms.iter().all(|&n| n < tol),
+            "{name} grid norms {:?}",
+            st.norms
+        );
+        if name == "NewtonLineSearch" {
+            assert_eq!(st.iterations, vec![2, 5, 5, 3, 2]);
+        }
+        let u: Vec<f64> = (1..=12).flat_map(|tag| m.node_disp(tag).unwrap()).collect();
+        let max_du = match &ref_u {
+            Some(r) => u
+                .iter()
+                .zip(r.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f64, f64::max),
+            None => 0.0,
+        };
+        if name == "NewtonLineSearch" {
+            ref_u = Some(u);
+        } else {
+            assert!(max_du < 1e-13, "{name} grid max|Δu| vs NLS = {max_du:.3e}");
+        }
+        println!(
+            "{name} grid: its={:?} norms={:?} max|Δu vs NLS|={max_du:.3e}",
+            st.iterations,
+            st.norms
+                .iter()
+                .map(|v| format!("{v:.2e}"))
+                .collect::<Vec<_>>()
         );
     }
 }
@@ -1105,6 +1646,21 @@ fn parameter_validation_and_run_zero() {
     }
     // 合法参数 run(0) → 空操作；各新算法构造器默认/自定义均可 run(1)
     for (name, alg) in new_algs(1e-10, 30) {
+        // ArcLength 仅支持 NewtonRaphson/ModifiedNewton：run(0) 也拒绝新算法
+        let mut ma = model();
+        let ea = expect_err(
+            ma.run_with(
+                SolverKind::BandGeneral,
+                0,
+                Integrator::ArcLength { step: 0.003 },
+                alg,
+            ),
+            "badArgs",
+        );
+        assert!(
+            ea.contains("ArcLength supports only NewtonRaphson/ModifiedNewton"),
+            "{name} ArcLength run(0): {ea}"
+        );
         for integ in [
             Integrator::LoadControl { step: 0.5 },
             Integrator::DisplacementControl {
@@ -1112,7 +1668,6 @@ fn parameter_validation_and_run_zero() {
                 dof: 0,
                 step: 0.1,
             },
-            Integrator::ArcLength { step: 0.003 },
             Integrator::MinUnbalDispNorm {
                 dlambda1: 0.1,
                 jd: 5,

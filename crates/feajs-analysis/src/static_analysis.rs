@@ -22,8 +22,9 @@ pub struct RunStats {
     /// - `LoadControl` / `MinUnbalDispNorm` + `NewtonRaphson` / `ModifiedNewton` = 最终 `‖Δu‖₂`（`NormDispIncr`）；
     /// - `LoadControl` / `MinUnbalDispNorm` + 四种新算法（M7-04：`NewtonLineSearch` / `Broyden` / `BFGS` /
     ///   `KrylovNewton`）= 最终 `‖αΔu‖₂`（位移增量判据；隔板路径为完整 `‖T αΔu_r‖₂`）；
-    /// - `DisplacementControl` / `ArcLength` = 最终残差 `‖R_free‖₂`（`NormUnbalance`；新算法在两者下沿用
-    ///   积分器既有残差判据）；
+    /// - `DisplacementControl` = 最终残差 `‖R_free‖₂`（`NormUnbalance`；新算法在位移控制下沿用
+    ///   积分器既有残差判据）；`ArcLength` 仅支持 `NewtonRaphson` / `ModifiedNewton`，未修订前文档已
+    ///   撤回「新算法 + ArcLength 保持弧长约束」的保证（四新算法 + `ArcLength` → `badArgs`）；
     /// - 时程 = 最终 `‖Δu‖₂`（`NormDispIncr`）。
     pub norms: Vec<f64>,
     pub time: f64,
@@ -1048,6 +1049,7 @@ pub enum Integrator {
     },
     /// 柱面弧长法（M7-01）：位移范数约束 `‖Δu‖₂ = Δs`（Crisfield 1981 柱面弧长，自写）。
     /// 参数仅 `step = Δs > 0`（有限）；需非零 `dP/dt`（非冻结 `LinearSeries` 等）。
+    /// 算法仅支持 `NewtonRaphson` / `ModifiedNewton`（M7-04 四种新算法 → `badArgs`）。
     ArcLength {
         /// 弧长半径（每步位移增量 2-范数；有限且 `> 0`）。
         step: f64,
@@ -1089,6 +1091,24 @@ pub fn validate_nonlinear_algorithm(
         | Algorithm::KrylovNewton { tol, max_iter, .. } => (tol, max_iter, false),
         Algorithm::Linear => unreachable!(),
     })
+}
+
+/// 校验 `ArcLength` 的算法组合：仅支持既有 `NewtonRaphson` / `ModifiedNewton`
+/// （位移范数约束 `‖Δu‖₂ = Δs` 的既有预测-校正路径）。`Linear` → `badArgs`；
+/// M7-04 四种新算法（`NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton`）在
+/// 运行前（含 `run(0)`）一律 `badArgs`，避免在多自由度下静默违反弧长约束。返回
+/// `(tol, max_iter, modified)`。
+pub fn validate_arc_length_algorithm(algorithm: Algorithm) -> Result<(f64, usize, bool), FeaError> {
+    let (tol, max_iter, modified) = validate_nonlinear_algorithm(algorithm, "ArcLength")?;
+    if !matches!(
+        algorithm,
+        Algorithm::NewtonRaphson { .. } | Algorithm::ModifiedNewton { .. }
+    ) {
+        return Err(FeaError::bad_args(
+            "ArcLength supports only NewtonRaphson/ModifiedNewton (NewtonLineSearch / Broyden / BFGS / KrylovNewton are not supported with ArcLength)".to_string(),
+        ));
+    }
+    Ok((tol, max_iter, modified))
 }
 
 /// 一步位移控制（DisplacementControl，2D 截面 / 1D 试验常用）。
@@ -1475,6 +1495,10 @@ fn arc_select_root(v: &[f64], du_q: &[f64], du: &[f64], dt1: f64, dt2: f64) -> f
 
 /// 一步柱面弧长法（`ArcLength`；位移范数约束 `‖Δu‖₂ = Δs`，M7-01）。
 ///
+/// 算法仅支持 `NewtonRaphson` / `ModifiedNewton`（既有预测-校正路径逐步解约束二次方程，
+/// 严格保持 `‖Δu‖₂ = Δs`）；M7-04 四种新算法与 `ArcLength` 组合一律 `badArgs`
+/// （`Linear` 同样 `badArgs`）。
+///
 /// 算法（Crisfield 1981 柱面弧长标准形式，自写）：
 /// 1. 从 committed `(u0, t0)` 出发：`K_t = K(u0)`（ModifiedNewton 整步复用该切线）；
 ///    `R0 = P(t0) − f_int(u0)`、`q = K⁻¹ dP/dt`、`r = K⁻¹ R0`（自由 dof）。
@@ -1509,6 +1533,8 @@ pub fn run_arc_length_step<F>(
 where
     F: Fn(f64) -> Result<(Vec<f64>, Vec<f64>), FeaError>,
 {
+    // 算法组合仅允许 NewtonRaphson / ModifiedNewton（M7-04 新算法明确拒绝）。
+    validate_arc_length_algorithm(algorithm)?;
     match run_arc_length_step_inner(domain, load_fn, t0, step, solver, algorithm, prev_du) {
         Ok(v) => Ok(v),
         Err(e) => {
@@ -1532,7 +1558,7 @@ fn run_arc_length_step_inner<F>(
 where
     F: Fn(f64) -> Result<(Vec<f64>, Vec<f64>), FeaError>,
 {
-    let (tol, max_iter, modified) = validate_nonlinear_algorithm(algorithm, "ArcLength")?;
+    let (tol, max_iter, modified) = validate_arc_length_algorithm(algorithm)?;
     if !step.is_finite() {
         return Err(FeaError::NonFinite(format!("ArcLength: step = {step}")));
     }
@@ -1563,11 +1589,10 @@ where
         algorithm,
         Algorithm::NewtonRaphson { .. } | Algorithm::ModifiedNewton { .. }
     ) {
-        // M7-04：四种新算法（增广系统：变量 = 自由 dof 总位移增量 Δu 与荷载因子 t；
-        // 约束残差 ½(‖Δu‖² − Δs²)，收敛沿用 ArcLength 的残差块 ‖P−f_int‖₂）。
-        return run_arc_length_step_algorithm(
-            domain, load_fn, t0, step, solver, algorithm, prev_du, &order, &pos, &free_of, nfree,
-        );
+        // 纵深防御：run_arc_length_step 与 validate_arc_length_algorithm 已拒绝新算法。
+        return Err(FeaError::bad_args(
+            "ArcLength supports only NewtonRaphson/ModifiedNewton".to_string(),
+        ));
     }
 
     // ---- committed 位移 u0（步开始 trial = committed） ----
@@ -1808,252 +1833,6 @@ where
         },
         t,
         du,
-    ))
-}
-
-/// 一步柱面弧长 + M7-04 新算法（增广系统形式）。
-///
-/// 变量 `x = (Δu_free, t) ∈ R^{nfree+1}`（`Δu` 为相对步首 committed 位移的总增量）；
-/// 预测与既有 `ArcLength` 相同（`R0 = P(t0) − f_int(u0)`、`q = K⁻¹ dP/dt`、`r = K⁻¹ R0`，
-/// `r = 0` 用 `Δu = q·sign·Δs/‖q‖`，否则解 `‖r + q Δt‖ = Δs`）。
-/// 校正求解增广残差系统 `F(x) = [f_int(u0+Δu) − P(t); ½(‖Δu‖² − Δs²)] = 0`（无隔板）；
-/// 牛顿右端 `r_aug = [P − f_int; −½(‖Δu‖²−Δs²)]`，雅可比
-/// `J = [[K_ff, −dP/dt], [Δuᵀ, 0]]`。收敛判据沿用 `ArcLength`：校正至少 1 次后
-/// `‖P − f_int‖₂ < tol`（`norms` 记该残差块；约束残差随牛顿步同步收敛）。失败 `test = 算法名`。
-#[allow(clippy::too_many_arguments)]
-fn run_arc_length_step_algorithm<F>(
-    domain: &mut Domain,
-    load_fn: &F,
-    t0: f64,
-    step: f64,
-    solver: SolverKind,
-    algorithm: Algorithm,
-    prev_du: Option<&[f64]>,
-    order: &[Tag],
-    pos: &FxHashMap<Tag, usize>,
-    free_of: &[Option<usize>],
-    nfree: usize,
-) -> Result<(RunStats, f64, Vec<f64>), FeaError>
-where
-    F: Fn(f64) -> Result<(Vec<f64>, Vec<f64>), FeaError>,
-{
-    let ndf = domain.ndf;
-    let ndof = order.len() * ndf;
-    // committed 位移 u0
-    let mut u0 = vec![0.0f64; ndof];
-    for (i, tag) in order.iter().enumerate() {
-        let n = domain.node(*tag)?;
-        for d in 0..ndf {
-            u0[i * ndf + d] = n.disp[d];
-        }
-    }
-    let extract = |v: &[f64]| -> Vec<f64> {
-        let mut out = vec![0.0f64; nfree];
-        for g in 0..ndof {
-            if let Some(r) = free_of[g] {
-                out[r] = v[g];
-            }
-        }
-        out
-    };
-    let reduce_k = |k_full: &[(usize, usize, f64)]| -> Vec<(usize, usize, f64)> {
-        let mut trip = Vec::with_capacity(k_full.len());
-        for &(i, j, v) in k_full {
-            if let (Some(a), Some(b)) = (free_of[i], free_of[j]) {
-                trip.push((a, b, v));
-            }
-        }
-        trip
-    };
-
-    // ---- 步首装配（u0 处切线 + 内力）与预测（与既有 ArcLength 同公式） ----
-    let (k_full0, f_int0) = assemble_tangent_and_resisting(domain, pos)?;
-    let (p0, dp0) = load_fn(t0)?;
-    if p0.len() != ndof || dp0.len() != ndof {
-        return Err(FeaError::bad_args("ArcLength: load vector length mismatch"));
-    }
-    if p0.iter().any(|v| !v.is_finite()) || dp0.iter().any(|v| !v.is_finite()) {
-        return Err(FeaError::NonFinite(
-            "ArcLength: non-finite load / load rate".to_string(),
-        ));
-    }
-    let k_trip0 = reduce_k(&k_full0);
-    let dp_f0 = extract(&dp0);
-    let q_vec = feajs_numerics::solve(solver, nfree, &k_trip0, &dp_f0)?;
-    let q_norm = vec_norm(&q_vec);
-    if !q_norm.is_finite() || q_norm <= 0.0 {
-        return Err(FeaError::bad_args(
-            "ArcLength: dP/dt is zero on all free dofs — use a non-frozen LinearSeries pattern",
-        ));
-    }
-    let mut r0_f = vec![0.0f64; nfree];
-    let mut r0_norm2 = 0.0f64;
-    for g in 0..ndof {
-        if let Some(r) = free_of[g] {
-            let v = p0[g] - f_int0[g];
-            if !v.is_finite() {
-                return Err(FeaError::NonFinite(format!(
-                    "ArcLength: non-finite initial residual at dof {g}"
-                )));
-            }
-            r0_f[r] = v;
-            r0_norm2 += v * v;
-        }
-    }
-    let r0_norm = r0_norm2.sqrt();
-    let (dt, du) = if r0_norm == 0.0 {
-        let sign = match prev_du {
-            Some(d) if d.len() == nfree && vec_dot(&q_vec, d) < 0.0 => -1.0,
-            _ => 1.0,
-        };
-        let dt = sign * step / q_norm;
-        let du = q_vec.iter().map(|v| v * dt).collect();
-        (dt, du)
-    } else {
-        let r_vec = feajs_numerics::solve(solver, nfree, &k_trip0, &r0_f)?;
-        if r_vec.iter().any(|v| !v.is_finite()) {
-            return Err(FeaError::NonFinite(
-                "ArcLength: non-finite K⁻¹R0 predictor".to_string(),
-            ));
-        }
-        let a = vec_dot(&q_vec, &q_vec);
-        let b = 2.0 * vec_dot(&r_vec, &q_vec);
-        let c = vec_dot(&r_vec, &r_vec) - step * step;
-        let mut disc = b * b - 4.0 * a * c;
-        let scale = b * b + (4.0 * a * c).abs();
-        if disc < 0.0 {
-            if disc >= -1e-13 * scale.max(1e-300) {
-                disc = 0.0;
-            } else {
-                return Err(FeaError::bad_args(format!(
-                    "ArcLength: predictor constraint ‖r + q·Δt‖ = Δs has no real root (‖r‖ = {:.3e}, Δs = {step:.3e}); increase step or balance the model at t0",
-                    vec_norm(&r_vec)
-                )));
-            }
-        }
-        let sqrt_d = disc.sqrt();
-        let qv = -0.5 * (b + if b >= 0.0 { sqrt_d } else { -sqrt_d });
-        let dt1 = qv / a;
-        let dt2 = if qv != 0.0 { c / qv } else { dt1 };
-        let dir_ref: Vec<f64> = match prev_du {
-            Some(d) if d.len() == nfree => d.to_vec(),
-            _ => q_vec.clone(),
-        };
-        let dt = arc_select_root(&r_vec, &q_vec, &dir_ref, dt1, dt2);
-        let du: Vec<f64> = (0..nfree).map(|k| r_vec[k] + q_vec[k] * dt).collect();
-        let du_norm = vec_norm(&du);
-        if !du_norm.is_finite() || (du_norm - step).abs() > 1e-8 * step.max(1e-300) {
-            return Err(FeaError::bad_args(format!(
-                "ArcLength: predictor failed to satisfy ‖Δu‖ = Δs (‖Δu‖ = {du_norm:.6e}, Δs = {step:.6e})"
-            )));
-        }
-        (dt, du)
-    };
-    let t_pred = t0 + dt;
-    let mut x0 = du;
-    x0.push(t_pred);
-
-    let mut eval = |domain: &mut Domain, x: &[f64], tangent: bool| -> Result<Eval, FeaError> {
-        // 写回 trial 位移：u = u0 + Δu（固定 dof 保持 u0）
-        for (i, tag) in order.iter().enumerate() {
-            let n = domain.node_mut(*tag)?;
-            for (d, disp) in n.disp.iter_mut().enumerate().take(ndf) {
-                let g = i * ndf + d;
-                *disp = match free_of[g] {
-                    Some(r) => u0[g] + x[r],
-                    None => u0[g],
-                };
-            }
-        }
-        let t = x[nfree];
-        let (k_opt, f_int) = if tangent {
-            let (k, f) = assemble_tangent_and_resisting(domain, pos)?;
-            (Some(k), f)
-        } else {
-            (None, assemble_internal_force(domain, pos)?)
-        };
-        let (p, dp) = load_fn(t)?;
-        if p.len() != ndof || dp.len() != ndof {
-            return Err(FeaError::bad_args("ArcLength: load vector length mismatch"));
-        }
-        if p.iter().any(|v| !v.is_finite()) || dp.iter().any(|v| !v.is_finite()) {
-            return Err(FeaError::NonFinite(
-                "ArcLength: non-finite load / load rate".to_string(),
-            ));
-        }
-        let mut r = vec![0.0f64; nfree + 1];
-        for g in 0..ndof {
-            if let Some(rr) = free_of[g] {
-                r[rr] = p[g] - f_int[g];
-            }
-        }
-        let du_norm2: f64 = x[..nfree].iter().map(|v| v * v).sum();
-        let c = 0.5 * (du_norm2 - step * step);
-        if !c.is_finite() {
-            return Err(FeaError::NonFinite(
-                "ArcLength: non-finite constraint residual".to_string(),
-            ));
-        }
-        r[nfree] = -c;
-        let jac = match k_opt {
-            Some(k) => {
-                let mut trip = reduce_k(&k);
-                for g in 0..ndof {
-                    if let Some(rr) = free_of[g] {
-                        if dp[g] != 0.0 {
-                            trip.push((rr, nfree, -dp[g]));
-                        }
-                    }
-                }
-                for (rr, &val) in x.iter().enumerate().take(nfree) {
-                    if val != 0.0 {
-                        trip.push((nfree, rr, val));
-                    }
-                }
-                trip
-            }
-            None => Vec::new(),
-        };
-        Ok(Eval { r, jac })
-    };
-    let (tol, max_iter, spec, test_name) = algorithm_exec(algorithm);
-    let conv_norm = |r: &[f64]| l2_norm(&r[..nfree]);
-    let conv = Conv::Resid {
-        norm: &conv_norm,
-        min_iter: 1,
-    };
-    let outcome = run_algorithm(
-        domain,
-        nfree + 1,
-        x0,
-        solver,
-        tol,
-        max_iter,
-        spec,
-        test_name,
-        conv,
-        &mut eval,
-    )?;
-    // 收敛点：写回状态、最终反力、提交
-    let _ = eval(domain, &outcome.x, false)?;
-    let t_final = outcome.x[nfree];
-    let du_final = outcome.x[..nfree].to_vec();
-    let f_int = assemble_internal_force(domain, pos)?;
-    let (p_final, _) = load_fn(t_final)?;
-    if p_final.len() != ndof {
-        return Err(FeaError::bad_args("ArcLength: load vector length mismatch"));
-    }
-    write_reactions(domain, order, &f_int, &p_final)?;
-    domain.commit_state()?;
-    Ok((
-        RunStats {
-            steps: 1,
-            iterations: vec![outcome.iterations],
-            norms: vec![outcome.last_norm],
-            time: t_final,
-        },
-        t_final,
-        du_final,
     ))
 }
 

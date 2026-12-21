@@ -1,8 +1,8 @@
 # MILESTONE M7（首批 + 优先级 3 第一批 + 优先级 7 第一批）— 静力积分器 `ArcLength` / `MinUnbalDispNorm` + `eigen` 特征值 / 模态分析 + `BoucWen` / `Concrete04` + 四种静力收敛算法
 
-> 日期：2026-12-21 · 状态：**M7 首批（`docs/02` 优先级 1–2）已提交 `6318257`**；独立审查结论 **0 Blocker / 3 Major / 6 Minor / 3 Nit** → **审查修订完成**；**M7-03（优先级 3 第一批）`BoucWen` / `Concrete04` 单轴材料**原实现已入库 **`66157e2`**，独立审查结论 **不通过：0 Blocker / 3 Major / 2 Minor / 2 Nit** → **审查修订完成**（修订提交占位 `<待父代理提交>`；当前工作树未 `git add/commit`；`docs/reviews/` 未改动）：
+> 日期：2026-12-21 · 状态：**M7 首批（`docs/02` 优先级 1–2）已提交 `6318257`**；独立审查结论 **0 Blocker / 3 Major / 6 Minor / 3 Nit** → **审查修订完成**；**M7-03（优先级 3 第一批）`BoucWen` / `Concrete04` 单轴材料**原实现已入库 **`66157e2`**，独立审查结论 **不通过：0 Blocker / 3 Major / 2 Minor / 2 Nit** → **审查修订完成**（修订提交 `fb32cea`，docs 回填 `d369efc`；`docs/reviews/` 未改动）：
 > Major 1 峰后方向随 M6.5 快照序列化（`arcLengthPrevDu`，JSON+二进制，旧快照缺省兼容）；Major 2 ArcLength 预测纳入非零初始不平衡 `R0 = P(t0) − f_int(u0)`（Path/Trig 支持）；Major 3 `MinUnbalDispNorm + Linear` 拒绝且未指定算法时默认 `NewtonRaphson`；Minor 4–9：`run(0)` 校验统一、NormDispIncr 假收敛警示、`eigen` 真正只读（`toJSON()` 逐位一致）+ Truss 回滚查询缓存、Jacobi 未收敛报 `convergence`、文档状态回填、`r.norms` 语义；Nit 10：极限点措辞、首步不 clamp 说明+测试、Cholesky 相对阈值已知限制+对比度测试。
-> **M7-04（优先级 7 第一批）`NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton` 四种静力收敛算法**：clean-room 完成于工作树（未 `git add/commit/push/reset`，修订/提交占位 `<待父代理提交>`）；见 [`docs/specs/M7-04-solvers.md`](specs/M7-04-solvers.md) 与 [`docs/00-开发路径.md`](00-开发路径.md) §3n。
+> **M7-04（优先级 7 第一批）`NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton` 四种静力收敛算法**：原始实现入库 `0a081de`；独立审查结论 **不通过：1 Blocker / 1 Major / 5 Minor / 2 Nit** → **审查修订完成**（`ArcLength` 仅支持 `NewtonRaphson`/`ModifiedNewton`、四新算法 + `ArcLength` 一律 `badArgs`；补 2-DOF ArcLength 约束/回滚回归、高刚度绝对步长假收敛回归、3×2 网格多 DOF NLS 反例；`null`/`undefined` 缺省规则；统一 `r.norms` 口径；记录 wasm gzip 余量）；见 [`docs/specs/M7-04-solvers.md`](specs/M7-04-solvers.md) 与 [`docs/00-开发路径.md`](00-开发路径.md) §3n。
 > 规格：[`docs/specs/M7-01-integrators.md`](specs/M7-01-integrators.md) · [`docs/specs/M7-02-eigen-modal.md`](specs/M7-02-eigen-modal.md) · [`docs/specs/M7-03-materials-boucwen-concrete04.md`](specs/M7-03-materials-boucwen-concrete04.md) · [`docs/specs/M7-04-solvers.md`](specs/M7-04-solvers.md) ·
 > 计划：[`docs/02-feajs-开发计划.md`](02-feajs-开发计划.md) §M7 · 进度：[`docs/00-开发路径.md`](00-开发路径.md) §3k / §3l / §3m ·
 > 用户文档：[`docs/guide/api-analysis.md`](guide/api-analysis.md) / [`docs/guide/api-model.md`](guide/api-model.md) / [`site/guide/analysis.md`](../site/guide/analysis.md) / [`site/guide/model.md`](../site/guide/model.md) ·
@@ -62,11 +62,11 @@
 
 | 层 | 交付 |
 |---|---|
-| `feajs-analysis` | 新增 `algorithms.rs`（`Eval{r,jac}` / `EvalFn` / `Conv::{Step,Resid}` / `AlgoSpec` / `run_algorithm` / `line_search`（Armijo `c=1e-4` + GLL 最近 10 步参考）/ `broyden_update`（good Broyden 逆更新）/ `bfgs_update`（不假设对称的展开式）/ `aa_candidate`（Anderson(m) type-II，岭 `1e-12·tr/m`）/ `invert_dense`（稠密高斯-约当）/ `validate_fields`）；`Algorithm` 新增 `NewtonLineSearch{tol,max_iter,eta,min_alpha}`、`Broyden{tol,max_iter}`、`BFGS{tol,max_iter}`、`KrylovNewton{tol,max_iter,max_dim}`；`run_newton_step` 分派 `run_load_algorithm`（含 `AlgoSpace::Diaphragm` 投影路径，`‖T αΔu_r‖₂`；`MinUnbalDispNorm` 经 `run_newton_step` 自动支持）；`run_disp_ctrl_step_algorithm`（增广 `(非受控自由 dof 增量, t)`，残差判据）与 `run_arc_length_step_algorithm`（增广 `(Δu_free,t)`，`r=[P−f_int; −½(‖Δu‖²−Δs²)]`，`min_iter=1`）；`validate_nonlinear_algorithm` 接受 6 种非线性算法；`transient.rs` 对 4 新变体 `unimplemented` |
-| `feajs-wasm` / facade | 新增 4 个 wasm 类（构造器校验 `tol>0` 有限、`maxIter>=1`、`eta/minAlpha∈(0,1)`、`maxDim∈1..=8` 整数；默认 `tol=1e-10, maxIter=30, eta=0.5, minAlpha=1e-4, maxDim=4`；camelCase getters + `kind`；未知键按既有 `parse_algo_opts` 忽略）；`__feajsRegisterClass` 登记 + `analysis("static", { algorithm })` 按 `instanceof` 解析 7 种（裸 `{kind}` 仍 `unimplemented`）；`analysis("transient")` 新算法 `unimplemented`；`build.mjs` node/web 双入口导出 + `index.d.ts` 4 类声明 + static `algorithm` 联合 7 种（49 个 wasm 导出类） |
-| 测试（Rust） | `crates/feajs-api/tests/m7_algorithms.rs` **12 tests**：Concrete01 1-DOF/2-DOF 链 LC、Steel01 LC/DC、BoucWen n=10 大应变 + Krylov 9<10 与 `maxIter=9` 对照、DC 链、ArcLength、MinUnbalDispNorm、刚性隔板壳墙、NLS 近峰/非凸保护、`max_iter=1` 回滚逐位 + 续跑、参数校验与 `run(0)` |
-| 测试（JS） | `tests/js/m7_algorithms.test.ts` **7 tests**（构造/默认/未知键/校验、5 种模型对照、BoucWen Krylov 优势、DC 链、ArcLength+MinUnbal、错误路径/transient/run(0)） |
-| 示例 | `examples/advanced_algorithms.js`（Concrete01 5 算法对照 + BoucWen `KrylovNewton 9<10` 与 `maxIter=9` 回滚 + `ArcLength` + Krylov 15 步；13/13 checks；`examples/README.md` 30→31） |
+| `feajs-analysis` | 新增 `algorithms.rs`（`Eval{r,jac}` / `EvalFn` / `Conv::{Step,Resid}` / `AlgoSpec` / `run_algorithm` / `line_search`（Armijo `c=1e-4` + GLL 最近 10 步参考）/ `broyden_update`（good Broyden 逆更新）/ `bfgs_update`（不假设对称的展开式）/ `aa_candidate`（Anderson(m) type-II，岭 `1e-12·tr/m`）/ `invert_dense`（稠密高斯-约当）/ `validate_fields`）；`Algorithm` 新增 `NewtonLineSearch{tol,max_iter,eta,min_alpha}`、`Broyden{tol,max_iter}`、`BFGS{tol,max_iter}`、`KrylovNewton{tol,max_iter,max_dim}`；`run_newton_step` 分派 `run_load_algorithm`（含 `AlgoSpace::Diaphragm` 投影路径，`‖T αΔu_r‖₂`；`MinUnbalDispNorm` 经 `run_newton_step` 自动支持）；`run_disp_ctrl_step_algorithm`（增广 `(非受控自由 dof 增量, t)`，残差判据）；`validate_nonlinear_algorithm` 接受 6 种非线性算法；新增 `validate_arc_length_algorithm`（**仅允许 `NewtonRaphson` / `ModifiedNewton`**；四新算法 + `ArcLength` → `badArgs`，`run(0)` 同）；**删除** `run_arc_length_step_algorithm` 新算法增广路径；`transient.rs` 对 4 新变体 `unimplemented` |
+| `feajs-wasm` / facade | 新增 4 个 wasm 类（构造器校验 `tol>0` 有限、`maxIter>=1`、`eta/minAlpha∈(0,1)`、`maxDim∈1..=8` 整数；默认 `tol=1e-10, maxIter=30, eta=0.5, minAlpha=1e-4, maxDim=4`；camelCase getters + `kind`；未知键按既有 `parse_algo_opts` 忽略；`null`/`undefined` 选项视同缺省取默认）；`__feajsRegisterClass` 登记 + `analysis("static", { algorithm })` 按 `instanceof` 解析 7 种（裸 `{kind}` 仍 `unimplemented`；**`ArcLength` + 四新算法在 `analysis` 构造期 → `badArgs`**）；`analysis("transient")` 新算法 `unimplemented`；`build.mjs` node/web 双入口导出 + `index.d.ts` 4 类声明 + static `algorithm` 联合 7 种（49 个 wasm 导出类） |
+| 测试（Rust） | `crates/feajs-api/tests/m7_algorithms.rs` **16 tests**：Concrete01 1-DOF/2-DOF 链 LC、Steel01 LC/DC、BoucWen n=10 大应变 + Krylov 9<10 与 `maxIter=9` 对照、DC 链、ArcLength 拒绝四新算法（`run(1)`/`run(0)`）+ 2-DOF Steel01（Δs=0.1/0.5）/Concrete01（Δs=0.01）`NewtonRaphson`/`ModifiedNewton` 约束/残差/回滚、MinUnbalDispNorm、刚性隔板壳墙、NLS 近峰/非凸保护、`max_iter=1` 回滚逐位 + 续跑、参数校验与 `run(0)`、高刚度绝对步长假收敛、3×2 网格 NLS 反例 |
+| 测试（JS） | `tests/js/m7_algorithms.test.ts` **10 tests**（构造/默认含 `null`/未知键/校验、5 种模型对照、BoucWen Krylov 优势、DC 链、ArcLength 拒绝四新算法 + 2-DOF Newton/Modified 约束/回滚、MinUnbal、高刚度假收敛、3×2 网格 NLS 反例、错误路径/transient/run(0)） |
+| 示例 | `examples/advanced_algorithms.js`（Concrete01 5 算法对照 + BoucWen `KrylovNewton 9<10` 与 `maxIter=9` 回滚 + ArcLength 仅 Newton/Modified 2-DOF Steel01 约束回归 + 四新算法 `badArgs`；**15/15 checks**；`examples/README.md` 30→31） |
 | 文档 | `docs/specs/M7-04-solvers.md` · 本报告 §1c/§2/§3/§4/§5/§6/§7 · `docs/00` 头部/§3n/§4/§5 · `docs/02` M7 状态脚注 · `README.md` · `docs/guide/api-analysis.md` / `site/guide/analysis.md` · `docs/04-feajs-JS-API设计.md` · `packages/fea.js/README.md` · `examples/README.md` |
 
 **M7-04 关键数字**：
@@ -77,11 +77,11 @@
   - Steel01 杆 `LoadControl 1.0×5`：五种均 `[2,2,3,2,2]`；
   - BoucWen n=10 单步 `P=970`：Newton/NLS `[10]`、Broyden/BFGS `[13]`、**Krylov `[9]`**（`maxIter=9` 时 Newton `convergence`/回滚、Krylov 成功）；
   - Concrete01 链 `DisplacementControl node3 ux −0.003×8`：Newton/NLS/Krylov `[3×8]`、Broyden `[4,4,4,4,4,4,5,5]`、BFGS `[9,9,9,9,10,10,10,11]`；
-  - Concrete01 1-DOF `ArcLength Δs=0.003×15`：五种均 `[1×15]`；刚性隔板壳墙 2 步：五种均 `[2,1]`；`MinUnbalDispNorm` 1 步：五种均 `[4]`。
-- 与 NewtonRaphson 最大位移/反力/轴力差：Concrete01 1-DOF `4.996e-16`；2-DOF 链 LC `2.819e-14`；BoucWen `1.07e-14`；DC 链 `max|Δt|=3.546e-11`、`max|Δu2|=2.771e-14`；ArcLength `max|Δt|=8.882e-16`、`max|Δu|=6.939e-18`；隔板墙 `4.441e-16`；MinUnbal `≤2e-15`；均满足 ≤1e-8 断言。
+  - Concrete01 1-DOF `ArcLength Δs=0.003×15`（**仅 NewtonRaphson / ModifiedNewton**）：`[1×15]`；四新算法 + `ArcLength` → `badArgs`；刚性隔板壳墙 2 步：五种均 `[2,1]`；`MinUnbalDispNorm` 1 步：五种均 `[4]`。
+- 与 NewtonRaphson 最大位移/反力/轴力差：Concrete01 1-DOF `4.996e-16`；2-DOF 链 LC `2.819e-14`；BoucWen `1.07e-14`；DC 链 `max|Δt|=3.546e-11`、`max|Δu2|=2.771e-14`；ArcLength（Newton/Modified）`max|Δt|=8.882e-16`、`max|Δu|=6.939e-18`；隔板墙 `4.441e-16`；MinUnbal `≤2e-15`；均满足 ≤1e-8 断言。**审查修订新增**：2-DOF Steel01 ArcLength Δs=0.1/0.5 与 Concrete01 Δs=0.01（Newton/Modified）逐步 `|‖Δu‖−Δs|` 实测量级 1e-17~1e-16（断言 ≤1e-12）、回滚 `toJSON()`/time/disp/reactions 逐位不变；高刚度 Steel01 `E=1e12` 默认 `tol=1e-10` 五种算法均 `it=1 norm=2e-12` 但残差 `0.95`，`tol=1e-12` Newton `it=3` 残差 0。
 - 回滚：`max_iter=1` 四种算法 `FeaError::Convergence { iter: 1, norm: 6.250e-4, test: "<算法名>" }`；失败后 `toJSON()` 逐位不变，续跑 1 步 `iterations=[4]`、`time=0.5` 成功。
-- `NewtonLineSearch` 如实说明：未找到「Newton 在 `maxIter` 内失败而 NLS 成功」的稳定场景；深度软分支两者均失败但 NLS 残差 `1.285856e-6` vs Newton `1.421219e-2`；纤维推覆柱 `step=50, maxIter=15`（NLS `3.264584e-3`）、`step=60, maxIter=30`（`1.345000e-1`）与并行复合杆部分场景 NLS 反而先失败（详见 spec §5.4）。NLS 不是 Newton 的普遍替代。
-- 全量验证：`cargo fmt --all -- --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓ · `cargo test --workspace` **428 passed / 0 failed / 2 ignored**（416 + 12）· `pnpm --filter fea.js build:release` ✓（wasm raw **1,439,121 B** / Node zlib gzip-9 **499,136 B**；较 416 基线 1,380,581 / 479,837 +58,540 / +19,299 B；≤1,572,864 / ≤512,000 ✓）· `pnpm test` **33 files / 222 tests passed**（32·215 + 7）· `node examples/*.js` **31/31** · goldens **23** 未改 · `pnpm --filter feajs-web build` ✓（wasm 1,439.12 kB / gzip 504.44 kB；主 JS 3,393.27 kB / gzip 869.67 kB；worker 95.04 kB）· `pnpm --filter feajs-web test:e2e` **11 passed**（3.0 min）· `pnpm docs:build` ✓（12.04 s）· `grep -rn "codex\|审查\|M[0-9]-" site --include=*.md` 空。
+- `NewtonLineSearch` 如实说明：在已扫描单模型上未观察到「Newton 在 `maxIter` 内失败而 NLS 成功」；深度软分支两者均失败但 NLS 残差 `1.285856e-6` vs Newton `1.421219e-2`；纤维推覆柱 `step=50, maxIter=15`（NLS `3.264584e-3`）、`step=60, maxIter=30`（`1.345000e-1`）与并行复合杆部分场景 NLS 反而先失败（详见 spec §5.4）。**多 DOF 反例修正**：3×2 网格 Steel01（load=20, step=1, 5 步, maxIter=100）Newton 失败（`NormDispIncr iter=100 norm=8.781189e-1`），NLS `[2,5,5,3,2]` 与 Broyden `[2,29,25,4,2]` / BFGS `[2,36,37,4,2]` / Krylov `[2,5,8,3,2]` 成功，末态差 `1.776e-15 / 3.553e-15 / 5.551e-16`；NLS 不是 Newton 的普遍替代。
+- 全量验证（审查修订后）：`cargo fmt --all -- --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓ · `cargo test --workspace` **432 passed / 0 failed / 2 ignored**（416 + `m7_algorithms.rs` 16）· `pnpm --filter fea.js build:release` ✓（wasm raw **1,430,348 B** / Node zlib gzip-9 **496,092 B**；较 416 基线 1,380,581 / 479,837 +49,767 / +16,261 B；较 0a081de −8,773 / −3,044 B；gzip 余量 15,908 B ≈3.1%；≤1,572,864 / ≤512,000 ✓）· `pnpm test` **33 files / 225 tests passed**（32·215 + 10）· `node examples/*.js` **31/31**（`advanced_algorithms.js` 15/15 checks）· goldens **23** 未改 · `pnpm --filter feajs-web build` ✓ · `pnpm --filter feajs-web test:e2e` **11 passed** · `pnpm docs:build` ✓ · `grep -rn "codex\|审查\|M[0-9]-" site --include=*.md` 空。
 
 **不改动**：既有 `Linear` / `NewtonRaphson` / `ModifiedNewton` 行为、既有积分器/材料/单元/截面公式、既有 23 golden、既有 Rust 416 / JS 215 测试、M6.5 快照 schema、`docs/reviews/`。
 
@@ -109,9 +109,9 @@ const r = m.eigen(3); // 或 m.eigen() / m.eigen({ numModes: 3 })
 ```
 
 - Rust：`Session::run_with(..., Integrator::ArcLength { step }, ...)` / `Integrator::MinUnbalDispNorm { .. }`、`Session::eigen(num_modes) -> Result<EigenResult, FeaError>`；`feajs-analysis` 导出 `run_arc_length_step` / `run_min_unbal_step` / `solve_eigen` / `EigenResult`。
-- `ArcLength` 语义：步首 `R0 = P(t0) − f_int(u0)`、`q = K⁻¹ dP/dt`、`r = K⁻¹ R0`；`r = 0` 时 `Δu_pred = q·sign·Δs/‖q‖`（首步 `+1`，之后 `sign(q·Δu_prev)`），`r ≠ 0`（Path/Trig 非零初始荷载）解 `‖r + q·Δt‖ = Δs` 取方向一致的根；校正解 `K δu_r = R`、`K δu_q = dP/dt`，约束二次方程 `a δt² + b δt + c = 0`（`a=‖δu_q‖², b=2(Δu+δu_r)·δu_q, c=‖Δu+δu_r‖²−Δs²`），根选择取与当前 `Δu` 同向的根；收敛 `‖R_free‖₂ < tol`（每步至少 1 次校正）；收敛后写反力 + commit；方向状态随快照保存。
+- `ArcLength` 语义：**仅支持 `NewtonRaphson` / `ModifiedNewton`**（四种新算法 + `ArcLength` → `badArgs`，`run(0)` 同；JS `analysis` 构造期即拒绝）；步首 `R0 = P(t0) − f_int(u0)`、`q = K⁻¹ dP/dt`、`r = K⁻¹ R0`；`r = 0` 时 `Δu_pred = q·sign·Δs/‖q‖`（首步 `+1`，之后 `sign(q·Δu_prev)`），`r ≠ 0`（Path/Trig 非零初始荷载）解 `‖r + q·Δt‖ = Δs` 取方向一致的根；校正解 `K δu_r = R`、`K δu_q = dP/dt`，约束二次方程 `a δt² + b δt + c = 0`（`a=‖δu_q‖², b=2(Δu+δu_r)·δu_q, c=‖Δu+δu_r‖²−Δs²`），根选择取与当前 `Δu` 同向的根；收敛 `‖R_free‖₂ < tol`（每步至少 1 次校正）；收敛后写反力 + commit；方向状态随快照保存。
 - `MinUnbalDispNorm` 语义：每步 `t += Δλ` 按 LoadControl 式 Newton（`Linear` 拒绝）；成功步后 `Δλ_next = sign(Δλ)·clamp(|Δλ|·Jd/max(k,1), minLambda, maxLambda)`（`k` = 该步迭代次数；首步固定 `dlambda1` 不裁剪，min/max 仅约束后续）；状态跨 `run(1)` 持久、新 `analysis` 重置；JS 未给 `algorithm` 时默认 `NewtonRaphson`。
-- M7-04 算法语义：`LoadControl` / `MinUnbalDispNorm` 用 `‖αΔu‖₂ < tol`（隔板 `‖T αΔu_r‖₂`）；`DisplacementControl` / `ArcLength` 用 `‖R_free‖₂ < tol`；`Broyden` / `BFGS` 每步 `H₀=J(x₀)⁻¹`、`s=αd`、`y=r_old−r_new`、`sᵀHy` / `yᵀs` 近零跳过，`BFGS` 用不假设对称的展开式并带失效时切线重置；`KrylovNewton` 为 Newton + Anderson(m) type-II（`maxDim∈1..=8` 默认 4，岭 `1e-12·tr/m`，AA 与纯 Newton 按残差择优）；`NewtonLineSearch` 为 Armijo `c=1e-4` + 最近 10 步 GLL 参考、`α←max(ηα,minAlpha)`、全部不满足取最小残差候选；失败 `FeaError::Convergence{test:"<算法名>"}` 并回滚。四种算法仅静力；`analysis("transient")` → `unimplemented`。
+- M7-04 算法语义：`LoadControl` / `MinUnbalDispNorm` 用 `‖αΔu‖₂ < tol`（隔板 `‖T αΔu_r‖₂`）；`DisplacementControl` 用 `‖R_free‖₂ < tol`；`ArcLength` 仅支持 `NewtonRaphson` / `ModifiedNewton`（四新算法 → `badArgs`）；`Broyden` / `BFGS` 每步 `H₀=J(x₀)⁻¹`、`s=αd`、`y=r_old−r_new`、`sᵀHy` / `yᵀs` 近零跳过，`BFGS` 用不假设对称的展开式并带失效时切线重置；`KrylovNewton` 为 Newton + Anderson(m) type-II（`maxDim∈1..=8` 默认 4，岭 `1e-12·tr/m`，AA 与纯 Newton 按残差择优）；`NewtonLineSearch` 为 Armijo `c=1e-4` + 最近 10 步 GLL 参考、`α←max(ηα,minAlpha)`、全部不满足取最小残差候选；失败 `FeaError::Convergence{test:"<算法名>"}` 并回滚。四种算法仅静力；`analysis("transient")` → `unimplemented`。`r.norms` / `testNorms()`：`LoadControl` / `MinUnbalDispNorm` 记录最终 `‖αΔu‖₂`（既有 Newton 为 `‖Δu‖₂`；隔板 `‖T αΔu_r‖₂`），`DisplacementControl` / `ArcLength` 为 `‖R_free‖₂`，`Linear` 为 `‖u_free‖₂`。**绝对步长容差**：`‖αΔu‖₂ < tol` 为绝对位移尺度判据，高刚度假收敛已实测并加回归（`E=1e12` 默认 tol 残差 0.95，收紧 tol=1e-12 残差 0）。
 - `eigen` 语义：自由 dof 上 `K φ = λ M φ`（`K` = 当前切线刚度、`M` = 节点质量 + 单元质量）；`K` Cholesky → `C = L⁻¹ M L⁻ᵀ` → 循环 Jacobi（未收敛报 `convergence`, `test="Jacobi"`）→ 最大 `μ = 1/λ` → `φ = L⁻ᵀ y`；M-归一 `φᵀMφ = 1`、最大幅值分量取正；固定 dof 为 0；全 dof 振型长度 = 节点数 × ndf；**真正只读**（`Domain::clone()` 上装配 → `toJSON()` 逐位不变，不 commit、不改 `time`/位移/反力/查询缓存）。
 
 ## 3. 限制与明确不支持
@@ -119,6 +119,7 @@ const r = m.eigen(3); // 或 m.eigen() / m.eigen({ numModes: 3 })
 | 项 | 行为 |
 |---|---|
 | `ArcLength` + `Linear` 算法 | `badArgs`（弧长需迭代/求根） |
+| `ArcLength` + `NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton` | `badArgs`（`ArcLength supports only NewtonRaphson/ModifiedNewton`；`run(1)`/`run(0)`/JS `analysis` 构造期均拒绝） |
 | `ArcLength` + `dP/dt = 0`（`ConstantSeries` / `loadConst` 冻结 / 无荷载） | `badArgs` |
 | `ArcLength` + `rigidDiaphragm` | `unimplemented`（`MinUnbalDispNorm` 支持） |
 | `ArcLength` 预测无实根（非零初始不平衡 + 过小 `step`） | `badArgs`（消息含 `‖r‖`/`Δs`；先平衡模型或增大 `step`） |
@@ -137,7 +138,7 @@ const r = m.eigen(3); // 或 m.eigen() / m.eigen({ numModes: 3 })
 | `eigen` Jacobi 未收敛 / Cholesky 高对比度阈值 | 100 轮未收敛 → `convergence` (`test="Jacobi"`)；相对主元阈值 `1e-12·max_diag` 拒绝对比度 ≥1e12 的 SPD 模型（已知限制，单测对比度） |
 | M7-04 四种收敛算法 + `analysis("transient")` | `unimplemented`（仅静力；`d.ts` transient 重载仍只列 3 种既有算法） |
 | M7-04 裸对象 `{ kind: "NewtonLineSearch" \| "Broyden" \| "BFGS" \| "KrylovNewton" }` | `unimplemented`（须 `new` 对应类，`instanceof` 校验；未知 kind → `badArgs`） |
-| M7-04 参数非法（`tol<=0` / `maxIter<1` / `eta,minAlpha∉(0,1)` / `maxDim∉1..=8` 或小数） | `badArgs`；`NaN`/`Inf` → `nonFinite`（构造器 / Rust `validate_fields` / `run(0)` 均校验） |
+| M7-04 参数非法（`tol<=0` / `maxIter<1` / `eta,minAlpha∉(0,1)` / `maxDim∉1..=8` 或小数） | `badArgs`；`NaN`/`Inf` → `nonFinite`（构造器 / Rust `validate_fields` / `run(0)` 均校验）；`null`/`undefined` 选项视同缺省取默认 |
 | M7-04 `Broyden` / `BFGS` 规模 | 每步稠密 `H₀=J(x₀)⁻¹`（`O(n³)`，`O(n²)` 内存）→ 面向中小模型；大模型用 Newton/Krylov/ModifiedNewton |
 | M7-04 `Accelerator` 独立对象 | 未做（优先级 7 剩余 backlog） |
 | `responseSpectrum` / `modalDamping` | 未做（M7 剩余 backlog） |
@@ -149,16 +150,17 @@ const r = m.eigen(3); // 或 m.eigen() / m.eigen({ numModes: 3 })
 |---|---|
 | `cargo fmt --all -- --check` | ✓ |
 | `cargo clippy --workspace --all-targets -- -D warnings` | ✓ |
-| `cargo test --workspace` | **428 passed / 0 failed / 2 ignored**（416 基线 + `m7_algorithms.rs` 12；2 ignored = 既有 doctest + CLI 冒烟） |
+| `cargo test --workspace` | **432 passed / 0 failed / 2 ignored**（416 基线 + `m7_algorithms.rs` 16；2 ignored = 既有 doctest + CLI 冒烟） |
 | `cargo test -p feajs-api --test m7_integrators --test m7_eigen` | **22 passed / 0 failed**（16 + 6） |
+| `cargo test -p feajs-api --test m7_algorithms` | **16 passed / 0 failed**（含 ArcLength 拒绝四新算法、2-DOF Steel01/Concrete01 约束/回滚、高刚度假收敛、3×2 网格 NLS 反例） |
 | `cargo test -p feajs-api --test m7_materials` | **7 passed / 0 failed**（golden 2（BoucWen 8 组 114 点、Concrete04 9 组 138 点）· 修订回归 1 · registry/校验 · 快照续算 2 · 支持矩阵；`--nocapture` 打印误差 `1.421e-14/3.411e-13`、`4.441e-16/4.547e-13` 与 max diff 0） |
-| `pnpm --filter fea.js build:release` | ✓（wasm raw **1,439,121 B**；Node zlib gzip-9 **499,136 B**；较 416 基线 1,380,581 / 479,837 +58,540 / +19,299 B；≤1,572,864 / ≤512,000 ✓） |
-| `pnpm --filter feajs-web check:budget` | ✓（wasm-web / wasm-node raw 1,439,121 B ≤1,572,864 · gzip-9 499,136 B ≤512,000） |
-| `pnpm test`（vitest） | **33 files / 222 tests passed**（+7：`m7_algorithms.test.ts`；0 failed） |
+| `pnpm --filter fea.js build:release` | ✓（wasm raw **1,430,348 B**；Node zlib gzip-9 **496,092 B**；较 416 基线 1,380,581 / 479,837 +49,767 / +16,261 B；较 0a081de −8,773 / −3,044 B；gzip 余量 15,908 B ≈3.1%；≤1,572,864 / ≤512,000 ✓） |
+| `pnpm --filter feajs-web check:budget` | ✓（wasm-web / wasm-node raw 1,430,348 B ≤1,572,864 · gzip-9 496,092 B ≤512,000；余量 raw 142,516 B / gzip 15,908 B） |
+| `pnpm test`（vitest） | **33 files / 225 tests passed**（`m7_algorithms.test.ts` 10；0 failed） |
 | `node examples/*.js` | **31/31**（新增 `advanced_algorithms.js`；旧 30 个未改） |
-| `pnpm --filter feajs-web build` | ✓（wasm 1,439.12 kB / gzip 504.44 kB；主 JS 3,393.27 kB / gzip 869.67 kB；worker 95.04 kB；CSS 106.55 kB） |
-| `pnpm --filter feajs-web test:e2e` | **11 passed / 0 failed**（2.6 min，默认 msedge + SwiftShader；未改 demo，无回归） |
-| `pnpm docs:build` | ✓（vitepress v1.6.4；12.04 s 末次复跑） |
+| `pnpm --filter feajs-web build` | ✓（wasm 1,430.34 kB / gzip 501.26 kB（构建报告；Node zlib gzip-9 实测 496.09 kB）；主 JS 3,393.27 kB / gzip 869.67 kB；worker 95.04 kB；CSS 106.55 kB） |
+| `pnpm --filter feajs-web test:e2e` | **11 passed / 0 failed**（2.5 min，默认 msedge + SwiftShader；未改 demo，无回归） |
+| `pnpm docs:build` | ✓（vitepress v1.6.4；19.06 s 末次复跑） |
 | `site/` 内部词检查 | `grep -rn "codex\|审查\|M[0-9]-" site --include=*.md` 空（exit 1） |
 | goldens | **23**（原 21 未改 + `M7_materials_boucwen.json` / `M7_materials_concrete04.json`） |
 
@@ -207,7 +209,7 @@ const r = m.eigen(3); // 或 m.eigen() / m.eigen({ numModes: 3 })
 | 测试（Rust `m7_integrators.rs` / `m7_eigen.rs`，JS `m7_integrators.test.ts` / `m7_eigen.test.ts`） | 16 + 6 Rust（+ 分析层单测 4）；14 + 6 JS | ✅ 全过（M7 首批时 392 Rust / 31 files·205 vitest；M7-03 修订后 **416 / 32·215**） |
 | 示例 `examples/arc_length_pushover.js` / `examples/modal_analysis.js` | 两示例可跑并打印对照数字 | ✅ |
 | 文档（specs / MILESTONE / 00 / README / guide / site / 04 / 包 README / 示例 README） | 本报告与链接文档 | ✅ |
-| 优先级 7 第一批：`NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton`（clean-room，无新依赖） | `algorithms.rs` + 4 `Algorithm` 变体 + 积分器分派 + wasm 4 类 + d.ts + 示例 | ✅ 与 Newton 最大差 ≤`2.82e-14`；Krylov BoucWen 9<10；`max_iter=1` 回滚逐位；NLS 如实说明（无 Newton 败/NLS 成稳定场景；部分过步长 NLS 先败） |
+| 优先级 7 第一批：`NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton`（clean-room，无新依赖） | `algorithms.rs` + 4 `Algorithm` 变体 + 积分器分派 + wasm 4 类 + d.ts + 示例 | ✅ 与 Newton 最大差 ≤`2.82e-14`；Krylov BoucWen 9<10；`max_iter=1` 回滚逐位；`ArcLength` 仅支持 `NewtonRaphson`/`ModifiedNewton`（四新算法 + `ArcLength` → `badArgs`；2-DOF Steel01/Concrete01 约束回归 ≤`1e-12`）；高刚度假收敛回归；3×2 网格 NLS 反例（Newton 败/NLS 与三新算法成，末态差 ≤`3.55e-15`）；`null`/`undefined` 缺省；NLS 如实说明 |
 | 不回归既有行为 | `LoadControl` / `DisplacementControl` / 旧 21 golden 未改（现 23）/ 既有测试 | ✅（见 §4 实测） |
 
 ## 6. 剩余 backlog（未做，按 `docs/02` §M7 优先级 3–12 滚动）
@@ -239,5 +241,5 @@ const r = m.eigen(3); // 或 m.eigen() / m.eigen({ numModes: 3 })
 - **`MinUnbalDispNorm` 首步不裁剪**：`minLambda` / `maxLambda` 只约束后续步（首步固定 `dlambda1`）；`NormDispIncr` 假收敛风险已写入 spec/guide（建议收紧 `tol` 或用残差判据 `ArcLength`）。
 - **快照范围**：`ArcLength` 方向状态 `arcLengthPrevDu` 已随 M6.5 JSON/二进制快照保存（旧快照缺省 `null`，峰后恢复旧快照可能回弹已文档警示）；`MinUnbalDispNorm` 自适应状态仍不保存。
 - **M7-03（`BoucWen` / `Concrete04`）偏差**：fea.js 额外做物理域校验（OpenSees 3.8 对数值不做范围校验、Concrete04 正值压缩参数静默取负、`beta≤0` 产生 NaN），差异逐项列于 `docs/specs/M7-03-materials-boucwen-concrete04.md` §5；BoucWen 可选 `tol/maxNumIter` 固定默认不暴露；**OpenSees 3.8 对 BoucWen 未收敛仅告警并返回最后迭代值（继续 commit），fea.js 返回 `convergence`/`nonFinite` 并回滚 trial 到 committed 等价状态**（`n>1` 90 组扫描 18 组触发；极端 `n=0.5, ε=1000` 典型）；`Concrete04` 5 参数（仅 ft 无 etu）按 OpenSees 行为关闭受拉（registry/JS 类复现）。已对齐项：`Concrete04` 卸载刚度 `E_un=min(σ_min/(ε_min−ε_p), Ec0)` 与有效 `ε_p`（峰前卸载）、BoucWen Newton 固定初值 `z=0.01`（`n=10` 多根同根）、`Ao≠1` 初始切线 `α·ko+(1−α)·ko·Ao`、`Concrete04` `|Δε|<f64::EPSILON` 零增量边界。收敛协议上应力/切线匹配到浮点舍入（golden ≤`1.5e-14`/`4.6e-13`；独立扫描 ≤`1.14e-13`/`1.82e-12`）；不宣称与 OpenSees 完全一致。`BoucWen` 参数 `gamma/beta` 不限制符号（允许硬化/软化组合）；Concrete04 压碎/受拉失效互相独立不可逆。
-- **M7-04 偏差与限制**：四种算法仅静力（transient → `unimplemented`）；未做 OpenSees 黑盒/逐迭代对拍（clean-room 按文献；不声称与 OpenSees 同名算法一致）；`NewtonLineSearch` 使用固定窗口 10 的 GLL 非单调 Armijo 回溯，部分过大步长场景迭代多于 Newton 甚至先失败（实测见 spec §5.4），未找到「Newton 失败而 NLS 成功」稳定场景；`Broyden` / `BFGS` 每步稠密求逆 `O(n³)` 面向中小模型；`KrylovNewton` 为 Anderson(m) type-II（非 OpenSees Krylov 最小残差形式），`max_dim ≤ 8`；未知构造键忽略（既有风格）；`Accelerator` 独立对象未做；算法参数不入 M6.5 快照。
-- **未 `git add/commit/push/reset`**：原 M7-03 实现已入库 `66157e2`；本次审查修订（代码/测试/golden/探针/文档/release dist）在当前工作树，待父代理提交（修订提交占位 `<待父代理提交>`）；`docs/reviews/` 未改动（审查报告由父代理归档）。
+- **M7-04 偏差与限制**：四种算法仅静力（transient → `unimplemented`）；未做 OpenSees 黑盒/逐迭代对拍（clean-room 按文献；不声称与 OpenSees 同名算法一致）；**`ArcLength` 仅支持 `NewtonRaphson` / `ModifiedNewton`**（四新算法 + `ArcLength` → `badArgs`，未实现通用新算法 + 弧长约束投影）；绝对步长判据 `‖αΔu‖₂ < tol` 存在高刚度/小位移假收敛风险（已文档 + 回归，建议按尺度收紧 `tol` 或用残差判据路径）；`NewtonLineSearch` 使用固定窗口 10 的 GLL 非单调 Armijo 回溯，部分过大步长场景迭代多于 Newton 甚至先失败（实测见 spec §5.4），已扫描单模型未观察到「Newton 失败而 NLS 成功」但 3×2 网格 Steel01 为稳定反例（Newton 失败、NLS/Broyden/BFGS/Krylov 成功、末态差 ≤3.55e-15）；`Broyden` / `BFGS` 每步稠密求逆 `O(n³)` 面向中小模型；`KrylovNewton` 为 Anderson(m) type-II（非 OpenSees Krylov 最小残差形式），`max_dim ≤ 8`；未知构造键忽略、`null`/`undefined` 视同缺省（既有风格）；`Accelerator` 独立对象未做；算法参数不入 M6.5 快照；wasm gzip 余量 15,908 B ≈3.1%，后续新增 wasm 类需每次跑预算并优先裁剪。
+- **M7-04 审查修订**：原实现入库 `0a081de`；独立审查结论 **不通过：1 Blocker / 1 Major / 5 Minor / 2 Nit** → 修订完成（ArcLength 约束、2-DOF 回归、m1/m2/m3/m4/m5/n1/n2 全部处理；`docs/reviews/` 未改动，审查报告由父代理归档）。
