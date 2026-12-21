@@ -1,6 +1,6 @@
 # M7-09 · `equalDOF` 与 `rigidLink`（`bar` / `beam`）约束
 
-> 里程碑：`docs/02-feajs-开发计划.md` §M7 优先级 8 第一批 · 状态：**完成**（clean-room，无新外部依赖；提交 `31bc3be`（独立审查：不通过 0 Blocker / 1 Major / 3 Minor / 1 Nit → 审查修订完成；报告 `docs/reviews/codex-independent-review-M7-09-2026-12-22.md`））· 日期：2026-12-22
+> 里程碑：`docs/02-feajs-开发计划.md` §M7 优先级 8 第一批 · 状态：**完成**（clean-room，无新外部依赖；提交 `31bc3be`（独立审查：不通过 0 Blocker / 1 Major / 3 Minor / 1 Nit → 审查修订完成，修订提交 `f71688c`；报告 `docs/reviews/codex-independent-review-M7-09-2026-12-22.md`））· 日期：2026-12-22
 > 代码：`crates/feajs-core/src/domain.rs`（`EqualDof` / `RigidLink` / `RigidLinkKind` / `has_constraints` / `add_equal_dof` / `add_rigid_link`）· `crates/feajs-analysis/src/diaphragm.rs`（`build_transform` 追加 equalDOF / rigidLink 行）· `crates/feajs-analysis/src/{static_analysis,transient,eigen,modal_damping}.rs`（`has_constraints` 路由 / 不支持路径）· `crates/feajs-api/src/session.rs`（`equal_dof` / `rigid_link` / 计数）· `crates/feajs-api/src/model_io.rs`（快照）· `crates/feajs-wasm/src/classes.rs`（`equalDOF` / `rigidLink`）· `packages/fea.js/scripts/build.mjs`（d.ts）
 > 测试：`crates/feajs-api/tests/m7_constraints.rs`（24）· `feajs-core` 单测 +1 · `tests/js/m7_constraints.test.ts`（14）· 示例 `examples/constraints_equal_dof_rigid_link.js`（35/35 checks）
 

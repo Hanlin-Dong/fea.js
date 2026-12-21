@@ -46,4 +46,4 @@
 
 - `cargo fmt --all -- --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓ · `cargo test --workspace` **527 passed / 0 failed / 2 ignored**（`m7_constraints.rs` 26 tests）· `pnpm test` **38 files / 285 tests** · examples **36/36**（`constraints_equal_dof_rigid_link.js` 35/35）· `pnpm docs:build` ✓ · `site/` 无 `codex`/`审查`/`M[0-9]-`。
 - 宿主 release wasm raw **1,350,109 B** / gzip-9 **464,128 B**（预算 1,572,864 / 512,000 B；gzip 余量 47,872 B ≈9.4%）；`pnpm --filter feajs-web build` + `test:e2e` **11 passed**。
-- 审查报告入库 `docs/reviews/codex-independent-review-M7-09-2026-12-22.md`；审查修订提交紧随 `31bc3be`（见 `git log`）。
+- 审查报告入库 `docs/reviews/codex-independent-review-M7-09-2026-12-22.md`；审查修订提交 `f71688c`（`M7-09 审查修订`，紧随 `31bc3be`）。
