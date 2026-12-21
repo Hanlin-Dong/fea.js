@@ -37,7 +37,7 @@ import { Model, Elastic, Truss } from "fea.js";
 
 | 类 | 构造 | 方法（v0.1） |
 |---|---|---|
-| `Model` | `new Model({ ndm: 1\|2\|3, ndf })` | `addNode(tag, ...coords) → Node` · `addElement(el) → el` · `rigidDiaphragm({ direction, master, nodes })`（静力）· `plainPattern(series?) → PlainPattern` · `addPattern(p)` · `analysis(type, cfg?) → Analysis` · `rayleigh(opts)` · `loadConst()` · `setTime(t)` · `reactions() → Float64Array` · `systemMatrix(opts?)` · `recorder(opts) → Recorder` · `toJSON()/fromJSON()` · `log()` · `dispose()` |
+| `Model` | `new Model({ ndm: 1\|2\|3, ndf })` | `addNode(tag, ...coords) → Node` · `addElement(el) → el` · `rigidDiaphragm({ direction, master, nodes })`（静力）· `plainPattern(series?) → PlainPattern` · `addPattern(p)` · `analysis(type, cfg?) → Analysis` · `rayleigh(opts)` · `loadConst()` · `setTime(t)` · `reactions() → Float64Array` · `systemMatrix(opts?)` · `recorder(opts) → Recorder` · `toJSON() → string` · `Model.fromJSON(json) → Model` · `saveBinary() → Uint8Array` · `Model.loadBinary(bytes) → Model` · `node(tag) → Node` · `element(tag) → ElementRef` · `log()` · `dispose()` |
 | `Analysis` | 由 `m.analysis()` 返回 | `run(n, {onStep}?) → Result` · `iterations() → number[]` · `testNorms() → number[]` · `time` · `loadFactor` |
 | `Result` | 由 `run()` 返回 | `{ ok: true, steps: n, iterations: number[], time: number }` |
 

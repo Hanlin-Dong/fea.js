@@ -21,9 +21,12 @@
 //! 4th ed. (2002) §6/§11；Bathe, *Finite Element Procedures* (1996) §5.3（GP 顺序、B 与体荷载
 //! 约定与 OpenSees 3.8 黑盒对拍一致）。验证见 `docs/specs/M4-02-3d-solid-ssp.md`。
 
-use feajs_core::{ElemCtx, Element, FeaError, Matrix, NDMaterial, StressForm, Tag, Vector};
+use feajs_core::{
+    ElemCtx, Element, FeaError, Matrix, NDMaterial, StateValue, StressForm, Tag, Vector,
+};
 
 use crate::hex8::{self, N_NODES};
+use crate::state_util::{check_type, state_tags};
 
 const N_GP: usize = 8;
 const N_COMP: usize = 6;
@@ -419,6 +422,54 @@ impl Element for Brick {
 
     fn clone_box(&self) -> Box<dyn Element> {
         Box::new(self.clone())
+    }
+
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        let mats = self
+            .materials
+            .iter()
+            .map(|m| m.snapshot())
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(StateValue::obj(vec![
+            ("type", StateValue::str("Brick")),
+            ("tag", StateValue::int(self.tag as i64)),
+            ("nodes", state_tags(&self.nodes)),
+            ("materials", StateValue::arr(mats)),
+            (
+                "state",
+                StateValue::obj(vec![
+                    ("strain", StateValue::f64s(&self.strain)),
+                    ("stress", StateValue::f64s(&self.stress)),
+                    ("resisting", StateValue::f64s(&self.resisting)),
+                    ("cStrain", StateValue::f64s(&self.c_strain)),
+                    ("cStress", StateValue::f64s(&self.c_stress)),
+                    ("cResisting", StateValue::f64s(&self.c_resisting)),
+                ]),
+            ),
+        ]))
+    }
+
+    fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        let mats = snapshot.req_arr("materials")?;
+        if mats.len() != self.materials.len() {
+            return Err(FeaError::bad_args(format!(
+                "Brick snapshot: material count {} does not match element ({})",
+                mats.len(),
+                self.materials.len()
+            )));
+        }
+        for (i, (m, snap)) in self.materials.iter_mut().zip(mats.iter()).enumerate() {
+            check_type(snap, m.type_name(), &format!("Brick material {i}"))?;
+            m.restore_state(snap)?;
+        }
+        let st = snapshot.req_obj("state")?;
+        self.strain = st.req_f64_vec("strain")?;
+        self.stress = st.req_f64_vec("stress")?;
+        self.resisting = st.req_f64_vec("resisting")?;
+        self.c_strain = st.req_f64_vec("cStrain")?;
+        self.c_stress = st.req_f64_vec("cStress")?;
+        self.c_resisting = st.req_f64_vec("cResisting")?;
+        Ok(())
     }
 }
 

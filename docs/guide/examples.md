@@ -30,6 +30,7 @@ node examples/continuum_3d_eleload.js
 node examples/example7_1_shell.js
 node examples/shell_wall_diaphragm.js
 node examples/js_material_damper.js
+node examples/save_restore_pushover.js
 ```
 
 | 示例 | 内容 | 测试（读同一个 golden） | golden |
@@ -60,6 +61,7 @@ node examples/js_material_damper.js
 | [`example7_1_shell.js`](../../examples/example7_1_shell.js) | **M4-03** · Example 7.1 · 3D 曲面壳屋顶：`ShellMITC4`（8×2，27 节点 / 16 单元）+ `ElasticMembranePlateSection` + `LinearSeries` 5 步 | `tests/js/l4_shell.test.ts` | `tests/golden/L4_shell.json` |
 | [`shell_wall_diaphragm.js`](../../examples/shell_wall_diaphragm.js) | **M4-03** · 壳剪力墙 + `rigidDiaphragm`（direction=2，xz 平面）：顶层 3 节点刚性隔板、主从位移关系、反力平衡 | `tests/js/l4_shell_wall.test.ts` | `tests/golden/L4_shell.json` |
 | [`js_material_damper.js`](../../examples/js_material_damper.js) | **M6-01** · `registerUniaxialMaterial`：JS class 自定义单轴材料 `MyDamper`（弹性-理想塑性）→ `Truss` 循环 5 步 + 纤维悬臂 `DispBeamColumn2D` pushover 10 步 | `tests/js/m6_js_material.test.ts` | —（解析值） |
+| [`save_restore_pushover.js`](../../examples/save_restore_pushover.js) | **M6.5** · save / restore：非线性纤维柱 pushover（Concrete02 + Steel01）连续 10 步 vs 第 5 步后 `toJSON/fromJSON`、`saveBinary/loadBinary` 恢复续 5 步；打印快照规模/往返一致/max diff | `tests/js/m6_5_save_restore.test.ts` | —（与连续路径对比） |
 
 ## 1. `example1_1.js` · 2D 三杆桁架
 
@@ -261,7 +263,23 @@ a.run(1);
 - 验证测试 `tests/js/m6_js_material.test.ts`（含 clone 隔离逐位对照、缺方法/重名/覆盖内置/未知
   kind → `badArgs`、JS 方法抛异常 → `FeaError("other")` 不 panic）。
 
-## 14. 这些数字怎么来的
+## 14. `save_restore_pushover.js` · save / restore（M6.5）
+
+模型：纤维柱 `DispBeamColumn2D`（`Concrete02` + `Steel01` 截面，`Lobatto 5`）+ 轴压 −80 +
+侧向位移控制（节点 2 `ux`，步长 0.05）。连续路径跑 10 步作为基准；另一模型跑 5 步后分别用
+`toJSON()` 与 `saveBinary()` 保存，`Model.fromJSON(json)` / `Model.loadBinary(bytes)` 恢复
+（`m.node(2)` / `m.element(1)` 取回句柄）再续 5 步，逐步比较位移/反力/基本力/截面力/迭代次数。
+
+- 快照 @ 步 5：JSON **101,811 字符**（`version=1`, 2 节点, 1 单元）；二进制 **47,647 B**
+  （`magic="FEAJSNAP"`, `version=1`）。
+- 往返逐位一致：`Model.fromJSON(json).toJSON() === json`；`Model.loadBinary(bin).saveBinary() === bin`；
+  `Model.loadBinary(bin).toJSON() === json`。
+- 步 6–10 与连续路径 **max diff = 0.000e+0**（JSON 与 binary 均 0；阈值 1e-12），迭代次数
+  每步 `[3, 4, 4, 4, 4]` 一致。
+- 限制：`recorder` / `envelopeRecorder` / `uniformExcitation` 非空、插件/JS class 自定义对象 →
+  `unimplemented`；求解配置（积分器/算法/步长）不保存，恢复后重新 `analysis(...)` 再 `run`。
+
+## 15. 这些数字怎么来的
 
 - `oracle/cases/L1_*.py` 用 OpenSeesPy 3.8.0 建同一个模型 → `oracle/gen.py` 写出 `tests/golden/*.json`（仅开发机，不入发布物）。
 - Rust 集成测试 `crates/feajs-api/tests/l1_*.rs` 与 JS 测试 `tests/js/l1_*.test.ts`（`pnpm test` / vitest）都读同一份 golden 做断言。

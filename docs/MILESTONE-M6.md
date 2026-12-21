@@ -8,6 +8,8 @@
 > [`docs/specs/M6-03-wasm-plugins-and-gate.md`](specs/M6-03-wasm-plugins-and-gate.md) ·
 > 指南：[`docs/plugins.md`](plugins.md) · 用户文档：[`docs/guide/plugins.md`](guide/plugins.md) /
 > [`site/guide/plugins.md`](../site/guide/plugins.md) · 计划：[`docs/02-feajs-开发计划.md`](02-feajs-开发计划.md) §3.12 / §M6。
+> 后续切片：**M6.5 save / restore 已完成** —— 见 [`docs/MILESTONE-M6.5.md`](MILESTONE-M6.5.md) 与
+> [`docs/specs/M6-5-save-restore.md`](specs/M6-5-save-restore.md)。
 
 ## 1. 交付总览（提交链）
 

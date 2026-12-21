@@ -6,4 +6,5 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-# (dependencies are added when the crate gets real code)
+feajs-core.workspace = true
+

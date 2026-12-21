@@ -14,7 +14,7 @@
 //! Lubliner, *Plasticity Theory* (2008), Ch. 3（随动硬化 / Prager 模型）。
 //! 测试向量对照 OpenSeesPy 3.8.0 `uniaxialMaterial Steel01` 实测（见 `docs/specs/M2-02-*.md`）。
 
-use feajs_core::{FeaError, UniaxialMaterial};
+use feajs_core::{FeaError, StateValue, UniaxialMaterial};
 
 #[derive(Clone, Debug)]
 pub struct Steel01 {
@@ -188,6 +188,66 @@ impl UniaxialMaterial for Steel01 {
 
     fn clone_box(&self) -> Box<dyn UniaxialMaterial> {
         Box::new(self.clone())
+    }
+
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        let state = |strain: f64, stress: f64, tangent: f64, ep: f64, alpha: f64| {
+            StateValue::obj(vec![
+                ("strain", StateValue::num(strain)),
+                ("stress", StateValue::num(stress)),
+                ("tangent", StateValue::num(tangent)),
+                ("ep", StateValue::num(ep)),
+                ("alpha", StateValue::num(alpha)),
+            ])
+        };
+        Ok(StateValue::obj(vec![
+            ("type", StateValue::str("Steel01")),
+            ("Fy", StateValue::num(self.fy)),
+            ("E", StateValue::num(self.e0)),
+            ("b", StateValue::num(self.b)),
+            (
+                "state",
+                StateValue::obj(vec![
+                    (
+                        "commit",
+                        state(
+                            self.c_strain,
+                            self.c_stress,
+                            self.c_tangent,
+                            self.c_ep,
+                            self.c_alpha,
+                        ),
+                    ),
+                    (
+                        "trial",
+                        state(
+                            self.t_strain,
+                            self.t_stress,
+                            self.t_tangent,
+                            self.t_ep,
+                            self.t_alpha,
+                        ),
+                    ),
+                ]),
+            ),
+        ]))
+    }
+
+    fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        let st = snapshot.req_obj("state")?;
+        let c = st.req_obj("commit")?;
+        let t = st.req_obj("trial")?;
+        self.c_strain = c.req_f64("strain")?;
+        self.c_stress = c.req_f64("stress")?;
+        self.c_tangent = c.req_f64("tangent")?;
+        self.c_ep = c.req_f64("ep")?;
+        self.c_alpha = c.req_f64("alpha")?;
+        self.t_strain = t.req_f64("strain")?;
+        self.t_stress = t.req_f64("stress")?;
+        self.t_tangent = t.req_f64("tangent")?;
+        self.t_ep = t.req_f64("ep")?;
+        self.t_alpha = t.req_f64("alpha")?;
+        Ok(())
     }
 }
 

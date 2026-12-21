@@ -5,7 +5,7 @@
 //! （与 OpenSees 的 `Linear` / `Constant` 时间序列在 `LoadControl` 下的实测行为一致：
 //! `Linear`: factor = t（默认，factor 默认 1）；`Constant`: factor = 常数。）
 
-use crate::FeaError;
+use crate::{FeaError, StateValue};
 
 /// 时间序列：`factor_at(t)` 返回 t 时刻的缩放因子；`factor_rate(t) = d factor/dt`（M2-03 起，位移控制用）。
 pub trait TimeSeries: Send {
@@ -16,6 +16,13 @@ pub trait TimeSeries: Send {
         0.0
     }
     fn clone_box(&self) -> Box<dyn TimeSeries>;
+    /// 快照参数（M6.5：`{"type": "...", ...}`；时间序列无跨步可变状态）。
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        Err(FeaError::Unimplemented(format!(
+            "cannot serialize time series {} (custom series are not supported by save/restore)",
+            self.type_name()
+        )))
+    }
 }
 
 /// `Linear` — `factor(t) = factor · t`。`factor` 默认 1.0。
@@ -50,6 +57,12 @@ impl TimeSeries for Linear {
     fn clone_box(&self) -> Box<dyn TimeSeries> {
         Box::new(self.clone())
     }
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        Ok(StateValue::obj(vec![
+            ("type", StateValue::str("Linear")),
+            ("factor", StateValue::num(self.factor)),
+        ]))
+    }
 }
 
 /// `Constant` — `factor(t) = factor`（不随 t 变）。`factor` 默认 1.0。
@@ -80,6 +93,12 @@ impl TimeSeries for Constant {
     }
     fn clone_box(&self) -> Box<dyn TimeSeries> {
         Box::new(self.clone())
+    }
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        Ok(StateValue::obj(vec![
+            ("type", StateValue::str("Constant")),
+            ("factor", StateValue::num(self.factor)),
+        ]))
     }
 }
 
@@ -201,6 +220,16 @@ impl TimeSeries for Path {
     fn clone_box(&self) -> Box<dyn TimeSeries> {
         Box::new(self.clone())
     }
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        Ok(StateValue::obj(vec![
+            ("type", StateValue::str("Path")),
+            ("dt", StateValue::num(self.dt)),
+            ("values", StateValue::f64s(&self.values)),
+            ("factor", StateValue::num(self.factor)),
+            ("startTime", StateValue::num(self.start_time)),
+            ("useLast", StateValue::bool(self.use_last)),
+        ]))
+    }
 }
 
 /// `Trig` — 正弦时程（M3-03；OpenSees 3.8 `timeSeries Trig` 黑盒实测）：
@@ -314,6 +343,17 @@ impl TimeSeries for Trig {
     }
     fn clone_box(&self) -> Box<dyn TimeSeries> {
         Box::new(self.clone())
+    }
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        Ok(StateValue::obj(vec![
+            ("type", StateValue::str("Trig")),
+            ("tStart", StateValue::num(self.t_start)),
+            ("tEnd", StateValue::num(self.t_end)),
+            ("period", StateValue::num(self.period)),
+            ("factor", StateValue::num(self.factor)),
+            ("shift", StateValue::num(self.shift)),
+            ("zeroShift", StateValue::num(self.zero_shift)),
+        ]))
     }
 }
 

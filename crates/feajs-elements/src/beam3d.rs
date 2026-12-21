@@ -14,7 +14,9 @@
 //!
 //! 详见 `docs/specs/M2-06-elastic-beam-3d.md`。
 
-use feajs_core::{ElemCtx, Element, FeaError, Matrix, Tag, Vector};
+use feajs_core::{ElemCtx, Element, FeaError, Matrix, StateValue, Tag, Vector};
+
+use crate::state_util::read_fixed;
 
 const NDOF: usize = 12;
 
@@ -570,6 +572,62 @@ impl Element for ElasticBeamColumn3D {
 
     fn clone_box(&self) -> Box<dyn Element> {
         Box::new(self.clone())
+    }
+
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        Ok(StateValue::obj(vec![
+            ("type", StateValue::str("ElasticBeamColumn3D")),
+            ("tag", StateValue::int(self.tag as i64)),
+            ("i", StateValue::int(self.i as i64)),
+            ("j", StateValue::int(self.j as i64)),
+            ("A", StateValue::num(self.a)),
+            ("E", StateValue::num(self.e)),
+            ("G", StateValue::num(self.g)),
+            ("J", StateValue::num(self.jt)),
+            ("Iy", StateValue::num(self.iy)),
+            ("Iz", StateValue::num(self.iz)),
+            ("vecXZ", StateValue::f64s(&self.transf.vecxz)),
+            ("rho", StateValue::num(self.rho)),
+            ("consistent", StateValue::bool(self.consistent)),
+            (
+                "state",
+                StateValue::obj(vec![
+                    (
+                        "basicDeformation",
+                        StateValue::f64s(&self.basic_deformation),
+                    ),
+                    ("basicForce", StateValue::f64s(&self.basic_force)),
+                    ("forceGlobal", StateValue::f64s(&self.force_global)),
+                    (
+                        "cBasicDeformation",
+                        StateValue::f64s(&self.c_basic_deformation),
+                    ),
+                    ("cBasicForce", StateValue::f64s(&self.c_basic_force)),
+                    ("cForceGlobal", StateValue::f64s(&self.c_force_global)),
+                ]),
+            ),
+        ]))
+    }
+
+    fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        let st = snapshot.req_obj("state")?;
+        self.basic_deformation = read_fixed::<NDOF>(
+            st.req("basicDeformation")?,
+            "ElasticBeamColumn3D basicDeformation",
+        )?;
+        self.basic_force =
+            read_fixed::<NDOF>(st.req("basicForce")?, "ElasticBeamColumn3D basicForce")?;
+        self.force_global =
+            read_fixed::<NDOF>(st.req("forceGlobal")?, "ElasticBeamColumn3D forceGlobal")?;
+        self.c_basic_deformation = read_fixed::<NDOF>(
+            st.req("cBasicDeformation")?,
+            "ElasticBeamColumn3D cBasicDeformation",
+        )?;
+        self.c_basic_force =
+            read_fixed::<NDOF>(st.req("cBasicForce")?, "ElasticBeamColumn3D cBasicForce")?;
+        self.c_force_global =
+            read_fixed::<NDOF>(st.req("cForceGlobal")?, "ElasticBeamColumn3D cForceGlobal")?;
+        Ok(())
     }
 }
 

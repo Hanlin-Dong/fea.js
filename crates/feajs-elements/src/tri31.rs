@@ -16,7 +16,11 @@
 //! 4th ed. (2002) §5.2；Bathe, *Finite Element Procedures* (1996) §5.2。
 //! 验证见 `docs/specs/M4-01-ndmaterial-2d-continuum.md`。
 
-use feajs_core::{ElemCtx, Element, FeaError, Matrix, NDMaterial, StressForm, Tag, Vector};
+use feajs_core::{
+    ElemCtx, Element, FeaError, Matrix, NDMaterial, StateValue, StressForm, Tag, Vector,
+};
+
+use crate::state_util::{check_type, read_fixed, state_tags, stress_form_str};
 
 const N_NODES: usize = 3;
 
@@ -465,6 +469,42 @@ impl Element for Tri31 {
 
     fn clone_box(&self) -> Box<dyn Element> {
         Box::new(self.clone())
+    }
+
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        Ok(StateValue::obj(vec![
+            ("type", StateValue::str("Tri31")),
+            ("tag", StateValue::int(self.tag as i64)),
+            ("nodes", state_tags(&self.nodes)),
+            ("thickness", StateValue::num(self.thickness)),
+            ("form", StateValue::str(stress_form_str(self.form))),
+            ("material", self.material.snapshot()?),
+            (
+                "state",
+                StateValue::obj(vec![
+                    ("strain", StateValue::f64s(&self.strain)),
+                    ("stress", StateValue::f64s(&self.stress)),
+                    ("resisting", StateValue::f64s(&self.resisting)),
+                    ("cStrain", StateValue::f64s(&self.c_strain)),
+                    ("cStress", StateValue::f64s(&self.c_stress)),
+                    ("cResisting", StateValue::f64s(&self.c_resisting)),
+                ]),
+            ),
+        ]))
+    }
+
+    fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        let mat = snapshot.req_obj("material")?;
+        check_type(mat, self.material.type_name(), "Tri31 material")?;
+        self.material.restore_state(mat)?;
+        let st = snapshot.req_obj("state")?;
+        self.strain = read_fixed::<3>(st.req("strain")?, "Tri31 strain")?;
+        self.stress = read_fixed::<3>(st.req("stress")?, "Tri31 stress")?;
+        self.resisting = st.req_f64_vec("resisting")?;
+        self.c_strain = read_fixed::<3>(st.req("cStrain")?, "Tri31 cStrain")?;
+        self.c_stress = read_fixed::<3>(st.req("cStress")?, "Tri31 cStress")?;
+        self.c_resisting = st.req_f64_vec("cResisting")?;
+        Ok(())
     }
 }
 

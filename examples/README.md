@@ -30,6 +30,7 @@
 | [`example7_1_shell.js`](example7_1_shell.js) | **M4-03** · Example 7.1 · 3D 曲面壳屋顶：`ShellMITC4`（8×2，27 节点 / 16 单元）+ `ElasticMembranePlateSection` + `LinearSeries` 5 步 | `tests/js/l4_shell.test.ts` | `tests/golden/L4_shell.json` |
 | [`shell_wall_diaphragm.js`](shell_wall_diaphragm.js) | **M4-03** · 壳剪力墙 + `rigidDiaphragm`（direction=2，xz 平面）：顶层 3 节点刚性隔板，主从位移关系与反力平衡 | `tests/js/l4_shell_wall.test.ts` | `tests/golden/L4_shell.json` |
 | [`js_material_damper.js`](js_material_damper.js) | **M6-01** · `registerUniaxialMaterial`：JS class 自定义单轴材料 `MyDamper`（弹性-理想塑性）→ `Truss` 循环 5 步对照解析 + `FiberSection`/`DispBeamColumn2D` 悬臂 pushover 10 步 | `tests/js/m6_js_material.test.ts` | —（解析值） |
+| [`save_restore_pushover.js`](save_restore_pushover.js) | **M6.5** · save / restore：同一非线性纤维柱 pushover（`Concrete02`+`Steel01` 纤维截面 + `DispBeamColumn2D` Lobatto 5）连续 10 步 vs 第 5 步后 `toJSON/fromJSON` 与 `saveBinary/loadBinary` 恢复续 5 步；打印快照规模、往返一致性与 max diff | `tests/js/m6_5_save_restore.test.ts` | —（与连续路径对比） |
 
 ## 运行
 
@@ -64,6 +65,7 @@ node examples/continuum_3d_eleload.js
 node examples/example7_1_shell.js
 node examples/shell_wall_diaphragm.js
 node examples/js_material_damper.js
+node examples/save_restore_pushover.js
 ```
 
 ## 预期输出
@@ -307,3 +309,18 @@ final tip uy = 0.500000, base shear = -0.0000, base moment = -11.4508
 
 OK: JS class material solved both Truss and fiber-section cantilever.
 ```
+
+```text
+$ node examples/save_restore_pushover.js
+snapshot @ step 5: json=101811 chars (version=1, nodes=2, elements=1), binary=47647 bytes (magic="FEAJSNAP", version=1)
+roundtrip exact: JSON.toJSON==json true, binary.saveBinary==bin true, binary.toJSON==json true
+step   ux      continuous uy    JSON/resume uy   binary/resume uy  iters(cont/json/bin)
+   6  0.300   1.7199e-3     1.7199e-3       1.7199e-3        [3/3/3]
+   7  0.350   3.9432e-3     3.9432e-3       3.9432e-3        [4/4/4]
+   8  0.400   6.7219e-3     6.7219e-3       6.7219e-3        [4/4/4]
+   9  0.450   9.7516e-3     9.7516e-3       9.7516e-3        [4/4/4]
+  10  0.500   1.3012e-2     1.3012e-2       1.3012e-2        [4/4/4]
+max diff vs continuous (steps 6..10): JSON=0.000e+0, binary=0.000e+0  (threshold 1e-12: PASS)
+```
+
+共 **27** 个示例（全部 `node examples/*.js` 可跑；`save_restore_pushover.js` 退出码 0 且末行 `PASS`）。

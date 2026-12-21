@@ -3,8 +3,13 @@
 
 #![forbid(unsafe_code)]
 
+pub mod model_io;
 pub mod session;
 
+pub use model_io::{
+    element_from_state, nd_from_state, section_from_state, uniaxial_from_state, ELEMENT_TYPE_NAMES,
+    MODEL_JSON_VERSION, ND_TYPE_NAMES, SECTION_TYPE_NAMES, SERIES_TYPE_NAMES, UNIAXIAL_TYPE_NAMES,
+};
 pub use session::{
     coo_to_bytes, EleLoad, Envelope, NodalLoad, NodeResponse, PlainPattern, Recorder, RecorderSpec,
     Session, SystemMatrix, UniformExcitation,
@@ -17,7 +22,7 @@ pub use feajs_analysis::{
 };
 
 // 时间序列（M1 静力用）
-pub use feajs_core::{Constant, Linear, Path, TimeSeries, Trig};
+pub use feajs_core::{Constant, Linear, Path, StateValue, TimeSeries, Trig};
 
 // 梁积分规则（M2-04）与 2D/3D 连续体单元（M4）与壳（M4-03）
 pub use feajs_core::{NDMaterial, Params, Registry, StressForm};

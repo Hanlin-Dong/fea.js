@@ -918,6 +918,12 @@ export declare class Model {
   systemMatrix(opts: { binary: true }): ArrayBuffer;
   systemMatrix(opts: { binary?: false }): MatrixCOO;
   systemMatrix(opts?: { binary?: boolean }): MatrixCOO | ArrayBuffer;
+  toJSON(): string;
+  static fromJSON(json: string | object): Model;
+  saveBinary(): Uint8Array;
+  static loadBinary(bytes: Uint8Array): Model;
+  node(tag: number): Node;
+  element(tag: number): ElementRef;
 }
 export type SolverName = "bandGeneral" | "bandSPD" | "fullGeneral" | "profileSPD" | "sparseGeneral" | "sparseSYM" | "diagonal";
 export declare class Node {

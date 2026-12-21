@@ -18,7 +18,7 @@
 //! 测试向量：OpenSeesPy 3.8.0 `uniaxialMaterial Steel02 1 60.0 29000.0 0.01`（默认 R0/cR1/cR2）
 //! 30 点循环应变路径（应力/切线对到 1e-9；见 `docs/specs/M2-05-materials-nonlinear.md` §1）。
 
-use feajs_core::{FeaError, UniaxialMaterial};
+use feajs_core::{FeaError, StateValue, UniaxialMaterial};
 
 #[derive(Clone, Debug)]
 pub struct Steel02 {
@@ -292,6 +292,109 @@ impl UniaxialMaterial for Steel02 {
 
     fn clone_box(&self) -> Box<dyn UniaxialMaterial> {
         Box::new(self.clone())
+    }
+
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        let state = |strain: f64,
+                     stress: f64,
+                     tangent: f64,
+                     eps_r: f64,
+                     sig_r: f64,
+                     dir: i8,
+                     r: f64,
+                     eps0: f64,
+                     sig0: f64,
+                     emax: f64,
+                     emin: f64| {
+            StateValue::obj(vec![
+                ("strain", StateValue::num(strain)),
+                ("stress", StateValue::num(stress)),
+                ("tangent", StateValue::num(tangent)),
+                ("epsR", StateValue::num(eps_r)),
+                ("sigR", StateValue::num(sig_r)),
+                ("dir", StateValue::int(dir as i64)),
+                ("r", StateValue::num(r)),
+                ("eps0", StateValue::num(eps0)),
+                ("sig0", StateValue::num(sig0)),
+                ("epsMax", StateValue::num(emax)),
+                ("epsMin", StateValue::num(emin)),
+            ])
+        };
+        Ok(StateValue::obj(vec![
+            ("type", StateValue::str("Steel02")),
+            ("Fy", StateValue::num(self.fy)),
+            ("E", StateValue::num(self.e0)),
+            ("b", StateValue::num(self.b)),
+            ("R0", StateValue::num(self.r0)),
+            ("cR1", StateValue::num(self.cr1)),
+            ("cR2", StateValue::num(self.cr2)),
+            (
+                "state",
+                StateValue::obj(vec![
+                    (
+                        "commit",
+                        state(
+                            self.c_strain,
+                            self.c_stress,
+                            self.c_tangent,
+                            self.c_eps_r,
+                            self.c_sig_r,
+                            self.c_dir,
+                            self.c_r,
+                            self.c_eps0,
+                            self.c_sig0,
+                            self.c_emax,
+                            self.c_emin,
+                        ),
+                    ),
+                    (
+                        "trial",
+                        state(
+                            self.t_strain,
+                            self.t_stress,
+                            self.t_tangent,
+                            self.t_eps_r,
+                            self.t_sig_r,
+                            self.t_dir,
+                            self.t_r,
+                            self.t_eps0,
+                            self.t_sig0,
+                            self.t_emax,
+                            self.t_emin,
+                        ),
+                    ),
+                ]),
+            ),
+        ]))
+    }
+
+    fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        let st = snapshot.req_obj("state")?;
+        let c = st.req_obj("commit")?;
+        let t = st.req_obj("trial")?;
+        self.c_strain = c.req_f64("strain")?;
+        self.c_stress = c.req_f64("stress")?;
+        self.c_tangent = c.req_f64("tangent")?;
+        self.c_eps_r = c.req_f64("epsR")?;
+        self.c_sig_r = c.req_f64("sigR")?;
+        self.c_dir = c.req_i32("dir")? as i8;
+        self.c_r = c.req_f64("r")?;
+        self.c_eps0 = c.req_f64("eps0")?;
+        self.c_sig0 = c.req_f64("sig0")?;
+        self.c_emax = c.req_f64("epsMax")?;
+        self.c_emin = c.req_f64("epsMin")?;
+        self.t_strain = t.req_f64("strain")?;
+        self.t_stress = t.req_f64("stress")?;
+        self.t_tangent = t.req_f64("tangent")?;
+        self.t_eps_r = t.req_f64("epsR")?;
+        self.t_sig_r = t.req_f64("sigR")?;
+        self.t_dir = t.req_i32("dir")? as i8;
+        self.t_r = t.req_f64("r")?;
+        self.t_eps0 = t.req_f64("eps0")?;
+        self.t_sig0 = t.req_f64("sig0")?;
+        self.t_emax = t.req_f64("epsMax")?;
+        self.t_emin = t.req_f64("epsMin")?;
+        Ok(())
     }
 }
 

@@ -503,8 +503,8 @@ pub enum FeaError {
 
 ### 3.9 序列化与 IO
 
-- **模型 JSON**：`model.toJSON()` / `Model.fromJSON(json)` → `{ version, ndm, ndf, nodes:[…], elements:[{type, …}], materials:[…], … }`（可读、可 diff、可存文件）。
-- **save/restore**（M6.5）：二进制快照 = 每个对象 `(type_name, tag, state_bytes)`；靠 registry 的 `type_name → factory` 反序列化（`bincode`/`postcard`）。
+- **模型 JSON**（已实现，M6.5）：`model.toJSON()` / `Model.fromJSON(json)` → `{ version: 1, ndm, ndf, time, nextElemTag, stamp, nodes:[…], elements:[{type, tag, …, state}], diaphragms:[…], patterns:[…], rayleigh, rayleighK0, rayleighKc, trbdf2 }`（可读、可 diff、可存文件；完整 committed + trial 状态；schema 见 [specs/M6-5-save-restore.md](./specs/M6-5-save-restore.md)）。
+- **save/restore**（已实现，M6.5）：`model.saveBinary() → Uint8Array` / `Model.loadBinary(bytes)`；二进制帧 = 魔数 `FEAJSNAP` + 版本 1 + 48 B 头 + 每个对象 `(type_name, tag, state_bytes)` + FNV-1a-32 校验（全部 LE）；靠 `type_name` 路由表反序列化（内置材料/截面/单元/时间序列）；原生 Rust 另有 `Session::save_binary(path)/load_binary(path)` 与 `Session::{to_json_string, from_json_str, to_binary, from_binary}`。**不支持**（明确 `unimplemented`）：`recorders`/`envelopes`/`uniformExcitation` 非空、插件/JS class 自定义对象、跨版本（仅 version 1）；求解配置不保存（恢复后重新 `analysis(...)`）。
 - **systemMatrix()**（原 `printA`）：返回 `{ n, values, rowIndices, colIndices }`（或稠密 `Float64Array`）；`model.writeSystemMatrix(path, {binary: true})` 写出 `int64×4` 头 + `int32 rows` + `int32 cols` + `f64 values`（保持与旧格式一致，方便对拍）。
 - **recorder**：`model.recorder({ node: n2, dof: "ux" })` 之类 → `Float64Array` 历史；内部走 `OutSink` trait（文本 / 二进制）。
 

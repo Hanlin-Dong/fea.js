@@ -10,7 +10,7 @@
 //! 公式出处：Timoshenko & Goodier, *Theory of Elasticity*, 3rd ed. (1970) §3；Bathe, *Finite Element
 //! Procedures* (1996) §4.3.2。验证见 `docs/specs/M4-01-ndmaterial-2d-continuum.md`。
 
-use feajs_core::{FeaError, NDMaterial, StressForm};
+use feajs_core::{FeaError, NDMaterial, StateValue, StressForm};
 
 /// 线弹性各向同性材料（参数 `E`、`nu`）。
 #[derive(Clone, Debug)]
@@ -197,6 +197,52 @@ impl NDMaterial for ElasticIsotropic {
 
     fn clone_box(&self) -> Box<dyn NDMaterial> {
         Box::new(self.clone())
+    }
+
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        let form = match self.form {
+            StressForm::PlaneStress => "PlaneStress",
+            StressForm::PlaneStrain => "PlaneStrain",
+            StressForm::ThreeD => "ThreeD",
+        };
+        Ok(StateValue::obj(vec![
+            ("type", StateValue::str("ElasticIsotropic")),
+            ("E", StateValue::num(self.e)),
+            ("nu", StateValue::num(self.nu)),
+            ("form", StateValue::str(form)),
+            (
+                "state",
+                StateValue::obj(vec![
+                    ("strain", StateValue::f64s(&self.strain)),
+                    ("stress", StateValue::f64s(&self.stress)),
+                    ("tangent", StateValue::f64s(&self.tangent)),
+                    ("cStrain", StateValue::f64s(&self.c_strain)),
+                ]),
+            ),
+        ]))
+    }
+
+    fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        let st = snapshot.req_obj("state")?;
+        let strain = st.req_f64_vec("strain")?;
+        let stress = st.req_f64_vec("stress")?;
+        let tangent = st.req_f64_vec("tangent")?;
+        let c_strain = st.req_f64_vec("cStrain")?;
+        let dim = self.dim;
+        if strain.len() != dim
+            || stress.len() != dim
+            || tangent.len() != dim * dim
+            || c_strain.len() != dim
+        {
+            return Err(FeaError::bad_args(format!(
+                "ElasticIsotropic snapshot: vector lengths do not match dim={dim}"
+            )));
+        }
+        self.strain = strain;
+        self.stress = stress;
+        self.tangent = tangent;
+        self.c_strain = c_strain;
+        Ok(())
     }
 }
 

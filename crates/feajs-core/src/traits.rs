@@ -6,7 +6,7 @@
 //! - `clone_box` 对应 OpenSees 的 `getCopy`；
 //! - 单元只存 `Tag`，不持有节点/材料引用；上下文由 `Domain` 拆字段借出。
 
-use crate::{FeaError, Matrix, NodeMap, Tag, Vector};
+use crate::{FeaError, Matrix, NodeMap, StateValue, Tag, Vector};
 
 /// 元素求解上下文（可变：材料 trial 状态会变；节点位移可读可写）。
 pub struct ElemCtx<'a> {
@@ -53,6 +53,23 @@ pub trait NDMaterial: Send {
     /// 生成指定应力形式的新材料（初始状态为空；用于单元构造）。
     fn clone_for_form(&self, form: StressForm) -> Result<Box<dyn NDMaterial>, FeaError>;
     fn clone_box(&self) -> Box<dyn NDMaterial>;
+    /// 快照完整状态（M6.5：参数 + committed/trial 状态，返回含 `"type"` 的对象）。
+    ///
+    /// 默认不支持（`unimplemented`，消息含 `type_name`）：插件 / JS class / 自定义连续体材料
+    /// 未实现状态序列化协议，快照时明确报错而不静默丢弃状态。
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        Err(FeaError::Unimplemented(format!(
+            "cannot serialize NDMaterial {} (custom/plugin/JS materials are not supported by save/restore)",
+            self.type_name()
+        )))
+    }
+    /// 由 [`Self::snapshot`] 结果回填状态（对象须已按参数构造）。
+    fn restore_state(&mut self, _snapshot: &StateValue) -> Result<(), FeaError> {
+        Err(FeaError::Unimplemented(format!(
+            "cannot restore state of NDMaterial {}",
+            self.type_name()
+        )))
+    }
 }
 
 /// 单轴材料（Elastic / Steel01 / Concrete01 / …）。
@@ -67,6 +84,23 @@ pub trait UniaxialMaterial: Send {
     fn revert_to_last_commit(&mut self) -> Result<(), FeaError>;
     fn revert_to_start(&mut self) -> Result<(), FeaError>;
     fn clone_box(&self) -> Box<dyn UniaxialMaterial>;
+    /// 快照完整状态（M6.5：参数 + committed/trial 状态，返回含 `"type"` 的对象）。
+    ///
+    /// 默认不支持（`unimplemented`，消息含 `type_name`）：插件 / JS class / 自定义单轴材料
+    /// 未实现状态序列化协议，快照时明确报错而不静默丢弃状态。
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        Err(FeaError::Unimplemented(format!(
+            "cannot serialize uniaxial material {} (custom/plugin/JS materials are not supported by save/restore)",
+            self.type_name()
+        )))
+    }
+    /// 由 [`Self::snapshot`] 结果回填状态（对象须已按参数构造）。
+    fn restore_state(&mut self, _snapshot: &StateValue) -> Result<(), FeaError> {
+        Err(FeaError::Unimplemented(format!(
+            "cannot restore state of uniaxial material {}",
+            self.type_name()
+        )))
+    }
 }
 
 /// 单元（Truss / ElasticBeamColumn / …）。
@@ -158,6 +192,23 @@ pub trait Element: Send {
         Ok(())
     }
     fn clone_box(&self) -> Box<dyn Element>;
+    /// 快照完整状态（M6.5：`type`/`tag`/几何与材料参数/内部缓存 + committed/trial 状态）。
+    ///
+    /// 默认不支持（`unimplemented`，消息含 `type_name`）：插件 / JS 自定义单元未实现状态
+    /// 序列化协议，快照时明确报错而不静默丢失状态。
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        Err(FeaError::Unimplemented(format!(
+            "cannot serialize element {} (custom/plugin/JS elements are not supported by save/restore)",
+            self.type_name()
+        )))
+    }
+    /// 由 [`Self::snapshot`] 结果回填状态（对象须已按参数构造，含子材料/截面）。
+    fn restore_state(&mut self, _snapshot: &StateValue) -> Result<(), FeaError> {
+        Err(FeaError::Unimplemented(format!(
+            "cannot restore state of element {}",
+            self.type_name()
+        )))
+    }
 }
 
 /// 2D 截面（M2-03）：变形 `[ε0, κ]` → 力 `[N, M]`；坐标为截面 **面积形心** 参考的 `y_rel = y − y_c`。
@@ -184,4 +235,20 @@ pub trait Section2D: Send {
     fn revert_to_last_commit(&mut self) -> Result<(), FeaError>;
     fn revert_to_start(&mut self) -> Result<(), FeaError>;
     fn clone_box(&self) -> Box<dyn Section2D>;
+    /// 快照完整状态（M6.5：截面参数/纤维 + 截面自身缓存/状态；材料各自 `snapshot`）。
+    ///
+    /// 默认不支持（`unimplemented`，消息含 `type_name`）。
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        Err(FeaError::Unimplemented(format!(
+            "cannot serialize section {} (custom/plugin sections are not supported by save/restore)",
+            self.type_name()
+        )))
+    }
+    /// 由 [`Self::snapshot`] 结果回填状态（对象须已按参数构造，含子材料）。
+    fn restore_state(&mut self, _snapshot: &StateValue) -> Result<(), FeaError> {
+        Err(FeaError::Unimplemented(format!(
+            "cannot restore state of section {}",
+            self.type_name()
+        )))
+    }
 }

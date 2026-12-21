@@ -11,6 +11,7 @@ feajs-materials.workspace = true
 feajs-numerics.workspace = true
 feajs-elements.workspace = true
 feajs-analysis.workspace = true
+feajs-io.workspace = true
 
 [dev-dependencies]
 serde_json = "1"

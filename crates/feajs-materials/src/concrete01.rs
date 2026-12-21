@@ -8,7 +8,7 @@
 //!
 //! 状态（committed / trial 两份）：`strain, stress, tangent, min_strain, unload_slope, end_strain`。
 
-use feajs_core::{FeaError, UniaxialMaterial};
+use feajs_core::{FeaError, StateValue, UniaxialMaterial};
 
 #[derive(Clone, Debug)]
 pub struct Concrete01 {
@@ -264,6 +264,77 @@ impl UniaxialMaterial for Concrete01 {
 
     fn clone_box(&self) -> Box<dyn UniaxialMaterial> {
         Box::new(self.clone())
+    }
+
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        let state = |strain: f64,
+                     stress: f64,
+                     tangent: f64,
+                     min_strain: f64,
+                     unload_slope: f64,
+                     end_strain: f64| {
+            StateValue::obj(vec![
+                ("strain", StateValue::num(strain)),
+                ("stress", StateValue::num(stress)),
+                ("tangent", StateValue::num(tangent)),
+                ("minStrain", StateValue::num(min_strain)),
+                ("unloadSlope", StateValue::num(unload_slope)),
+                ("endStrain", StateValue::num(end_strain)),
+            ])
+        };
+        Ok(StateValue::obj(vec![
+            ("type", StateValue::str("Concrete01")),
+            ("fpc", StateValue::num(self.fpc)),
+            ("epsc0", StateValue::num(self.epsc0)),
+            ("fpcu", StateValue::num(self.fpcu)),
+            ("epsU", StateValue::num(self.epscu)),
+            (
+                "state",
+                StateValue::obj(vec![
+                    (
+                        "commit",
+                        state(
+                            self.c_strain,
+                            self.c_stress,
+                            self.c_tangent,
+                            self.c_min_strain,
+                            self.c_unload_slope,
+                            self.c_end_strain,
+                        ),
+                    ),
+                    (
+                        "trial",
+                        state(
+                            self.t_strain,
+                            self.t_stress,
+                            self.t_tangent,
+                            self.t_min_strain,
+                            self.t_unload_slope,
+                            self.t_end_strain,
+                        ),
+                    ),
+                ]),
+            ),
+        ]))
+    }
+
+    fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        let st = snapshot.req_obj("state")?;
+        let c = st.req_obj("commit")?;
+        let t = st.req_obj("trial")?;
+        self.c_strain = c.req_f64("strain")?;
+        self.c_stress = c.req_f64("stress")?;
+        self.c_tangent = c.req_f64("tangent")?;
+        self.c_min_strain = c.req_f64("minStrain")?;
+        self.c_unload_slope = c.req_f64("unloadSlope")?;
+        self.c_end_strain = c.req_f64("endStrain")?;
+        self.t_strain = t.req_f64("strain")?;
+        self.t_stress = t.req_f64("stress")?;
+        self.t_tangent = t.req_f64("tangent")?;
+        self.t_min_strain = t.req_f64("minStrain")?;
+        self.t_unload_slope = t.req_f64("unloadSlope")?;
+        self.t_end_strain = t.req_f64("endStrain")?;
+        Ok(())
     }
 }
 

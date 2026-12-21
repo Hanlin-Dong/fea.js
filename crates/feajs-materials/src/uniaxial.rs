@@ -3,7 +3,7 @@
 //!
 //! 公式出处：Hooke 定律；见 `docs/specs/M1-01-truss-elastic-static.md` §2.1。
 
-use feajs_core::{FeaError, UniaxialMaterial};
+use feajs_core::{FeaError, StateValue, UniaxialMaterial};
 
 /// 线弹性单轴材料（参数 `E`）。
 #[derive(Clone, Debug)]
@@ -87,6 +87,27 @@ impl UniaxialMaterial for Elastic {
 
     fn clone_box(&self) -> Box<dyn UniaxialMaterial> {
         Box::new(self.clone())
+    }
+
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        Ok(StateValue::obj(vec![
+            ("type", StateValue::str("Elastic")),
+            ("E", StateValue::num(self.e)),
+            (
+                "state",
+                StateValue::obj(vec![
+                    ("trialStrain", StateValue::num(self.trial_strain)),
+                    ("commitStrain", StateValue::num(self.commit_strain)),
+                ]),
+            ),
+        ]))
+    }
+
+    fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        let st = snapshot.req_obj("state")?;
+        self.trial_strain = st.req_f64("trialStrain")?;
+        self.commit_strain = st.req_f64("commitStrain")?;
+        Ok(())
     }
 }
 

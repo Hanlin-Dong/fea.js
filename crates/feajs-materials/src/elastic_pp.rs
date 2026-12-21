@@ -14,7 +14,7 @@
 //! 出处：Simo & Hughes, *Computational Inelasticity* (1998) §3.2（1D 理想塑性返回映射）；
 //! OpenSeesPy 3.8.0 `uniaxialMaterial ElasticPP` 黑盒实测（见 `docs/specs/M2-05-*.md`）。
 
-use feajs_core::{FeaError, UniaxialMaterial};
+use feajs_core::{FeaError, StateValue, UniaxialMaterial};
 
 #[derive(Clone, Debug)]
 pub struct ElasticPP {
@@ -174,6 +174,52 @@ impl UniaxialMaterial for ElasticPP {
 
     fn clone_box(&self) -> Box<dyn UniaxialMaterial> {
         Box::new(self.clone())
+    }
+
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        let state = |strain: f64, stress: f64, tangent: f64, ep: f64| {
+            StateValue::obj(vec![
+                ("strain", StateValue::num(strain)),
+                ("stress", StateValue::num(stress)),
+                ("tangent", StateValue::num(tangent)),
+                ("ep", StateValue::num(ep)),
+            ])
+        };
+        Ok(StateValue::obj(vec![
+            ("type", StateValue::str("ElasticPP")),
+            ("E", StateValue::num(self.e)),
+            ("epsyP", StateValue::num(self.epsy_p)),
+            ("epsyN", StateValue::num(self.epsy_n)),
+            ("eps0", StateValue::num(self.eps0)),
+            (
+                "state",
+                StateValue::obj(vec![
+                    (
+                        "commit",
+                        state(self.c_strain, self.c_stress, self.c_tangent, self.c_ep),
+                    ),
+                    (
+                        "trial",
+                        state(self.t_strain, self.t_stress, self.t_tangent, self.t_ep),
+                    ),
+                ]),
+            ),
+        ]))
+    }
+
+    fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        let st = snapshot.req_obj("state")?;
+        let c = st.req_obj("commit")?;
+        let t = st.req_obj("trial")?;
+        self.c_strain = c.req_f64("strain")?;
+        self.c_stress = c.req_f64("stress")?;
+        self.c_tangent = c.req_f64("tangent")?;
+        self.c_ep = c.req_f64("ep")?;
+        self.t_strain = t.req_f64("strain")?;
+        self.t_stress = t.req_f64("stress")?;
+        self.t_tangent = t.req_f64("tangent")?;
+        self.t_ep = t.req_f64("ep")?;
+        Ok(())
     }
 }
 

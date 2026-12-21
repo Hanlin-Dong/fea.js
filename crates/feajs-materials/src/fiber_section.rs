@@ -10,7 +10,7 @@
 //! 几何划分（`RectPatch` / `StraightLayer`）由调用方展开成 `(y, z, A, material)` 列表；见
 //! `docs/specs/M2-03-fiber-section-moment-curvature.md` §2。
 
-use feajs_core::{FeaError, Section2D, UniaxialMaterial};
+use feajs_core::{FeaError, Section2D, StateValue, UniaxialMaterial};
 
 struct Fiber {
     y_rel: f64,
@@ -67,6 +67,45 @@ impl FiberSection2D {
             .collect();
         Ok(Self {
             fibers,
+            deformation: [0.0; 2],
+            force: [0.0; 2],
+            tangent: [[0.0; 2]; 2],
+            c_deformation: [0.0; 2],
+            c_force: [0.0; 2],
+            c_tangent: [[0.0; 2]; 2],
+        })
+    }
+
+    /// 由**相对面积形心**的纤维构造（M6.5 快照恢复）：`fibers` 的 `y` 即 `y_rel`（不再求形心），
+    /// `z` 占位忽略；校验同 [`Self::new`]（非空、有限、`A > 0`）。
+    pub fn from_relative_fibers(fibers: Vec<FiberInput>) -> Result<Self, FeaError> {
+        if fibers.is_empty() {
+            return Err(FeaError::bad_args(
+                "FiberSection2D: at least one fiber is required",
+            ));
+        }
+        let mut out = Vec::with_capacity(fibers.len());
+        for (i, (y_rel, z, area, material)) in fibers.into_iter().enumerate() {
+            for (name, v) in [("y", y_rel), ("z", z), ("area", area)] {
+                if !v.is_finite() {
+                    return Err(FeaError::NonFinite(format!(
+                        "FiberSection2D: fiber {i} {name} = {v}"
+                    )));
+                }
+            }
+            if area <= 0.0 {
+                return Err(FeaError::bad_args(format!(
+                    "FiberSection2D: fiber {i} area must be > 0, got {area}"
+                )));
+            }
+            out.push(Fiber {
+                y_rel,
+                area,
+                material,
+            });
+        }
+        Ok(Self {
+            fibers: out,
             deformation: [0.0; 2],
             force: [0.0; 2],
             tangent: [[0.0; 2]; 2],
@@ -196,6 +235,113 @@ impl Section2D for FiberSection2D {
     fn clone_box(&self) -> Box<dyn Section2D> {
         Box::new(self.clone())
     }
+
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        let mut fibers = Vec::with_capacity(self.fibers.len());
+        for f in &self.fibers {
+            fibers.push(StateValue::obj(vec![
+                ("yRel", StateValue::num(f.y_rel)),
+                ("area", StateValue::num(f.area)),
+                ("material", f.material.snapshot()?),
+            ]));
+        }
+        Ok(StateValue::obj(vec![
+            ("type", StateValue::str("FiberSection2D")),
+            ("fibers", StateValue::arr(fibers)),
+            (
+                "state",
+                StateValue::obj(vec![
+                    ("deformation", StateValue::f64s(&self.deformation)),
+                    ("force", StateValue::f64s(&self.force)),
+                    ("tangent", StateValue::f64_matrix(&self.tangent)),
+                    ("cDeformation", StateValue::f64s(&self.c_deformation)),
+                    ("cForce", StateValue::f64s(&self.c_force)),
+                    ("cTangent", StateValue::f64_matrix(&self.c_tangent)),
+                ]),
+            ),
+        ]))
+    }
+
+    fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        let fibers = snapshot.req_arr("fibers")?;
+        if fibers.len() != self.fibers.len() {
+            return Err(FeaError::bad_args(format!(
+                "FiberSection2D snapshot: fiber count {} does not match section ({})",
+                fibers.len(),
+                self.fibers.len()
+            )));
+        }
+        for (i, (f, snap)) in self.fibers.iter_mut().zip(fibers.iter()).enumerate() {
+            let mat = snap.req_obj("material")?;
+            let ty = mat.req_str("type")?;
+            if ty != f.material.type_name() {
+                return Err(FeaError::bad_args(format!(
+                    "FiberSection2D snapshot: fiber {i} material type {ty:?} does not match {}",
+                    f.material.type_name()
+                )));
+            }
+            f.material.restore_state(mat)?;
+        }
+        let st = snapshot.req_obj("state")?;
+        self.deformation = st
+            .req_f64_vec("deformation")?
+            .try_into()
+            .map_err(|v: Vec<f64>| {
+                FeaError::bad_args(format!(
+                    "FiberSection2D snapshot: deformation must have 2 entries, got {}",
+                    v.len()
+                ))
+            })?;
+        self.force = st.req_f64_vec("force")?.try_into().map_err(|v: Vec<f64>| {
+            FeaError::bad_args(format!(
+                "FiberSection2D snapshot: force must have 2 entries, got {}",
+                v.len()
+            ))
+        })?;
+        self.tangent = read_mat2x2(st.req("tangent")?, "FiberSection2D tangent")?;
+        self.c_deformation =
+            st.req_f64_vec("cDeformation")?
+                .try_into()
+                .map_err(|v: Vec<f64>| {
+                    FeaError::bad_args(format!(
+                        "FiberSection2D snapshot: cDeformation must have 2 entries, got {}",
+                        v.len()
+                    ))
+                })?;
+        self.c_force = st
+            .req_f64_vec("cForce")?
+            .try_into()
+            .map_err(|v: Vec<f64>| {
+                FeaError::bad_args(format!(
+                    "FiberSection2D snapshot: cForce must have 2 entries, got {}",
+                    v.len()
+                ))
+            })?;
+        self.c_tangent = read_mat2x2(st.req("cTangent")?, "FiberSection2D cTangent")?;
+        Ok(())
+    }
+}
+
+/// 读取 2×2 数值矩阵。
+pub(crate) fn read_mat2x2(v: &StateValue, what: &str) -> Result<[[f64; 2]; 2], FeaError> {
+    let rows = v.as_arr(what)?.len();
+    if rows != 2 {
+        return Err(FeaError::bad_args(format!(
+            "{what}: expected 2 rows, got {rows}"
+        )));
+    }
+    let mut out = [[0.0; 2]; 2];
+    for (r, row) in v.as_arr(what)?.iter().enumerate() {
+        let vals = row.to_f64_vec(&format!("{what}[{r}]"))?;
+        if vals.len() != 2 {
+            return Err(FeaError::bad_args(format!(
+                "{what}[{r}]: expected 2 entries, got {}",
+                vals.len()
+            )));
+        }
+        out[r] = [vals[0], vals[1]];
+    }
+    Ok(out)
 }
 
 /// 展开 `RectPatch`：矩形区域 `[yI,yJ]×[zI,zJ]` 分 `ny×nz` 格，纤维位于各格中心，面积 = 格面积。

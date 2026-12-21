@@ -293,7 +293,7 @@ pub struct Session {
     pub rayleigh_kc: Option<Vec<(usize, usize, f64)>>,
     /// 实例级材料注册表（M6-01）：`new` 默认装入全部内置材料；可经 `registry_mut` 追加/替换。
     pub registry: Registry,
-    next_elem_tag: Tag,
+    pub(crate) next_elem_tag: Tag,
 }
 
 impl Session {

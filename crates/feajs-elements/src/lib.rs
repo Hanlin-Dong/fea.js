@@ -16,6 +16,7 @@ pub mod integration;
 mod mass2d;
 pub mod ssp_brick;
 pub mod ssp_quad;
+mod state_util;
 pub mod tri31;
 pub mod truss;
 pub mod zero_length_section;

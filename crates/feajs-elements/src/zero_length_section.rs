@@ -8,7 +8,9 @@
 //! 与 OpenSees `element zeroLengthSection` 2D 黑盒实测一致（`basicForce` = `[N, M]`，
 //! `basicDeformation` = `[Δux, Δrz]`，`force` = 6 维全局节点力）。见 `docs/specs/M2-03-*.md` §3。
 
-use feajs_core::{ElemCtx, Element, FeaError, Matrix, Section2D, Tag, Vector};
+use feajs_core::{ElemCtx, Element, FeaError, Matrix, Section2D, StateValue, Tag, Vector};
+
+use crate::state_util::{check_type, read_fixed, read_matrix};
 
 const NDOF: usize = 6;
 /// 激活的全局 dof：i 端 ux/rz、j 端 ux/rz。
@@ -207,6 +209,43 @@ impl Element for ZeroLengthSection {
 
     fn clone_box(&self) -> Box<dyn Element> {
         Box::new(self.clone())
+    }
+
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        Ok(StateValue::obj(vec![
+            ("type", StateValue::str("ZeroLengthSection")),
+            ("tag", StateValue::int(self.tag as i64)),
+            ("i", StateValue::int(self.i as i64)),
+            ("j", StateValue::int(self.j as i64)),
+            ("section", self.section.snapshot()?),
+            (
+                "state",
+                StateValue::obj(vec![
+                    ("deformation", StateValue::f64s(&self.deformation)),
+                    ("force", StateValue::f64s(&self.force)),
+                    ("tangent", StateValue::f64_matrix(&self.tangent)),
+                    ("cDeformation", StateValue::f64s(&self.c_deformation)),
+                    ("cForce", StateValue::f64s(&self.c_force)),
+                    ("cTangent", StateValue::f64_matrix(&self.c_tangent)),
+                ]),
+            ),
+        ]))
+    }
+
+    fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        let sec = snapshot.req_obj("section")?;
+        check_type(sec, self.section.type_name(), "ZeroLengthSection section")?;
+        self.section.restore_state(sec)?;
+        let st = snapshot.req_obj("state")?;
+        self.deformation =
+            read_fixed::<2>(st.req("deformation")?, "ZeroLengthSection deformation")?;
+        self.force = read_fixed::<2>(st.req("force")?, "ZeroLengthSection force")?;
+        self.tangent = read_matrix::<2, 2>(st.req("tangent")?, "ZeroLengthSection tangent")?;
+        self.c_deformation =
+            read_fixed::<2>(st.req("cDeformation")?, "ZeroLengthSection cDeformation")?;
+        self.c_force = read_fixed::<2>(st.req("cForce")?, "ZeroLengthSection cForce")?;
+        self.c_tangent = read_matrix::<2, 2>(st.req("cTangent")?, "ZeroLengthSection cTangent")?;
+        Ok(())
     }
 }
 

@@ -85,6 +85,76 @@ impl Model {
         })
     }
 
+    /// `m.toJSON() → string`（M6.5：可读模型 JSON，version 1；recorder/自定义对象 → FeaError("unimplemented")）。
+    #[wasm_bindgen(js_name = toJSON)]
+    pub fn to_json(&self) -> Result<String, JsValue> {
+        self.inner.borrow().to_json_string().map_err(to_js_err)
+    }
+
+    /// `Model.fromJSON(json) → Model`（M6.5；json 为 JSON 字符串或普通对象）。
+    #[wasm_bindgen(js_name = fromJSON)]
+    pub fn from_json(json: JsValue) -> Result<Model, JsValue> {
+        let text = if let Some(s) = json.as_string() {
+            s
+        } else {
+            let s = js_sys::JSON::stringify(&json).map_err(|_| {
+                to_js_err(FeaError::bad_args(
+                    "Model.fromJSON: expected a JSON string or object",
+                ))
+            })?;
+            s.as_string().ok_or_else(|| {
+                to_js_err(FeaError::bad_args("Model.fromJSON: JSON.stringify failed"))
+            })?
+        };
+        let session = Session::from_json_str(&text).map_err(to_js_err)?;
+        Ok(Model {
+            inner: Rc::new(RefCell::new(session)),
+        })
+    }
+
+    /// `m.saveBinary() → Uint8Array`（M6.5：二进制快照，魔数 `FEAJSNAP` + FNV-1a-32 校验）。
+    #[wasm_bindgen(js_name = saveBinary)]
+    pub fn save_binary(&self) -> Result<js_sys::Uint8Array, JsValue> {
+        let bytes = self.inner.borrow().to_binary().map_err(to_js_err)?;
+        Ok(js_sys::Uint8Array::from(bytes.as_slice()))
+    }
+
+    /// `Model.loadBinary(bytes) → Model`（M6.5；`bytes` = Uint8Array / ArrayBufferView）。
+    #[wasm_bindgen(js_name = loadBinary)]
+    pub fn load_binary(bytes: &[u8]) -> Result<Model, JsValue> {
+        let session = Session::from_binary(bytes).map_err(to_js_err)?;
+        Ok(Model {
+            inner: Rc::new(RefCell::new(session)),
+        })
+    }
+
+    /// `m.node(tag) → Node`（M6.5：按 tag 取节点句柄；恢复后的模型继续用；缺失 → `notFound`）。
+    #[wasm_bindgen(js_name = node)]
+    pub fn node(&self, tag: i32) -> Result<Node, JsValue> {
+        if !self.inner.borrow().domain.nodes.contains_key(&tag) {
+            return Err(to_js_err(FeaError::NotFound { kind: "node", tag }));
+        }
+        Ok(Node {
+            model: Rc::clone(&self.inner),
+            tag,
+        })
+    }
+
+    /// `m.element(tag) → ElementRef`（M6.5：按 tag 取单元句柄；恢复后的模型继续用；缺失 → `notFound`）。
+    #[wasm_bindgen(js_name = element)]
+    pub fn element(&self, tag: i32) -> Result<ElementRef, JsValue> {
+        if !self.inner.borrow().domain.elements.contains_key(&tag) {
+            return Err(to_js_err(FeaError::NotFound {
+                kind: "element",
+                tag,
+            }));
+        }
+        Ok(ElementRef {
+            model: Rc::clone(&self.inner),
+            tag,
+        })
+    }
+
     /// `m.addNode(tag, ...coords) → Node`
     #[wasm_bindgen(js_name = addNode)]
     pub fn add_node(&self, tag: i32, coords: &[f64]) -> Result<Node, JsValue> {

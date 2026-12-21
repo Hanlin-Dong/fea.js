@@ -32,8 +32,33 @@ const m = new Model({ ndm: 2, ndf: 2 });
 | `massMatrix()` | `{ n, values, rowIndices, colIndices }` | 全局**质量矩阵** `M` COO（M3-04；与 `systemMatrix()` 同形）：节点对角质量 + 单元质量（M3-02 / M3-07：`Truss` / `ElasticBeamColumn2D` / `ElasticBeamColumn3D` / `DispBeamColumn2D` / `ForceBeamColumn2D`）。`n = n_nodes · ndf`；`massMatrix({ binary: true })` → `ArrayBuffer`（M3-06） |
 | `recorder(opts)` | `Recorder` | 记录器（M3-04）。节点：`{ node, dof, response? }`（`response` = `"disp"`（默认）/`"vel"`/`"accel"`/`"reaction"`）；单元：`{ element, field: "axialForce" }`。每个成功步自动记 `(time, value)`；返回 `Recorder`：`values()` → `Float64Array`、`times()` → `Float64Array`、`length`、`toCSV()` → `string`、`clear()`。非法选项/错类型句柄 → `badArgs`；节点或单元不存在 → `notFound`。详见 [api-analysis](api-analysis.md) |
 | `envelopeRecorder(opts)` | `EnvelopeRecorder` | 包络记录器（M3-06）：选项/校验同 `recorder(opts)`；每个成功步更新 `max()`/`min()`/`absMax()` 与首次达到时刻 `maxTime()`/`minTime()`/`absMaxTime()`（无样本 → `NaN`）；`length`、`clear()` |
+| `toJSON()` | `string` | 模型 JSON（`version: 1`，可读、字段顺序确定、无 NaN/Infinity）：`{ version, ndm, ndf, time, nextElemTag, stamp, nodes[], elements[], diaphragms[], patterns[], rayleigh, rayleighK0, rayleighKc, trbdf2 }`。保存**完整状态**（committed + trial：节点位移/速度/加速度/反力、材料内部历史、纤维/积分点状态、荷载冻结、Rayleigh 缓存、TRBDF2 奇偶/历史）。`recorder`/`envelopeRecorder`/`uniformExcitation` 非空或含插件/JS class 自定义对象 → `unimplemented`（消息 `cannot serialize …`） |
+| `Model.fromJSON(json)` | `Model` | 静态方法；`json` 为字符串或普通对象；重建模型与状态。恢复后重新 `analysis(...)` 配置并 `run`（求解配置不保存）；句柄用 `m.node(tag)` / `m.element(tag)` 取。非法 JSON/非有限数 → `io`；坏版本/未知 `type`/缺字段/长度不符 → `badArgs` |
+| `saveBinary()` | `Uint8Array` | 二进制快照（帧：魔数 `FEAJSNAP` + 版本 1 + 48 B 头 + 逐对象记录 `(type_name, tag, payload)` + FNV-1a-32 校验，LE）；比 JSON 更紧凑（pushover 示例约 0.47×）。不支持对象同 `toJSON()` → `unimplemented` |
+| `Model.loadBinary(bytes)` | `Model` | 静态方法；`bytes` 为 `Uint8Array`/`ArrayBufferView`；按 `type_name` 路由到内置类型表。截断/坏校验/坏负载 → `io`；坏魔数/坏版本/非 0 flags/未知 `type_name`/重复或错配 tag → `badArgs`；不 panic |
+| `node(tag)` | `Node` | 按 tag 取节点句柄（恢复后的模型常用）；不存在 → `notFound` |
+| `element(tag)` | `ElementRef` | 按 tag 取单元句柄；不存在 → `notFound` |
 
-> **还没做的**：`numberer` / `constraints` 选项（传了 → `unimplemented`）；`recorder` 更多单元字段、`toJSON` / `dispose` 等 —— 见 [02 开发计划](../../02-feajs-开发计划.md) 里程碑。
+> **save / restore 支持范围**（`version = 1`）：节点全字段 · 6 内置单轴材料（`Elastic`/`ElasticPP`/`Steel01`/`Steel02`/`Concrete01`/`Concrete02`，参数 + committed/trial 全字段）· `ElasticIsotropic` · `FiberSection2D`（纤维与每纤维材料状态）· `ElasticMembranePlateSection`（随 `ShellMITC4`）· 12 内置单元（`Truss` / `ElasticBeamColumn2D/3D` / `DispBeamColumn2D` / `ForceBeamColumn2D` / `ZeroLengthSection` / `FourNodeQuad` / `Tri31` / `SSPquad` / `Brick` / `SSPbrick` / `ShellMITC4`）· `PlainPattern`（`LinearSeries`/`ConstantSeries`/`Path`/`Trig` + 节点荷载与 `eleLoad` 折算后的条目 + `loadConst` 冻结因子）· 隔板 · `time` · Rayleigh 4 项与切线缓存 · TRBDF2 奇偶/历史。
+> **不支持**（明确 `unimplemented`，不静默丢弃）：`recorder` / `envelopeRecorder` / `uniformExcitation` 非空；插件（原生 / WASM）与 JS class 自定义材料/单元；跨版本（仅 version 1）。`eleLoad` 只保留折算后的等价节点荷载（不保留原始体/面荷载规格）；求解器/积分器/步长等分析配置不保存。详见 [`docs/specs/M6-5-save-restore.md`](../specs/M6-5-save-restore.md)。
+
+**示例：中断 / 恢复 pushover**
+
+```js
+const json = m.toJSON();                 // 可读 JSON（可存文件/传输）
+const m2 = Model.fromJSON(json);         // 重建完整模型与状态
+const n2 = m2.node(2);                   // 取回节点句柄
+const el = m2.element(1);                // 取回单元句柄
+m2.analysis("static", {
+  integrator: new DisplacementControl({ node: n2, dof: "ux", step: 0.05 }),
+  algorithm: new NewtonRaphson({ tol: 1e-9, maxIter: 30 }),
+}).run(1);                               // 从保存的 trial/commit 状态继续
+
+const bytes = m.saveBinary();            // Uint8Array
+const m3 = Model.loadBinary(bytes);      // 与 JSON 恢复逐位一致
+```
+
+> 其他未实现选项：`numberer` / `constraints` 传了 → `unimplemented`（不静默忽略）；`dispose` 等见 [02 开发计划](../../02-feajs-开发计划.md)。
 
 ### 示例
 

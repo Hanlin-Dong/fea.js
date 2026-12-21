@@ -22,7 +22,7 @@
 //! `σ=E_sec(ε−ε_p)` 再沿其回到 `(ε_c,σ_c)`；受拉侧：平移包络 `f(ε−ε_p)` 与受拉卸载线 `min(包络, E_tu·(ε−ε_p))`，
 //! `ε−ε_p ≥ ε_tu` → 受拉耗尽（此后受拉恒 0）。
 
-use feajs_core::{FeaError, UniaxialMaterial};
+use feajs_core::{FeaError, StateValue, UniaxialMaterial};
 
 #[derive(Clone, Debug)]
 pub struct Concrete02 {
@@ -487,6 +487,123 @@ impl UniaxialMaterial for Concrete02 {
 
     fn clone_box(&self) -> Box<dyn UniaxialMaterial> {
         Box::new(self.clone())
+    }
+
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        #[allow(clippy::too_many_arguments)]
+        let state = |strain: f64,
+                     stress: f64,
+                     tangent: f64,
+                     eps_c: f64,
+                     sig_c: f64,
+                     eps_p: f64,
+                     e_sec: f64,
+                     e2: f64,
+                     eps_k: f64,
+                     zone_t: bool,
+                     t_eps: f64,
+                     t_sig: f64,
+                     dead: bool| {
+            StateValue::obj(vec![
+                ("strain", StateValue::num(strain)),
+                ("stress", StateValue::num(stress)),
+                ("tangent", StateValue::num(tangent)),
+                ("epsC", StateValue::num(eps_c)),
+                ("sigC", StateValue::num(sig_c)),
+                ("epsP", StateValue::num(eps_p)),
+                ("eSec", StateValue::num(e_sec)),
+                ("e2", StateValue::num(e2)),
+                ("epsK", StateValue::num(eps_k)),
+                ("zoneT", StateValue::bool(zone_t)),
+                ("tEps", StateValue::num(t_eps)),
+                ("tSig", StateValue::num(t_sig)),
+                ("dead", StateValue::bool(dead)),
+            ])
+        };
+        Ok(StateValue::obj(vec![
+            ("type", StateValue::str("Concrete02")),
+            ("fpc", StateValue::num(self.fpc)),
+            ("epsc0", StateValue::num(self.epsc0)),
+            ("fpcu", StateValue::num(self.fpcu)),
+            ("epsU", StateValue::num(self.eps_u)),
+            ("lambda", StateValue::num(self.lambda)),
+            ("ft", StateValue::num(self.ft)),
+            ("Ets", StateValue::num(self.ets)),
+            (
+                "state",
+                StateValue::obj(vec![
+                    (
+                        "commit",
+                        state(
+                            self.c_strain,
+                            self.c_stress,
+                            self.c_tangent,
+                            self.c_eps_c,
+                            self.c_sig_c,
+                            self.c_eps_p,
+                            self.c_e_sec,
+                            self.c_e2,
+                            self.c_eps_k,
+                            self.c_zone_t,
+                            self.c_t_eps,
+                            self.c_t_sig,
+                            self.c_dead,
+                        ),
+                    ),
+                    (
+                        "trial",
+                        state(
+                            self.t_strain,
+                            self.t_stress,
+                            self.t_tangent,
+                            self.t_eps_c,
+                            self.t_sig_c,
+                            self.t_eps_p,
+                            self.t_e_sec,
+                            self.t_e2,
+                            self.t_eps_k,
+                            self.t_zone_t,
+                            self.t_t_eps,
+                            self.t_t_sig,
+                            self.t_dead,
+                        ),
+                    ),
+                ]),
+            ),
+        ]))
+    }
+
+    fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        let st = snapshot.req_obj("state")?;
+        let c = st.req_obj("commit")?;
+        let t = st.req_obj("trial")?;
+        self.c_strain = c.req_f64("strain")?;
+        self.c_stress = c.req_f64("stress")?;
+        self.c_tangent = c.req_f64("tangent")?;
+        self.c_eps_c = c.req_f64("epsC")?;
+        self.c_sig_c = c.req_f64("sigC")?;
+        self.c_eps_p = c.req_f64("epsP")?;
+        self.c_e_sec = c.req_f64("eSec")?;
+        self.c_e2 = c.req_f64("e2")?;
+        self.c_eps_k = c.req_f64("epsK")?;
+        self.c_zone_t = c.req_bool("zoneT")?;
+        self.c_t_eps = c.req_f64("tEps")?;
+        self.c_t_sig = c.req_f64("tSig")?;
+        self.c_dead = c.req_bool("dead")?;
+        self.t_strain = t.req_f64("strain")?;
+        self.t_stress = t.req_f64("stress")?;
+        self.t_tangent = t.req_f64("tangent")?;
+        self.t_eps_c = t.req_f64("epsC")?;
+        self.t_sig_c = t.req_f64("sigC")?;
+        self.t_eps_p = t.req_f64("epsP")?;
+        self.t_e_sec = t.req_f64("eSec")?;
+        self.t_e2 = t.req_f64("e2")?;
+        self.t_eps_k = t.req_f64("epsK")?;
+        self.t_zone_t = t.req_bool("zoneT")?;
+        self.t_t_eps = t.req_f64("tEps")?;
+        self.t_t_sig = t.req_f64("tSig")?;
+        self.t_dead = t.req_bool("dead")?;
+        Ok(())
     }
 }
 

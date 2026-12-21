@@ -34,6 +34,7 @@ feajs-core = { path = "crates/feajs-core" }
 feajs-materials = { path = "crates/feajs-materials" }
 feajs-elements = { path = "crates/feajs-elements" }
 feajs-analysis = { path = "crates/feajs-analysis" }
+feajs-io = { path = "crates/feajs-io" }
 feajs-api = { path = "crates/feajs-api" }
 feajs-numerics = { path = "crates/feajs-numerics" }
 feajs-plugin-abi = { path = "crates/feajs-plugin-abi" }

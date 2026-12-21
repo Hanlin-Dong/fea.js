@@ -495,6 +495,7 @@ z∈[-0.5,0.5], 4×1`）+ `DispBeamColumn2D`（`Lobatto 5`）悬臂梁（节点 
   basicForce / sectionForce / stress / strain`、不支持 `eleLoad`；`clone_box` 优先 bridge.clone()、
   失败回退重调 factory，均失败视为 ABI 契约违约 panic。
 - **清洁室与许可证**：仅 MIT OR Apache-2.0；无 OpenSees 代码/头文件；C 头为独立编写。
+- **插件 / JS class 自定义对象不可快照（save / restore）**：`m.toJSON()` / `m.saveBinary()` 遇到插件（原生 dylib / WASM）或 JS class（`registerUniaxialMaterial`）自定义材料/单元时明确抛 `FeaError("unimplemented")`，消息 `cannot serialize …` 且含 `type_name`（不静默丢状态）；插件 ABI v1 无状态字节协议，跨进程也无法靠 registry 重建。含 `recorder` / `envelopeRecorder` / `uniformExcitation` 的模型同样拒绝快照。内置 6 单轴材料 + `ElasticIsotropic` + `FiberSection2D`/`ElasticMembranePlateSection` + 12 内置单元 + `PlainPattern` 系列完整支持（详见 `docs/specs/M6-5-save-restore.md`）。
 
 ## 10. 构建与验证命令（Windows / git-bash）
 
@@ -503,23 +504,22 @@ export PATH="$HOME/.cargo/bin:$PATH"; cd /d/OpenSeesRust
 
 cargo build -p my-damper -p bad-abi -p bad-short-abi -p bad-clone -p truss2
 cargo build -p my-damper -p truss2 -p bad-abi --target wasm32-unknown-unknown --release
-cargo test --workspace                                   # 334 passed / 0 failed / 2 ignored（含 truss2 4、bad-short-abi 1、bad-clone 0）
+cargo test --workspace                                   # 359 passed / 0 failed / 2 ignored（M6.5 后）
 cargo test -p feajs-cli --test cli -- --ignored          # CLI 模板真实 cargo build 冒烟（1 passed）
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 env -u NODE_OPTIONS pnpm build:plugins                   # 复制插件产物到 apps/web/public 与 tests/assets
 env -u NODE_OPTIONS pnpm --filter fea.js build:release
-env -u NODE_OPTIONS pnpm --filter feajs-web check:budget # raw 1,056,805 B / gzip-9 372,565 B
-env -u NODE_OPTIONS pnpm test                            # 28 files / 176 tests
-node examples/*.js                                       # 26/26
+env -u NODE_OPTIONS pnpm --filter feajs-web check:budget # raw 1,259,966 B / gzip-9 437,481 B（M6.5 后）
+env -u NODE_OPTIONS pnpm test                            # 29 files / 182 tests
+node examples/*.js                                       # 27/27
 env -u NODE_OPTIONS pnpm --filter feajs-web build
 env -u NODE_OPTIONS pnpm --filter feajs-web test:e2e     # 11 passed
 env -u NODE_OPTIONS pnpm docs:build
 ```
 
-## 11. 后续（M6.5 / M7）
+## 11. 后续（M6.5 已完成 / M7）
 
-- **M6.5 save / restore**：二进制快照 `(type_name, tag, state_bytes)` + registry 反序列化；插件材料的
-  序列化契约待定。
+- **M6.5 save / restore（已完成）**：`Model.toJSON()/fromJSON()` + `Model.saveBinary()/loadBinary()`（`FEAJSNAP` 二进制帧 + `(type_name, tag, payload)` + FNV-1a-32 + LE）；插件/JS class 自定义对象不能快照（明确 `unimplemented`），详见 `docs/specs/M6-5-save-restore.md` 与 `docs/MILESTONE-M6.5.md`。
 - **M6 第二批**：元素/截面注册表、ND 材料插件、带参数插件 ABI、插件显式释放/热重载、更多示例单元。
 - **M7**：更多材料/单元/算法（见 `docs/02-feajs-开发计划.md` §M7）。

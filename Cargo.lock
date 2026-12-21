@@ -203,6 +203,7 @@ dependencies = [
  "feajs-analysis",
  "feajs-core",
  "feajs-elements",
+ "feajs-io",
  "feajs-materials",
  "feajs-numerics",
  "serde_json",
@@ -227,6 +228,9 @@ dependencies = [
 [[package]]
 name = "feajs-io"
 version = "0.1.0-dev"
+dependencies = [
+ "feajs-core",
+]
 
 [[package]]
 name = "feajs-materials"

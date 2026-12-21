@@ -9,7 +9,9 @@
 //! - 轴力 `N = (EA/L₀)·cᵀ(u_j − u_i)`，**受拉为正**
 //! - 抗力向量 `K_e d = [−N c; +N c]`
 
-use feajs_core::{ElemCtx, Element, FeaError, Matrix, Tag, UniaxialMaterial, Vector};
+use feajs_core::{ElemCtx, Element, FeaError, Matrix, StateValue, Tag, UniaxialMaterial, Vector};
+
+use crate::state_util::{check_type, read_fixed};
 
 pub struct Truss {
     tag: Tag,
@@ -360,6 +362,44 @@ impl Element for Truss {
 
     fn clone_box(&self) -> Box<dyn Element> {
         Box::new(self.clone())
+    }
+
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        Ok(StateValue::obj(vec![
+            ("type", StateValue::str("Truss")),
+            ("tag", StateValue::int(self.tag as i64)),
+            ("i", StateValue::int(self.i as i64)),
+            ("j", StateValue::int(self.j as i64)),
+            ("A", StateValue::num(self.a)),
+            ("rho", StateValue::num(self.rho)),
+            ("consistent", StateValue::bool(self.consistent)),
+            ("material", self.material.snapshot()?),
+            (
+                "state",
+                StateValue::obj(vec![
+                    ("axial", StateValue::num(self.axial)),
+                    ("elongation", StateValue::num(self.elongation)),
+                    ("length", StateValue::num(self.length)),
+                    ("dir", StateValue::f64s(&self.dir)),
+                    ("cAxial", StateValue::num(self.c_axial)),
+                    ("cElongation", StateValue::num(self.c_elongation)),
+                ]),
+            ),
+        ]))
+    }
+
+    fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        let mat = snapshot.req_obj("material")?;
+        check_type(mat, self.material.type_name(), "Truss material")?;
+        self.material.restore_state(mat)?;
+        let st = snapshot.req_obj("state")?;
+        self.axial = st.req_f64("axial")?;
+        self.elongation = st.req_f64("elongation")?;
+        self.length = st.req_f64("length")?;
+        self.dir = read_fixed::<3>(st.req("dir")?, "Truss dir")?;
+        self.c_axial = st.req_f64("cAxial")?;
+        self.c_elongation = st.req_f64("cElongation")?;
+        Ok(())
     }
 }
 

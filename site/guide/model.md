@@ -32,6 +32,28 @@ const m = new Model({ ndm: 2, ndf: 2 });
 | `massMatrix()` | `{ n, values, rowIndices, colIndices }` | 全局质量矩阵 `M`（与 `systemMatrix()` 同形）：节点对角质量 + 单元质量；`massMatrix({ binary: true })` → `ArrayBuffer`（同布局） |
 | `recorder(opts)` | `Recorder` | 记录器：节点 `{ node, dof, response? }`（`"disp"`/`"vel"`/`"accel"`/`"reaction"`）或单元 `{ element, field: "axialForce" }`；每个成功步自动记 `(time, value)`。`Recorder`：`values()`/`times()`/`length`/`toCSV()`/`clear()` |
 | `envelopeRecorder(opts)` | `EnvelopeRecorder` | 包络记录器：选项/校验同 `recorder(opts)`；每个成功步更新 `max()`/`min()`/`absMax()` 与首次达到时刻 `maxTime()`/`minTime()`/`absMaxTime()`（无样本 → `NaN`）；`length`、`clear()` |
+| `toJSON()` | `string` | 模型 JSON（`version: 1`，可读、字段顺序确定、无 NaN/Infinity）：顶层 `version/ndm/ndf/time/nextElemTag/stamp/nodes/elements/diaphragms/patterns/rayleigh/rayleighK0/rayleighKc/trbdf2`；保存全部状态（committed + trial：节点位移/速度/加速度/反力、材料内部历史、纤维/积分点状态、荷载冻结、Rayleigh 缓存、TRBDF2 奇偶/历史）。含 `recorder`/`envelopeRecorder`/`uniformExcitation` 或插件/自定义对象 → `unimplemented`（`cannot serialize …`） |
+| `Model.fromJSON(json)` | `Model` | 静态方法；`json` 为字符串或普通对象；重建完整模型与状态。恢复后重新 `analysis(...)` 再 `run`（求解配置不保存）；句柄用 `m.node(tag)` / `m.element(tag)`。非法 JSON/非有限数 → `io`；坏版本/未知 `type`/缺字段 → `badArgs` |
+| `saveBinary()` | `Uint8Array` | 二进制快照：魔数 `FEAJSNAP` + 版本 1 + 48 B 头 + 逐对象记录 `(type_name, tag, payload)` + FNV-1a-32 校验（little-endian）；比 JSON 紧凑（示例约 0.47×）。不支持对象同 `toJSON()` → `unimplemented` |
+| `Model.loadBinary(bytes)` | `Model` | 静态方法；`bytes` 为 `Uint8Array`/`ArrayBufferView`；按 `type_name` 路由到内置类型表。截断/坏校验/坏负载 → `io`；坏魔数/坏版本/非 0 flags/未知 `type_name`/重复或错配 tag → `badArgs`；不 panic |
+| `node(tag)` | `Node` | 按 tag 取节点句柄；不存在 → `notFound` |
+| `element(tag)` | `ElementRef` | 按 tag 取单元句柄；不存在 → `notFound` |
+
+> **save / restore 支持范围**（`version = 1`）：节点全字段 · 6 内置单轴材料（`Elastic`/`ElasticPP`/`Steel01`/`Steel02`/`Concrete01`/`Concrete02`，参数 + committed/trial 全字段）· `ElasticIsotropic` · `FiberSection2D`（纤维与每纤维材料状态）· `ElasticMembranePlateSection`（随 `ShellMITC4`）· 12 内置单元（`Truss` / `ElasticBeamColumn2D/3D` / `DispBeamColumn2D` / `ForceBeamColumn2D` / `ZeroLengthSection` / `FourNodeQuad` / `Tri31` / `SSPquad` / `Brick` / `SSPbrick` / `ShellMITC4`）· `PlainPattern`（`LinearSeries`/`ConstantSeries`/`Path`/`Trig` + 节点荷载与 `eleLoad` 折算条目 + `loadConst` 冻结）· 隔板 · `time` · Rayleigh 4 项与切线缓存 · TRBDF2 奇偶/历史。
+> **不支持**（明确 `unimplemented`）：`recorder` / `envelopeRecorder` / `uniformExcitation` 非空；插件（原生 / WASM）与 JS class 自定义材料/单元；跨版本（仅 version 1）。`eleLoad` 只保留折算后的等价节点荷载；求解器/积分器/步长等分析配置不保存。
+
+```js
+const json = m.toJSON();
+const m2 = Model.fromJSON(json);
+const n2 = m2.node(2), el = m2.element(1);
+m2.analysis("static", {
+  integrator: new DisplacementControl({ node: n2, dof: "ux", step: 0.05 }),
+  algorithm: new NewtonRaphson({ tol: 1e-9, maxIter: 30 }),
+}).run(1);                              // 从保存状态继续
+
+const bytes = m.saveBinary();           // Uint8Array
+const m3 = Model.loadBinary(bytes);     // 与 JSON 恢复逐位一致
+```
 
 > `numberer` / `constraints` 选项传了会得到 `unimplemented`（不会静默忽略）；未知的选项键 → `badArgs`。
 

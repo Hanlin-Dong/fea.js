@@ -28,9 +28,12 @@
 
 #![allow(clippy::needless_range_loop)] // 矩阵/张量系数循环用下标更贴近公式（M4-02）
 
-use feajs_core::{ElemCtx, Element, FeaError, Matrix, NDMaterial, StressForm, Tag, Vector};
+use feajs_core::{
+    ElemCtx, Element, FeaError, Matrix, NDMaterial, StateValue, StressForm, Tag, Vector,
+};
 
 use crate::hex8::{self, N_NODES};
+use crate::state_util::{check_type, read_fixed, state_tags};
 
 const N_DOF: usize = 24;
 const N_COMP: usize = 6;
@@ -1138,6 +1141,40 @@ impl Element for SspBrick {
 
     fn clone_box(&self) -> Box<dyn Element> {
         Box::new(self.clone())
+    }
+
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        Ok(StateValue::obj(vec![
+            ("type", StateValue::str("SSPbrick")),
+            ("tag", StateValue::int(self.tag as i64)),
+            ("nodes", state_tags(&self.nodes)),
+            ("material", self.material.snapshot()?),
+            (
+                "state",
+                StateValue::obj(vec![
+                    ("strain", StateValue::f64s(&self.strain)),
+                    ("stress", StateValue::f64s(&self.stress)),
+                    ("resisting", StateValue::f64s(&self.resisting)),
+                    ("cStrain", StateValue::f64s(&self.c_strain)),
+                    ("cStress", StateValue::f64s(&self.c_stress)),
+                    ("cResisting", StateValue::f64s(&self.c_resisting)),
+                ]),
+            ),
+        ]))
+    }
+
+    fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        let mat = snapshot.req_obj("material")?;
+        check_type(mat, self.material.type_name(), "SSPbrick material")?;
+        self.material.restore_state(mat)?;
+        let st = snapshot.req_obj("state")?;
+        self.strain = read_fixed::<N_COMP>(st.req("strain")?, "SSPbrick strain")?;
+        self.stress = read_fixed::<N_COMP>(st.req("stress")?, "SSPbrick stress")?;
+        self.resisting = st.req_f64_vec("resisting")?;
+        self.c_strain = read_fixed::<N_COMP>(st.req("cStrain")?, "SSPbrick cStrain")?;
+        self.c_stress = read_fixed::<N_COMP>(st.req("cStress")?, "SSPbrick cStress")?;
+        self.c_resisting = st.req_f64_vec("cResisting")?;
+        Ok(())
     }
 }
 

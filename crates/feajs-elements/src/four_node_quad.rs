@@ -15,7 +15,11 @@
 //! 4th ed. (2002) §5/§6；Bathe, *Finite Element Procedures* (1996) §5.3。
 //! 验证见 `docs/specs/M4-01-ndmaterial-2d-continuum.md`。
 
-use feajs_core::{ElemCtx, Element, FeaError, Matrix, NDMaterial, StressForm, Tag, Vector};
+use feajs_core::{
+    ElemCtx, Element, FeaError, Matrix, NDMaterial, StateValue, StressForm, Tag, Vector,
+};
+
+use crate::state_util::{check_type, state_tags, stress_form_str};
 
 const N_NODES: usize = 4;
 const N_GP: usize = 4;
@@ -560,6 +564,56 @@ impl Element for FourNodeQuad {
 
     fn clone_box(&self) -> Box<dyn Element> {
         Box::new(self.clone())
+    }
+
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        let mats = self
+            .materials
+            .iter()
+            .map(|m| m.snapshot())
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(StateValue::obj(vec![
+            ("type", StateValue::str("FourNodeQuad")),
+            ("tag", StateValue::int(self.tag as i64)),
+            ("nodes", state_tags(&self.nodes)),
+            ("thickness", StateValue::num(self.thickness)),
+            ("form", StateValue::str(stress_form_str(self.form))),
+            ("materials", StateValue::arr(mats)),
+            (
+                "state",
+                StateValue::obj(vec![
+                    ("strain", StateValue::f64s(&self.strain)),
+                    ("stress", StateValue::f64s(&self.stress)),
+                    ("resisting", StateValue::f64s(&self.resisting)),
+                    ("cStrain", StateValue::f64s(&self.c_strain)),
+                    ("cStress", StateValue::f64s(&self.c_stress)),
+                    ("cResisting", StateValue::f64s(&self.c_resisting)),
+                ]),
+            ),
+        ]))
+    }
+
+    fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        let mats = snapshot.req_arr("materials")?;
+        if mats.len() != self.materials.len() {
+            return Err(FeaError::bad_args(format!(
+                "FourNodeQuad snapshot: material count {} does not match element ({})",
+                mats.len(),
+                self.materials.len()
+            )));
+        }
+        for (i, (m, snap)) in self.materials.iter_mut().zip(mats.iter()).enumerate() {
+            check_type(snap, m.type_name(), &format!("FourNodeQuad material {i}"))?;
+            m.restore_state(snap)?;
+        }
+        let st = snapshot.req_obj("state")?;
+        self.strain = st.req_f64_vec("strain")?;
+        self.stress = st.req_f64_vec("stress")?;
+        self.resisting = st.req_f64_vec("resisting")?;
+        self.c_strain = st.req_f64_vec("cStrain")?;
+        self.c_stress = st.req_f64_vec("cStress")?;
+        self.c_resisting = st.req_f64_vec("cResisting")?;
+        Ok(())
     }
 }
 

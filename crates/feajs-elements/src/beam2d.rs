@@ -12,7 +12,9 @@
 //! - 基本系统：`q = [δ, θ_i', θ_j']`（`δ = u_j' − u_i'`，`ψ = (v_j' − v_i')/L`，`θ' = θ − ψ`）
 //!   `Q = [N, M_i, M_j] = k_b q`
 
-use feajs_core::{ElemCtx, Element, FeaError, Matrix, Tag, Vector};
+use feajs_core::{ElemCtx, Element, FeaError, Matrix, StateValue, Tag, Vector};
+
+use crate::state_util::read_fixed;
 
 const NDOF: usize = 6;
 
@@ -472,6 +474,65 @@ impl Element for ElasticBeamColumn2D {
 
     fn clone_box(&self) -> Box<dyn Element> {
         Box::new(self.clone())
+    }
+
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        Ok(StateValue::obj(vec![
+            ("type", StateValue::str("ElasticBeamColumn2D")),
+            ("tag", StateValue::int(self.tag as i64)),
+            ("i", StateValue::int(self.i as i64)),
+            ("j", StateValue::int(self.j as i64)),
+            ("A", StateValue::num(self.a)),
+            ("E", StateValue::num(self.e)),
+            ("I", StateValue::num(self.iz)),
+            ("pdelta", StateValue::bool(self.pdelta)),
+            ("rho", StateValue::num(self.rho)),
+            ("consistent", StateValue::bool(self.consistent)),
+            (
+                "state",
+                StateValue::obj(vec![
+                    ("length", StateValue::num(self.length)),
+                    ("dirC", StateValue::num(self.dir_c)),
+                    ("dirS", StateValue::num(self.dir_s)),
+                    (
+                        "basicDeformation",
+                        StateValue::f64s(&self.basic_deformation),
+                    ),
+                    ("basicForce", StateValue::f64s(&self.basic_force)),
+                    ("forceGlobal", StateValue::f64s(&self.force_global)),
+                    (
+                        "cBasicDeformation",
+                        StateValue::f64s(&self.c_basic_deformation),
+                    ),
+                    ("cBasicForce", StateValue::f64s(&self.c_basic_force)),
+                    ("cForceGlobal", StateValue::f64s(&self.c_force_global)),
+                ]),
+            ),
+        ]))
+    }
+
+    fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        let st = snapshot.req_obj("state")?;
+        self.length = st.req_f64("length")?;
+        self.dir_c = st.req_f64("dirC")?;
+        self.dir_s = st.req_f64("dirS")?;
+        self.basic_deformation = read_fixed::<3>(
+            st.req("basicDeformation")?,
+            "ElasticBeamColumn2D basicDeformation",
+        )?;
+        self.basic_force =
+            read_fixed::<3>(st.req("basicForce")?, "ElasticBeamColumn2D basicForce")?;
+        self.force_global =
+            read_fixed::<NDOF>(st.req("forceGlobal")?, "ElasticBeamColumn2D forceGlobal")?;
+        self.c_basic_deformation = read_fixed::<3>(
+            st.req("cBasicDeformation")?,
+            "ElasticBeamColumn2D cBasicDeformation",
+        )?;
+        self.c_basic_force =
+            read_fixed::<3>(st.req("cBasicForce")?, "ElasticBeamColumn2D cBasicForce")?;
+        self.c_force_global =
+            read_fixed::<NDOF>(st.req("cForceGlobal")?, "ElasticBeamColumn2D cForceGlobal")?;
+        Ok(())
     }
 }
 

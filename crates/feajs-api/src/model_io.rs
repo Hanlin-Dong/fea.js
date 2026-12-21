@@ -1,0 +1,1153 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! 模型 JSON 与二进制快照（M6.5）：`Session::to_json_string/from_json_str`、
+//! `Session::to_binary/from_binary`、`Session::save_binary/load_binary`（原生文件便捷方法）。
+//!
+//! ## JSON schema（`version = 1`）
+//! ```json
+//! {
+//!   "version": 1, "ndm": 2, "ndf": 3, "time": 1.0, "nextElemTag": 3, "stamp": 12,
+//!   "nodes": [{ "tag": 1, "coords": [...], "mass": [...], "fixed": [...],
+//!               "disp": [...], "dispCommit": [...], "reaction": [...],
+//!               "vel": [...], "velCommit": [...], "accel": [...], "accelCommit": [...] }],
+//!   "elements": [{ "type": "Truss", "tag": 1, "i": 1, "j": 2, "A": 1.0, "rho": 0.0,
+//!                  "consistent": false, "material": {...}, "state": {...} }],
+//!   "diaphragms": [{ "axis": 2, "master": 1, "slaves": [2, 3] }],
+//!   "patterns": [{ "loadFactor": 1.0, "series": { "type": "Linear", "factor": 1.0 },
+//!                  "loads": [{ "node": 2, "values": [1.0, 0.0, 0.0] }], "frozen": null }],
+//!   "rayleigh": { "alphaM": 0.0, "betaK": 0.0, "betaKinit": 0.0, "betaKcomm": 0.0 },
+//!   "rayleighK0": null, "rayleighKc": null,
+//!   "trbdf2": { "valid": false, "parity": 0, "dt": 0.0, "prevU": [], "prevV": [] }
+//! }
+//! ```
+//! 节点按 tag 升序、单元按 tag 升序；对象字段顺序由本模块固定（输出稳定、可 diff）。
+//!
+//! ## 二进制快照
+//! 帧格式见 [`feajs_io::snapshot`]（魔数 `FEAJSNAP`、版本 1、头 48 B、
+//! 逐对象记录 `(type_name, tag, state_bytes)`、FNV-1a-32 校验和；全部 LE）。
+//! 记录顺序：`Node`（tag 升序）→ 各内置单元（类型名 = `Element::type_name()`，tag 升序）→
+//! `Diaphragm`（序号）→ `PlainPattern`（序号）→ `Session`（tag 0，含 rayleigh/k0/kc/trbdf2）。
+//!
+//! ## 支持矩阵（version 1）
+//! - 节点全部字段（coords/mass/fixed/disp/dispCommit/reaction/vel/accel/velCommit/accelCommit）；
+//! - 单轴材料 6 种：`Elastic` `ElasticPP` `Steel01` `Steel02` `Concrete01` `Concrete02`
+//!   （参数 + committed + trial 全部内部字段）；
+//! - 连续体材料：`ElasticIsotropic`；截面：`FiberSection2D`（相对形心纤维 + 全部材料状态 +
+//!   trial/commit 变形/力/切线）、`ElasticMembranePlateSection`（壳单元内嵌）；
+//! - 单元 12 种：`Truss` `ElasticBeamColumn2D` `ElasticBeamColumn3D` `DispBeamColumn2D`
+//!   `ForceBeamColumn2D` `ZeroLengthSection` `FourNodeQuad` `Tri31` `SSPquad` `Brick` `SSPbrick` `ShellMITC4`；
+//! - 模式：`PlainPattern`（`Linear`/`Constant`/`Path`/`Trig` 时间序列、全部节点荷载条目、`frozen`）；
+//! - 隔板 `Domain.diaphragms`、`time`、`next_elem_tag`、`Domain.stamp`、Rayleigh 4 系数、
+//!   `rayleigh_k0/kc` 切线缓存、`Trbdf2State`（奇偶/`dt`/`prev_u`/`prev_v`）。
+//!
+//! ## 明确不支持（报错而非静默丢弃）
+//! - `recorders` / `envelopes` / `uniform_excitations` 非空 → `unimplemented`（"cannot serialize …"）；
+//! - 插件 / JS class / 自定义材料、单元、截面（未覆盖 `snapshot`）→ `unimplemented`，消息含 `type_name`；
+//! - 恢复时未知 `type_name` → `badArgs`，消息含该名称与支持名单；
+//! - 求解器/分析设置（`analysis(...)` 的算法/积分器/步长）属于脚本层，不保存：恢复后重新配置并 `run`。
+//! - 跨版本兼容仅 `version = 1`。
+
+use std::path::Path as FsPath;
+
+use feajs_core::{
+    Constant, Element, FeaError, Linear, NDMaterial, Node, Path as CorePath, Section2D, StateValue,
+    StressForm, Tag, TimeSeries, Trig, UniaxialMaterial,
+};
+use feajs_elements::{
+    Brick, DispBeamColumn2D, ElasticBeamColumn2D, ElasticBeamColumn3D, ElasticMembranePlateSection,
+    ForceBeamColumn2D, FourNodeQuad, IntegrationRule, Linear3D, ShellMitc4, SspBrick, SspQuad,
+    Tri31, Truss, ZeroLengthSection,
+};
+use feajs_io::{
+    decode_snapshot, encode_snapshot, parse_json, to_json_pretty, SnapshotHeader, SnapshotRecord,
+};
+use feajs_materials::{
+    Concrete01, Concrete02, Elastic, ElasticIsotropic, ElasticPP, FiberSection2D, Steel01, Steel02,
+};
+
+use crate::session::{NodalLoad, PlainPattern, Session};
+use crate::{Rayleigh, Trbdf2State};
+
+/// 模型 JSON `version`（当前唯一支持值）。
+pub const MODEL_JSON_VERSION: u32 = 1;
+
+/// 内置单轴材料类型名（恢复路由表）。
+pub const UNIAXIAL_TYPE_NAMES: &[&str] = &[
+    "Elastic",
+    "ElasticPP",
+    "Steel01",
+    "Steel02",
+    "Concrete01",
+    "Concrete02",
+];
+/// 内置连续体材料类型名（恢复路由表）。
+pub const ND_TYPE_NAMES: &[&str] = &["ElasticIsotropic"];
+/// 内置截面类型名（恢复路由表）。
+pub const SECTION_TYPE_NAMES: &[&str] = &["FiberSection2D"];
+/// 内置单元类型名（恢复路由表；与 `Element::type_name()` 一致）。
+pub const ELEMENT_TYPE_NAMES: &[&str] = &[
+    "Truss",
+    "ElasticBeamColumn2D",
+    "ElasticBeamColumn3D",
+    "DispBeamColumn2D",
+    "ForceBeamColumn2D",
+    "ZeroLengthSection",
+    "FourNodeQuad",
+    "Tri31",
+    "SSPquad",
+    "Brick",
+    "SSPbrick",
+    "ShellMITC4",
+];
+/// 内置时间序列类型名。
+pub const SERIES_TYPE_NAMES: &[&str] = &["Linear", "Constant", "Path", "Trig"];
+
+// ---------------------------------------------------------------------------
+// StateValue 小工具
+// ---------------------------------------------------------------------------
+
+fn bools_state(values: &[bool]) -> StateValue {
+    StateValue::Arr(values.iter().map(|&b| StateValue::Bool(b)).collect())
+}
+
+fn tags_state(values: &[Tag]) -> StateValue {
+    StateValue::Arr(values.iter().map(|&t| StateValue::Int(t as i64)).collect())
+}
+
+fn check_len(ctx: &str, field: &str, got: usize, want: usize) -> Result<(), FeaError> {
+    if got == want {
+        Ok(())
+    } else {
+        Err(FeaError::bad_args(format!(
+            "{ctx}: field {field:?} has {got} entries, expected {want}"
+        )))
+    }
+}
+
+fn read_fixed<const N: usize>(v: &StateValue, what: &str) -> Result<[f64; N], FeaError> {
+    let values = v.to_f64_vec(what)?;
+    values.try_into().map_err(|values: Vec<f64>| {
+        FeaError::bad_args(format!(
+            "{what}: expected {N} entries, got {}",
+            values.len()
+        ))
+    })
+}
+
+fn read_tags<const N: usize>(v: &StateValue, what: &str) -> Result<[Tag; N], FeaError> {
+    let tags = v.to_tag_vec(what)?;
+    tags.try_into().map_err(|tags: Vec<Tag>| {
+        FeaError::bad_args(format!(
+            "{what}: expected {N} node tags, got {}",
+            tags.len()
+        ))
+    })
+}
+
+fn option_f64_state(v: Option<f64>) -> StateValue {
+    match v {
+        Some(x) => StateValue::Num(x),
+        None => StateValue::Null,
+    }
+}
+
+fn option_f64_from_state(v: &StateValue, what: &str) -> Result<Option<f64>, FeaError> {
+    match v {
+        StateValue::Null => Ok(None),
+        StateValue::Num(_) | StateValue::Int(_) => Ok(Some(v.to_f64(what)?)),
+        other => Err(FeaError::bad_args(format!(
+            "{what}: expected null or number, got {}",
+            other.kind()
+        ))),
+    }
+}
+
+/// 矩阵稀疏三元组（Rayleigh `K_0` / `K_c` 缓存）。
+type Trip = Vec<(usize, usize, f64)>;
+
+fn trip_option_state(v: Option<&Trip>) -> StateValue {
+    match v {
+        None => StateValue::Null,
+        Some(trip) => StateValue::Arr(
+            trip.iter()
+                .map(|&(r, c, val)| {
+                    StateValue::Arr(vec![
+                        StateValue::Int(r as i64),
+                        StateValue::Int(c as i64),
+                        StateValue::Num(val),
+                    ])
+                })
+                .collect(),
+        ),
+    }
+}
+
+fn trip_option_from_state(v: &StateValue, what: &str) -> Result<Option<Trip>, FeaError> {
+    match v {
+        StateValue::Null => Ok(None),
+        StateValue::Arr(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for (i, item) in items.iter().enumerate() {
+                let row = item.as_arr(&format!("{what}[{i}]"))?;
+                check_len(&format!("{what}[{i}]"), "triplet", row.len(), 3)?;
+                let r = row[0].to_usize(&format!("{what}[{i}][0]"))?;
+                let c = row[1].to_usize(&format!("{what}[{i}][1]"))?;
+                let val = row[2].to_f64(&format!("{what}[{i}][2]"))?;
+                out.push((r, c, val));
+            }
+            Ok(Some(out))
+        }
+        other => Err(FeaError::bad_args(format!(
+            "{what}: expected null or an array of [row, col, value], got {}",
+            other.kind()
+        ))),
+    }
+}
+
+fn rayleigh_state(r: &Rayleigh) -> StateValue {
+    StateValue::obj(vec![
+        ("alphaM", StateValue::num(r.alpha_m)),
+        ("betaK", StateValue::num(r.beta_k)),
+        ("betaKinit", StateValue::num(r.beta_k_init)),
+        ("betaKcomm", StateValue::num(r.beta_k_comm)),
+    ])
+}
+
+fn rayleigh_from_state(v: &StateValue) -> Result<Rayleigh, FeaError> {
+    v.as_obj("rayleigh")?;
+    Rayleigh::new(
+        v.req_f64("alphaM")?,
+        v.req_f64("betaK")?,
+        v.req_f64("betaKinit")?,
+        v.req_f64("betaKcomm")?,
+    )
+}
+
+fn trbdf2_state(t: &Trbdf2State) -> StateValue {
+    StateValue::obj(vec![
+        ("valid", StateValue::bool(t.valid)),
+        ("parity", StateValue::int(t.parity as i64)),
+        ("dt", StateValue::num(t.dt)),
+        ("prevU", StateValue::f64s(&t.prev_u)),
+        ("prevV", StateValue::f64s(&t.prev_v)),
+    ])
+}
+
+fn trbdf2_from_state(v: &StateValue) -> Result<Trbdf2State, FeaError> {
+    v.as_obj("trbdf2")?;
+    let valid = v.req_bool("valid")?;
+    let parity = v.req_u8("parity")?;
+    if parity > 1 {
+        return Err(FeaError::bad_args(format!(
+            "trbdf2 snapshot: parity must be 0 or 1, got {parity}"
+        )));
+    }
+    let dt = v.req_f64("dt")?;
+    let prev_u = v.req_f64_vec("prevU")?;
+    let prev_v = v.req_f64_vec("prevV")?;
+    Ok(Trbdf2State {
+        prev_u,
+        prev_v,
+        parity,
+        dt,
+        valid,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 节点
+// ---------------------------------------------------------------------------
+
+fn node_state(n: &Node) -> StateValue {
+    StateValue::obj(vec![
+        ("tag", StateValue::int(n.tag as i64)),
+        ("coords", StateValue::f64s(&n.coords)),
+        ("mass", StateValue::f64s(&n.mass)),
+        ("fixed", bools_state(&n.fixed)),
+        ("disp", StateValue::f64s(&n.disp)),
+        ("dispCommit", StateValue::f64s(&n.disp_commit)),
+        ("reaction", StateValue::f64s(&n.reaction)),
+        ("vel", StateValue::f64s(&n.vel)),
+        ("velCommit", StateValue::f64s(&n.vel_commit)),
+        ("accel", StateValue::f64s(&n.accel)),
+        ("accelCommit", StateValue::f64s(&n.accel_commit)),
+    ])
+}
+
+fn node_from_state(v: &StateValue, ndm: usize, ndf: usize) -> Result<Node, FeaError> {
+    v.as_obj("node")?;
+    let tag = v.req_i32("tag")?;
+    let ctx = format!("node {tag}");
+    let coords = v.req_f64_vec("coords")?;
+    check_len(&ctx, "coords", coords.len(), ndm)?;
+    let mass = v.req_f64_vec("mass")?;
+    check_len(&ctx, "mass", mass.len(), ndf)?;
+    if let Some((i, &m)) = mass.iter().enumerate().find(|(_, m)| **m < 0.0) {
+        return Err(FeaError::bad_args(format!(
+            "{ctx}: mass[{i}] must be >= 0, got {m}"
+        )));
+    }
+    let fixed = v.req_bool_vec("fixed")?;
+    check_len(&ctx, "fixed", fixed.len(), ndf)?;
+    let disp = v.req_f64_vec("disp")?;
+    check_len(&ctx, "disp", disp.len(), ndf)?;
+    let disp_commit = v.req_f64_vec("dispCommit")?;
+    check_len(&ctx, "dispCommit", disp_commit.len(), ndf)?;
+    let reaction = v.req_f64_vec("reaction")?;
+    check_len(&ctx, "reaction", reaction.len(), ndf)?;
+    let vel = v.req_f64_vec("vel")?;
+    check_len(&ctx, "vel", vel.len(), ndf)?;
+    let vel_commit = v.req_f64_vec("velCommit")?;
+    check_len(&ctx, "velCommit", vel_commit.len(), ndf)?;
+    let accel = v.req_f64_vec("accel")?;
+    check_len(&ctx, "accel", accel.len(), ndf)?;
+    let accel_commit = v.req_f64_vec("accelCommit")?;
+    check_len(&ctx, "accelCommit", accel_commit.len(), ndf)?;
+    let mut node = Node::new(tag, coords, ndf);
+    node.mass = mass;
+    node.fixed = fixed;
+    node.disp = disp;
+    node.disp_commit = disp_commit;
+    node.reaction = reaction;
+    node.vel = vel;
+    node.vel_commit = vel_commit;
+    node.accel = accel;
+    node.accel_commit = accel_commit;
+    Ok(node)
+}
+
+fn diaphragm_state(d: &feajs_core::Diaphragm) -> StateValue {
+    StateValue::obj(vec![
+        ("axis", StateValue::uint(d.axis)),
+        ("master", StateValue::int(d.master as i64)),
+        ("slaves", tags_state(&d.slaves)),
+    ])
+}
+
+// ---------------------------------------------------------------------------
+// 模式 / 时间序列
+// ---------------------------------------------------------------------------
+
+fn pattern_state(p: &PlainPattern) -> Result<StateValue, FeaError> {
+    let loads = p
+        .loads
+        .iter()
+        .map(|l| {
+            StateValue::obj(vec![
+                ("node", StateValue::int(l.node as i64)),
+                ("values", StateValue::f64s(&l.values)),
+            ])
+        })
+        .collect();
+    Ok(StateValue::obj(vec![
+        ("loadFactor", StateValue::num(p.load_factor)),
+        ("series", p.series.snapshot()?),
+        ("loads", StateValue::Arr(loads)),
+        ("frozen", option_f64_state(p.frozen)),
+    ]))
+}
+
+fn time_series_from_state(v: &StateValue) -> Result<Box<dyn TimeSeries>, FeaError> {
+    v.as_obj("series")?;
+    let ty = v.req_str("type")?;
+    let ts: Box<dyn TimeSeries> = match ty {
+        "Linear" => Box::new(Linear::new(v.req_f64("factor")?)),
+        "Constant" => Box::new(Constant::new(v.req_f64("factor")?)),
+        "Path" => Box::new(CorePath::new(
+            v.req_f64("dt")?,
+            v.req_f64_vec("values")?,
+            v.req_f64("factor")?,
+            v.req_f64("startTime")?,
+            v.req_bool("useLast")?,
+        )?),
+        "Trig" => Box::new(Trig::new(
+            v.req_f64("tStart")?,
+            v.req_f64("tEnd")?,
+            v.req_f64("period")?,
+            v.req_f64("factor")?,
+            v.req_f64("shift")?,
+            v.req_f64("zeroShift")?,
+        )?),
+        other => {
+            return Err(FeaError::bad_args(format!(
+                "unknown type_name {other:?} in time series snapshot (supported: {})",
+                SERIES_TYPE_NAMES.join(", ")
+            )))
+        }
+    };
+    Ok(ts)
+}
+
+fn pattern_from_state(v: &StateValue, ndf: usize) -> Result<PlainPattern, FeaError> {
+    v.as_obj("pattern")?;
+    let load_factor = v.req_f64("loadFactor")?;
+    let series = time_series_from_state(v.req("series")?)?;
+    let frozen = option_f64_from_state(v.req("frozen")?, "pattern frozen")?;
+    let mut loads = Vec::new();
+    for (i, item) in v.req_arr("loads")?.iter().enumerate() {
+        let node = item.req_i32("node")?;
+        let values = item.req_f64_vec("values")?;
+        check_len(&format!("pattern load {i}"), "values", values.len(), ndf)?;
+        loads.push(NodalLoad { node, values });
+    }
+    Ok(PlainPattern {
+        load_factor,
+        series,
+        loads,
+        frozen,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 材料 / 截面（type_name 路由表）
+// ---------------------------------------------------------------------------
+
+fn stress_form_from_str(s: &str, what: &str) -> Result<StressForm, FeaError> {
+    match s {
+        "PlaneStress" => Ok(StressForm::PlaneStress),
+        "PlaneStrain" => Ok(StressForm::PlaneStrain),
+        "ThreeD" => Ok(StressForm::ThreeD),
+        other => Err(FeaError::bad_args(format!(
+            "{what}: unknown stress form {other:?} (expected PlaneStress/PlaneStrain/ThreeD)"
+        ))),
+    }
+}
+
+/// 由快照构造内置单轴材料（`type_name` 路由：`UNIAXIAL_TYPE_NAMES`）并回填状态。
+pub fn uniaxial_from_state(v: &StateValue) -> Result<Box<dyn UniaxialMaterial>, FeaError> {
+    v.as_obj("uniaxial material")?;
+    let ty = v.req_str("type")?;
+    let mut mat: Box<dyn UniaxialMaterial> = match ty {
+        "Elastic" => Box::new(Elastic::new(v.req_f64("E")?)?),
+        "ElasticPP" => Box::new(ElasticPP::new(
+            v.req_f64("E")?,
+            v.req_f64("epsyP")?,
+            v.req_f64("epsyN")?,
+            v.req_f64("eps0")?,
+        )?),
+        "Steel01" => Box::new(Steel01::new(
+            v.req_f64("Fy")?,
+            v.req_f64("E")?,
+            v.req_f64("b")?,
+        )?),
+        "Steel02" => Box::new(Steel02::new(
+            v.req_f64("Fy")?,
+            v.req_f64("E")?,
+            v.req_f64("b")?,
+            v.req_f64("R0")?,
+            v.req_f64("cR1")?,
+            v.req_f64("cR2")?,
+        )?),
+        "Concrete01" => Box::new(Concrete01::new(
+            v.req_f64("fpc")?,
+            v.req_f64("epsc0")?,
+            v.req_f64("fpcu")?,
+            v.req_f64("epsU")?,
+        )?),
+        "Concrete02" => Box::new(Concrete02::new(
+            v.req_f64("fpc")?,
+            v.req_f64("epsc0")?,
+            v.req_f64("fpcu")?,
+            v.req_f64("epsU")?,
+            v.req_f64("lambda")?,
+            v.req_f64("ft")?,
+            v.req_f64("Ets")?,
+        )?),
+        other => {
+            return Err(FeaError::bad_args(format!(
+                "unknown type_name {other:?} in uniaxial material snapshot (supported: {}; \
+                 custom/plugin/JS materials have no state protocol)",
+                UNIAXIAL_TYPE_NAMES.join(", ")
+            )))
+        }
+    };
+    mat.restore_state(v)?;
+    Ok(mat)
+}
+
+/// 由快照构造内置连续体材料（`type_name` 路由：`ND_TYPE_NAMES`）并回填状态。
+pub fn nd_from_state(v: &StateValue) -> Result<Box<dyn NDMaterial>, FeaError> {
+    v.as_obj("ND material")?;
+    let ty = v.req_str("type")?;
+    let mut mat: Box<dyn NDMaterial> = match ty {
+        "ElasticIsotropic" => {
+            let form = stress_form_from_str(v.req_str("form")?, "ElasticIsotropic form")?;
+            Box::new(ElasticIsotropic::with_form(
+                v.req_f64("E")?,
+                v.req_f64("nu")?,
+                form,
+            )?)
+        }
+        other => {
+            return Err(FeaError::bad_args(format!(
+                "unknown type_name {other:?} in NDMaterial snapshot (supported: {}; \
+                 custom/plugin/JS materials have no state protocol)",
+                ND_TYPE_NAMES.join(", ")
+            )))
+        }
+    };
+    mat.restore_state(v)?;
+    Ok(mat)
+}
+
+/// 由快照构造内置 2D 截面（`type_name` 路由：`SECTION_TYPE_NAMES`）并回填状态。
+pub fn section_from_state(v: &StateValue) -> Result<Box<dyn Section2D>, FeaError> {
+    v.as_obj("section")?;
+    let ty = v.req_str("type")?;
+    match ty {
+        "FiberSection2D" => {
+            let mut inputs = Vec::new();
+            for (i, f) in v.req_arr("fibers")?.iter().enumerate() {
+                f.as_obj(&format!("FiberSection2D fiber {i}"))?;
+                let y_rel = f.req_f64("yRel")?;
+                let area = f.req_f64("area")?;
+                let mat = uniaxial_from_state(f.req_obj("material")?)?;
+                inputs.push((y_rel, 0.0, area, mat));
+            }
+            let mut sec = FiberSection2D::from_relative_fibers(inputs)?;
+            sec.restore_state(v)?;
+            Ok(Box::new(sec))
+        }
+        other => Err(FeaError::bad_args(format!(
+            "unknown type_name {other:?} in section snapshot (supported: {})",
+            SECTION_TYPE_NAMES.join(", ")
+        ))),
+    }
+}
+
+fn plate_section_from_state(v: &StateValue) -> Result<ElasticMembranePlateSection, FeaError> {
+    v.as_obj("plate section")?;
+    let ty = v.req_str("type")?;
+    if ty != "ElasticMembranePlateSection" {
+        return Err(FeaError::bad_args(format!(
+            "unknown type_name {ty:?} in plate section snapshot \
+             (supported: ElasticMembranePlateSection)"
+        )));
+    }
+    ElasticMembranePlateSection::new(v.req_f64("E")?, v.req_f64("nu")?, v.req_f64("h")?)
+}
+
+fn integration_from_state(v: &StateValue) -> Result<IntegrationRule, FeaError> {
+    v.as_obj("integration")?;
+    let ty = v.req_str("type")?;
+    let points = v.req_usize("points")?;
+    match ty {
+        "Legendre" => Ok(IntegrationRule::Legendre { points }),
+        "Lobatto" => Ok(IntegrationRule::Lobatto { points }),
+        other => Err(FeaError::bad_args(format!(
+            "unknown integration type {other:?} (supported: Legendre, Lobatto)"
+        ))),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 单元（12 种内置；type_name 路由）
+// ---------------------------------------------------------------------------
+
+/// 由快照构造内置单元（`type_name` 路由：`ELEMENT_TYPE_NAMES`，含子材料/截面）并回填状态。
+pub fn element_from_state(
+    v: &StateValue,
+    ndm: usize,
+    ndf: usize,
+) -> Result<Box<dyn Element>, FeaError> {
+    v.as_obj("element")?;
+    let ty = v.req_str("type")?;
+    let tag = v.req_i32("tag")?;
+    let require_model = |ok: bool, name: &str, need: &str| -> Result<(), FeaError> {
+        if ok {
+            Ok(())
+        } else {
+            Err(FeaError::bad_args(format!(
+                "{name} snapshot requires {need} (model has ndm={ndm}, ndf={ndf})"
+            )))
+        }
+    };
+    let el: Box<dyn Element> = match ty {
+        "Truss" => {
+            let i = v.req_i32("i")?;
+            let j = v.req_i32("j")?;
+            let a = v.req_f64("A")?;
+            let material = uniaxial_from_state(v.req_obj("material")?)?;
+            let mut el = Truss::new(tag, i, j, a, ndm, ndf, material)?
+                .with_mass(v.req_f64("rho")?, v.req_bool("consistent")?)?;
+            el.restore_state(v)?;
+            Box::new(el)
+        }
+        "ElasticBeamColumn2D" => {
+            require_model(ndm == 2 && ndf == 3, ty, "ndm=2, ndf=3")?;
+            let mut el = ElasticBeamColumn2D::new(
+                tag,
+                v.req_i32("i")?,
+                v.req_i32("j")?,
+                v.req_f64("A")?,
+                v.req_f64("E")?,
+                v.req_f64("I")?,
+            )?
+            .with_pdelta(v.req_bool("pdelta")?)
+            .with_mass(v.req_f64("rho")?, v.req_bool("consistent")?)?;
+            el.restore_state(v)?;
+            Box::new(el)
+        }
+        "ElasticBeamColumn3D" => {
+            require_model(ndm == 3 && ndf == 6, ty, "ndm=3, ndf=6")?;
+            let vecxz = read_fixed::<3>(v.req("vecXZ")?, "ElasticBeamColumn3D vecXZ")?;
+            let transf = Linear3D::new(vecxz)?;
+            let mut el = ElasticBeamColumn3D::new(
+                tag,
+                v.req_i32("i")?,
+                v.req_i32("j")?,
+                v.req_f64("A")?,
+                v.req_f64("E")?,
+                v.req_f64("G")?,
+                v.req_f64("J")?,
+                v.req_f64("Iy")?,
+                v.req_f64("Iz")?,
+                transf,
+            )?
+            .with_mass(v.req_f64("rho")?, v.req_bool("consistent")?)?;
+            el.restore_state(v)?;
+            Box::new(el)
+        }
+        "DispBeamColumn2D" => {
+            require_model(ndm == 2 && ndf == 3, ty, "ndm=2, ndf=3")?;
+            let rule = integration_from_state(v.req("integration")?)?;
+            let secs = v.req_arr("sections")?;
+            if secs.is_empty() {
+                return Err(FeaError::bad_args(
+                    "DispBeamColumn2D snapshot: sections must not be empty",
+                ));
+            }
+            let proto = section_from_state(&secs[0])?;
+            let mut el = DispBeamColumn2D::new(tag, v.req_i32("i")?, v.req_i32("j")?, proto, rule)?
+                .with_pdelta(v.req_bool("pdelta")?)
+                .with_mass(v.req_f64("rho")?, v.req_bool("consistent")?)?;
+            el.restore_state(v)?;
+            Box::new(el)
+        }
+        "ForceBeamColumn2D" => {
+            require_model(ndm == 2 && ndf == 3, ty, "ndm=2, ndf=3")?;
+            let rule = integration_from_state(v.req("integration")?)?;
+            let secs = v.req_arr("sections")?;
+            if secs.is_empty() {
+                return Err(FeaError::bad_args(
+                    "ForceBeamColumn2D snapshot: sections must not be empty",
+                ));
+            }
+            let proto = section_from_state(&secs[0])?;
+            let mut el =
+                ForceBeamColumn2D::new(tag, v.req_i32("i")?, v.req_i32("j")?, proto, rule)?
+                    .with_pdelta(v.req_bool("pdelta")?)
+                    .with_mass(v.req_f64("rho")?, v.req_bool("consistent")?)?;
+            el.restore_state(v)?;
+            Box::new(el)
+        }
+        "ZeroLengthSection" => {
+            require_model(ndm == 2 && ndf == 3, ty, "ndm=2, ndf=3")?;
+            let sec = section_from_state(v.req_obj("section")?)?;
+            let mut el = ZeroLengthSection::new(tag, v.req_i32("i")?, v.req_i32("j")?, sec)?;
+            el.restore_state(v)?;
+            Box::new(el)
+        }
+        "FourNodeQuad" => {
+            require_model(
+                ndm == 2 && (2..=6).contains(&ndf),
+                ty,
+                "ndm=2, ndf in 2..=6",
+            )?;
+            let nodes = read_tags::<4>(v.req("nodes")?, "FourNodeQuad nodes")?;
+            let thickness = v.req_f64("thickness")?;
+            let form = stress_form_from_str(v.req_str("form")?, "FourNodeQuad form")?;
+            let mats = v.req_arr("materials")?;
+            check_len("FourNodeQuad", "materials", mats.len(), 4)?;
+            let material = nd_from_state(&mats[0])?;
+            let mut el = FourNodeQuad::new(tag, nodes, thickness, form, material, ndm, ndf)?;
+            el.restore_state(v)?;
+            Box::new(el)
+        }
+        "Tri31" => {
+            require_model(
+                ndm == 2 && (2..=6).contains(&ndf),
+                ty,
+                "ndm=2, ndf in 2..=6",
+            )?;
+            let nodes = read_tags::<3>(v.req("nodes")?, "Tri31 nodes")?;
+            let thickness = v.req_f64("thickness")?;
+            let form = stress_form_from_str(v.req_str("form")?, "Tri31 form")?;
+            let material = nd_from_state(v.req_obj("material")?)?;
+            let mut el = Tri31::new(tag, nodes, thickness, form, material, ndm, ndf)?;
+            el.restore_state(v)?;
+            Box::new(el)
+        }
+        "SSPquad" => {
+            require_model(
+                ndm == 2 && (2..=6).contains(&ndf),
+                ty,
+                "ndm=2, ndf in 2..=6",
+            )?;
+            let nodes = read_tags::<4>(v.req("nodes")?, "SSPquad nodes")?;
+            let thickness = v.req_f64("thickness")?;
+            let form = stress_form_from_str(v.req_str("form")?, "SSPquad form")?;
+            let material = nd_from_state(v.req_obj("material")?)?;
+            let mut el = SspQuad::new(tag, nodes, thickness, form, material, ndm, ndf)?;
+            el.restore_state(v)?;
+            Box::new(el)
+        }
+        "Brick" => {
+            require_model(
+                ndm == 3 && (3..=6).contains(&ndf),
+                ty,
+                "ndm=3, ndf in 3..=6",
+            )?;
+            let nodes = read_tags::<8>(v.req("nodes")?, "Brick nodes")?;
+            let mats = v.req_arr("materials")?;
+            check_len("Brick", "materials", mats.len(), 8)?;
+            let material = nd_from_state(&mats[0])?;
+            let mut el = Brick::new(tag, nodes, material, ndm, ndf)?;
+            el.restore_state(v)?;
+            Box::new(el)
+        }
+        "SSPbrick" => {
+            require_model(
+                ndm == 3 && (3..=6).contains(&ndf),
+                ty,
+                "ndm=3, ndf in 3..=6",
+            )?;
+            let nodes = read_tags::<8>(v.req("nodes")?, "SSPbrick nodes")?;
+            let material = nd_from_state(v.req_obj("material")?)?;
+            let mut el = SspBrick::new(tag, nodes, material, ndm, ndf)?;
+            el.restore_state(v)?;
+            Box::new(el)
+        }
+        "ShellMITC4" => {
+            require_model(ndm == 3 && ndf == 6, ty, "ndm=3, ndf=6")?;
+            let nodes = read_tags::<4>(v.req("nodes")?, "ShellMITC4 nodes")?;
+            let section = plate_section_from_state(v.req_obj("section")?)?;
+            let mut el = ShellMitc4::new(tag, nodes, section, ndm, ndf)?;
+            el.restore_state(v)?;
+            Box::new(el)
+        }
+        other => {
+            return Err(FeaError::bad_args(format!(
+                "unknown type_name {other:?} in element snapshot (tag {tag}) (supported: {}; \
+                 custom/plugin/JS elements have no state protocol)",
+                ELEMENT_TYPE_NAMES.join(", ")
+            )))
+        }
+    };
+    Ok(el)
+}
+
+// ---------------------------------------------------------------------------
+// Session → StateValue / 二进制记录
+// ---------------------------------------------------------------------------
+
+fn check_serializable(s: &Session) -> Result<(), FeaError> {
+    if !s.recorders.is_empty() {
+        return Err(FeaError::Unimplemented(format!(
+            "cannot serialize session with {} recorder(s): recorders/envelopes are not supported by save/restore \
+             (remove them before snapshot)",
+            s.recorders.len()
+        )));
+    }
+    if !s.envelopes.is_empty() {
+        return Err(FeaError::Unimplemented(format!(
+            "cannot serialize session with {} envelope recorder(s): recorders/envelopes are not supported by save/restore \
+             (remove them before snapshot)",
+            s.envelopes.len()
+        )));
+    }
+    if !s.uniform_excitations.is_empty() {
+        return Err(FeaError::Unimplemented(format!(
+            "cannot serialize session with {} uniformExcitation pattern(s): uniformExcitation is not supported by save/restore \
+             (remove them before snapshot)",
+            s.uniform_excitations.len()
+        )));
+    }
+    Ok(())
+}
+
+fn session_extras_state(s: &Session) -> StateValue {
+    StateValue::obj(vec![
+        ("rayleigh", rayleigh_state(&s.rayleigh)),
+        ("rayleighK0", trip_option_state(s.rayleigh_k0.as_ref())),
+        ("rayleighKc", trip_option_state(s.rayleigh_kc.as_ref())),
+        ("trbdf2", trbdf2_state(&s.trbdf2)),
+    ])
+}
+
+fn session_to_state(s: &Session) -> Result<StateValue, FeaError> {
+    check_serializable(s)?;
+    let mut nodes = Vec::new();
+    for tag in s.domain.node_order() {
+        nodes.push(node_state(s.domain.node(tag)?));
+    }
+    let mut elements = Vec::new();
+    for el in s.domain.elements.values() {
+        elements.push(el.snapshot()?);
+    }
+    let diaphragms: Vec<StateValue> = s.domain.diaphragms.iter().map(diaphragm_state).collect();
+    let mut patterns = Vec::new();
+    for p in &s.patterns {
+        patterns.push(pattern_state(p)?);
+    }
+    let stamp = i64::try_from(s.domain.stamp).map_err(|_| {
+        FeaError::bad_args(format!(
+            "snapshot: stamp {} does not fit in i64",
+            s.domain.stamp
+        ))
+    })?;
+    Ok(StateValue::obj(vec![
+        ("version", StateValue::int(MODEL_JSON_VERSION as i64)),
+        ("ndm", StateValue::uint(s.domain.ndm)),
+        ("ndf", StateValue::uint(s.domain.ndf)),
+        ("time", StateValue::num(s.time)),
+        ("nextElemTag", StateValue::int(s.next_elem_tag as i64)),
+        ("stamp", StateValue::int(stamp)),
+        ("nodes", StateValue::Arr(nodes)),
+        ("elements", StateValue::Arr(elements)),
+        ("diaphragms", StateValue::Arr(diaphragms)),
+        ("patterns", StateValue::Arr(patterns)),
+        ("rayleigh", rayleigh_state(&s.rayleigh)),
+        ("rayleighK0", trip_option_state(s.rayleigh_k0.as_ref())),
+        ("rayleighKc", trip_option_state(s.rayleigh_kc.as_ref())),
+        ("trbdf2", trbdf2_state(&s.trbdf2)),
+    ]))
+}
+
+fn session_to_records(s: &Session) -> Result<(SnapshotHeader, Vec<SnapshotRecord>), FeaError> {
+    check_serializable(s)?;
+    let mut records = Vec::new();
+    for tag in s.domain.node_order() {
+        let node = s.domain.node(tag)?;
+        records.push(SnapshotRecord {
+            type_name: "Node".to_string(),
+            tag,
+            state: node_state(node),
+        });
+    }
+    for (&tag, el) in &s.domain.elements {
+        records.push(SnapshotRecord {
+            type_name: el.type_name().to_string(),
+            tag,
+            state: el.snapshot()?,
+        });
+    }
+    for (i, d) in s.domain.diaphragms.iter().enumerate() {
+        records.push(SnapshotRecord {
+            type_name: "Diaphragm".to_string(),
+            tag: i as Tag,
+            state: diaphragm_state(d),
+        });
+    }
+    for (i, p) in s.patterns.iter().enumerate() {
+        records.push(SnapshotRecord {
+            type_name: "PlainPattern".to_string(),
+            tag: i as Tag,
+            state: pattern_state(p)?,
+        });
+    }
+    records.push(SnapshotRecord {
+        type_name: "Session".to_string(),
+        tag: 0,
+        state: session_extras_state(s),
+    });
+    let header = SnapshotHeader {
+        version: feajs_io::SNAPSHOT_VERSION,
+        ndm: u32::try_from(s.domain.ndm).map_err(|_| FeaError::bad_args("ndm out of u32"))?,
+        ndf: u32::try_from(s.domain.ndf).map_err(|_| FeaError::bad_args("ndf out of u32"))?,
+        time: s.time,
+        next_elem_tag: s.next_elem_tag,
+        stamp: s.domain.stamp,
+    };
+    Ok((header, records))
+}
+
+// ---------------------------------------------------------------------------
+// StateValue / 记录 → Session
+// ---------------------------------------------------------------------------
+
+struct SessionParts<'a> {
+    node_states: Vec<(Tag, &'a StateValue)>,
+    element_states: Vec<(&'a str, Tag, &'a StateValue)>,
+    diaphragm_states: Vec<(Tag, &'a StateValue)>,
+    pattern_states: Vec<(Tag, &'a StateValue)>,
+}
+
+fn assemble_session(
+    ndm: usize,
+    ndf: usize,
+    time: f64,
+    next_elem_tag: Tag,
+    stamp: u64,
+    mut parts: SessionParts<'_>,
+    extras: &StateValue,
+) -> Result<Session, FeaError> {
+    let mut session = Session::new(ndm, ndf)?;
+
+    parts.node_states.sort_by_key(|(tag, _)| *tag);
+    for (i, (tag, sv)) in parts.node_states.iter().enumerate() {
+        if i > 0 && parts.node_states[i - 1].0 == *tag {
+            return Err(FeaError::bad_args(format!(
+                "snapshot: duplicate node tag {tag}"
+            )));
+        }
+        let node = node_from_state(sv, ndm, ndf)?;
+        if node.tag != *tag {
+            return Err(FeaError::bad_args(format!(
+                "snapshot: node record tag {tag} does not match payload tag {}",
+                node.tag
+            )));
+        }
+        session.domain.nodes.insert(*tag, node);
+    }
+
+    parts.element_states.sort_by_key(|(_, tag, _)| *tag);
+    for (i, (name, tag, sv)) in parts.element_states.iter().enumerate() {
+        if i > 0 && parts.element_states[i - 1].1 == *tag {
+            return Err(FeaError::bad_args(format!(
+                "snapshot: duplicate element tag {tag}"
+            )));
+        }
+        let payload_type = sv.req_str("type")?;
+        if payload_type != *name {
+            return Err(FeaError::bad_args(format!(
+                "snapshot: element record type_name {name:?} (tag {tag}) does not match payload type {payload_type:?}"
+            )));
+        }
+        let el = element_from_state(sv, ndm, ndf)?;
+        if el.tag() != *tag {
+            return Err(FeaError::bad_args(format!(
+                "snapshot: element record tag {tag} does not match element tag {}",
+                el.tag()
+            )));
+        }
+        for nt in el.node_tags() {
+            if !session.domain.nodes.contains_key(&nt) {
+                return Err(FeaError::NotFound {
+                    kind: "node",
+                    tag: nt,
+                });
+            }
+        }
+        session.domain.elements.insert(*tag, el);
+    }
+
+    parts.diaphragm_states.sort_by_key(|(tag, _)| *tag);
+    for (i, (tag, sv)) in parts.diaphragm_states.iter().enumerate() {
+        if *tag != i as Tag {
+            return Err(FeaError::bad_args(format!(
+                "snapshot: diaphragm record tag {tag} must equal its index {i}"
+            )));
+        }
+        sv.as_obj("diaphragm")?;
+        let axis = sv.req_usize("axis")?;
+        let master = sv.req_i32("master")?;
+        let slaves = sv.req_tag_vec("slaves")?;
+        session.domain.add_diaphragm(axis, master, &slaves)?;
+    }
+
+    parts.pattern_states.sort_by_key(|(tag, _)| *tag);
+    for (i, (tag, sv)) in parts.pattern_states.iter().enumerate() {
+        if *tag != i as Tag {
+            return Err(FeaError::bad_args(format!(
+                "snapshot: pattern record tag {tag} must equal its index {i}"
+            )));
+        }
+        let pat = pattern_from_state(sv, ndf)?;
+        for l in &pat.loads {
+            if !session.domain.nodes.contains_key(&l.node) {
+                return Err(FeaError::NotFound {
+                    kind: "node",
+                    tag: l.node,
+                });
+            }
+        }
+        session.patterns.push(pat);
+    }
+
+    extras.as_obj("session extras")?;
+    session.rayleigh = rayleigh_from_state(extras.req_obj("rayleigh")?)?;
+    session.rayleigh_k0 = trip_option_from_state(extras.req("rayleighK0")?, "rayleighK0")?;
+    session.rayleigh_kc = trip_option_from_state(extras.req("rayleighKc")?, "rayleighKc")?;
+    session.trbdf2 = trbdf2_from_state(extras.req_obj("trbdf2")?)?;
+
+    session.time = time;
+    session.next_elem_tag = next_elem_tag;
+    session.domain.stamp = stamp;
+    Ok(session)
+}
+
+fn session_from_state(v: &StateValue) -> Result<Session, FeaError> {
+    v.as_obj("model")?;
+    let version = v.req_i64("version")?;
+    if version != MODEL_JSON_VERSION as i64 {
+        return Err(FeaError::bad_args(format!(
+            "unsupported model JSON version {version} (supported: {MODEL_JSON_VERSION})"
+        )));
+    }
+    let ndm = v.req_usize("ndm")?;
+    let ndf = v.req_usize("ndf")?;
+    let time = v.req_f64("time")?;
+    let next_elem_tag = v.req_i32("nextElemTag")?;
+    let stamp_i = v.req("stamp")?.to_i64("stamp")?;
+    if stamp_i < 0 {
+        return Err(FeaError::bad_args(format!(
+            "snapshot: stamp must be >= 0, got {stamp_i}"
+        )));
+    }
+    let stamp = stamp_i as u64;
+
+    let mut node_states = Vec::new();
+    for (i, nv) in v.req_arr("nodes")?.iter().enumerate() {
+        let tag = nv
+            .req_i32("tag")
+            .map_err(|e| FeaError::bad_args(format!("nodes[{i}]: {e}")))?;
+        node_states.push((tag, nv));
+    }
+    let mut element_states = Vec::new();
+    for (i, ev) in v.req_arr("elements")?.iter().enumerate() {
+        let ty = ev
+            .req_str("type")
+            .map_err(|e| FeaError::bad_args(format!("elements[{i}]: {e}")))?;
+        let tag = ev
+            .req_i32("tag")
+            .map_err(|e| FeaError::bad_args(format!("elements[{i}]: {e}")))?;
+        element_states.push((ty, tag, ev));
+    }
+    let mut diaphragm_states = Vec::new();
+    for (i, dv) in v.req_arr("diaphragms")?.iter().enumerate() {
+        diaphragm_states.push((i as Tag, dv));
+    }
+    let mut pattern_states = Vec::new();
+    for (i, pv) in v.req_arr("patterns")?.iter().enumerate() {
+        pattern_states.push((i as Tag, pv));
+    }
+    assemble_session(
+        ndm,
+        ndf,
+        time,
+        next_elem_tag,
+        stamp,
+        SessionParts {
+            node_states,
+            element_states,
+            diaphragm_states,
+            pattern_states,
+        },
+        v,
+    )
+}
+
+fn session_from_records(
+    header: &SnapshotHeader,
+    records: &[SnapshotRecord],
+) -> Result<Session, FeaError> {
+    let ndm = header.ndm as usize;
+    let ndf = header.ndf as usize;
+    let mut node_states = Vec::new();
+    let mut element_states = Vec::new();
+    let mut diaphragm_states = Vec::new();
+    let mut pattern_states = Vec::new();
+    let mut extras: Option<&StateValue> = None;
+    for rec in records {
+        match rec.type_name.as_str() {
+            "Node" => node_states.push((rec.tag, &rec.state)),
+            "Diaphragm" => diaphragm_states.push((rec.tag, &rec.state)),
+            "PlainPattern" => pattern_states.push((rec.tag, &rec.state)),
+            "Session" => {
+                if extras.is_some() {
+                    return Err(FeaError::bad_args(
+                        "binary snapshot: duplicate Session record",
+                    ));
+                }
+                if rec.tag != 0 {
+                    return Err(FeaError::bad_args(format!(
+                        "binary snapshot: Session record tag must be 0, got {}",
+                        rec.tag
+                    )));
+                }
+                extras = Some(&rec.state);
+            }
+            name if ELEMENT_TYPE_NAMES.contains(&name) => {
+                element_states.push((name, rec.tag, &rec.state))
+            }
+            other => {
+                return Err(FeaError::bad_args(format!(
+                    "unknown type_name {other:?} in binary snapshot record (tag {}) \
+                     (supported: Node, {}, Diaphragm, PlainPattern, Session)",
+                    rec.tag,
+                    ELEMENT_TYPE_NAMES.join(", ")
+                )))
+            }
+        }
+    }
+    let extras = extras.ok_or_else(|| {
+        FeaError::bad_args("binary snapshot: missing Session record (rayleigh/trbdf2 state)")
+    })?;
+    assemble_session(
+        ndm,
+        ndf,
+        header.time,
+        header.next_elem_tag,
+        header.stamp,
+        SessionParts {
+            node_states,
+            element_states,
+            diaphragm_states,
+            pattern_states,
+        },
+        extras,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Session 公开 API
+// ---------------------------------------------------------------------------
+
+impl Session {
+    /// 模型状态树（JSON schema 的 `StateValue` 形式）。
+    pub fn to_json_value(&self) -> Result<StateValue, FeaError> {
+        session_to_state(self)
+    }
+
+    /// 可读、可 diff 的模型 JSON 字符串（`version = 1`；节点/单元按 tag 排序）。
+    pub fn to_json_string(&self) -> Result<String, FeaError> {
+        to_json_pretty(&self.to_json_value()?)
+    }
+
+    /// 由 JSON 字符串重建完整模型与状态（committed + trial）。
+    pub fn from_json_str(json: &str) -> Result<Session, FeaError> {
+        let value = parse_json(json)?;
+        Self::from_json_value(&value)
+    }
+
+    /// 由状态树重建完整模型与状态。
+    pub fn from_json_value(value: &StateValue) -> Result<Session, FeaError> {
+        session_from_state(value)
+    }
+
+    /// 二进制快照（见 [`feajs_io::snapshot`]；魔数 `FEAJSNAP`、版本 1、FNV-1a-32 校验）。
+    pub fn to_binary(&self) -> Result<Vec<u8>, FeaError> {
+        let (header, records) = session_to_records(self)?;
+        encode_snapshot(&header, &records)
+    }
+
+    /// 由二进制快照重建完整模型与状态；截断/坏魔数/坏版本/坏校验/未知 `type_name` → 明确 `FeaError`。
+    pub fn from_binary(bytes: &[u8]) -> Result<Session, FeaError> {
+        let (header, records) = decode_snapshot(bytes)?;
+        session_from_records(&header, &records)
+    }
+
+    /// 把二进制快照写入文件（原生 Rust 便捷方法；浏览器侧用 bytes API）。
+    pub fn save_binary<P: AsRef<FsPath>>(&self, path: P) -> Result<(), FeaError> {
+        let bytes = self.to_binary()?;
+        std::fs::write(path.as_ref(), bytes)
+            .map_err(|e| FeaError::Io(format!("save_binary: {}: {e}", path.as_ref().display())))
+    }
+
+    /// 从文件读取二进制快照并重建模型（原生 Rust 便捷方法）。
+    pub fn load_binary<P: AsRef<FsPath>>(path: P) -> Result<Session, FeaError> {
+        let bytes = std::fs::read(path.as_ref())
+            .map_err(|e| FeaError::Io(format!("load_binary: {}: {e}", path.as_ref().display())))?;
+        Session::from_binary(&bytes)
+    }
+}

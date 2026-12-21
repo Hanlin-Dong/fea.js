@@ -31,6 +31,7 @@
 | `example7_1_shell.js` | Example 7.1 · 3D 曲面壳屋顶：`ShellMITC4`（8×2，27 节点 / 16 单元）+ `ElasticMembranePlateSection` + 5 步线性荷载 |
 | `shell_wall_diaphragm.js` | 壳剪力墙 + `rigidDiaphragm`（direction=2，xz 平面）：顶层 3 节点刚性隔板，展示主从位移关系与反力平衡 |
 | `js_material_damper.js` | JS class 自定义单轴材料：`registerUniaxialMaterial("MyDamper", proto)` → `Truss` 循环对照解析 + 纤维悬臂梁 `DispBeamColumn2D` pushover |
+| `save_restore_pushover.js` | 模型快照与恢复：连续 10 步 pushover vs 第 5 步后 `toJSON/fromJSON` 与 `saveBinary/loadBinary` 恢复续 5 步（max diff 0） |
 
 ## 示例 A：`Steel01` 单杆拉伸 + Newton 迭代
 
@@ -259,3 +260,29 @@ console.log(el.axialForce());   // 屈服后 ≈ 10
 也可放进 `FiberSection` 的 `RectPatch` / `CircPatch` / `StraightLayer` 供 `DispBeamColumn2D` 等
 纤维梁使用（每根纤维独立克隆一份状态）。完整脚本（`Truss` 循环 + 纤维悬臂梁 pushover）见
 仓库 `examples/js_material_damper.js`。
+
+## 示例 G：模型快照与恢复（`save_restore_pushover.js`）
+
+模型跑 5 步后保存，恢复后再跑 5 步；与不中断连续跑 10 步比较（位移、反力、单元基本力、截面力、迭代次数）。
+
+```js
+const json = m.toJSON();                 // 可读 JSON（可存文件/传输）
+const bytes = m.saveBinary();            // Uint8Array 二进制快照（更紧凑）
+
+const m2 = Model.fromJSON(json);         // 或 Model.loadBinary(bytes)
+const n2 = m2.node(2), el = m2.element(1);
+m2.analysis("static", {
+  integrator: new DisplacementControl({ node: n2, dof: "ux", step: 0.05 }),
+  algorithm: new NewtonRaphson({ tol: 1e-9, maxIter: 30 }),
+}).run(1);                              // 从保存的 trial/commit 状态继续
+```
+
+- 快照大小（示例步 5）：JSON 101,811 字符 ↔ 二进制 47,647 B；往返逐字节一致。
+- 示例连续 10 步 vs 中断恢复：步 6–10 最大差 **0.000e+0**（JSON 与二进制均 0）。
+- 支持：节点全状态、6 种内置单轴材料、`ElasticIsotropic`、`FiberSection2D`、`ElasticMembranePlateSection`、
+  12 种内置单元、`PlainPattern`（系列 + 节点荷载与 `eleLoad` 折算条目 + `loadConst` 冻结）、
+  隔板、Rayleigh 4 项与缓存、TRBDF2 奇偶/历史。
+- 不支持（明确 `unimplemented`）：`recorder`/`envelopeRecorder`/`uniformExcitation` 非空、
+  插件与 JS class 自定义对象；求解器/积分器/步长等分析配置不保存（恢复后重新 `analysis(...)`）。
+
+完整脚本见 `examples/save_restore_pushover.js`。

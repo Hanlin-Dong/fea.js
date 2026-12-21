@@ -35,9 +35,10 @@
 
 #![allow(clippy::needless_range_loop)]
 
-use feajs_core::{ElemCtx, Element, FeaError, Matrix, Tag, Vector};
+use feajs_core::{ElemCtx, Element, FeaError, Matrix, StateValue, Tag, Vector};
 
 use crate::shell_section::ElasticMembranePlateSection;
+use crate::state_util::{check_type, state_tags};
 
 const N_NODES: usize = 4;
 const N_GP: usize = 4;
@@ -832,6 +833,57 @@ impl Element for ShellMitc4 {
 
     fn clone_box(&self) -> Box<dyn Element> {
         Box::new(self.clone())
+    }
+
+    fn snapshot(&self) -> Result<StateValue, FeaError> {
+        Ok(StateValue::obj(vec![
+            ("type", StateValue::str("ShellMITC4")),
+            ("tag", StateValue::int(self.tag as i64)),
+            ("nodes", state_tags(&self.nodes)),
+            (
+                "section",
+                StateValue::obj(vec![
+                    ("type", StateValue::str("ElasticMembranePlateSection")),
+                    ("E", StateValue::num(self.section.e())),
+                    ("nu", StateValue::num(self.section.nu())),
+                    ("h", StateValue::num(self.section.h())),
+                ]),
+            ),
+            (
+                "state",
+                StateValue::obj(vec![
+                    ("strain", StateValue::f64s(&self.strain)),
+                    ("stress", StateValue::f64s(&self.stress)),
+                    ("resisting", StateValue::f64s(&self.resisting)),
+                    ("cStrain", StateValue::f64s(&self.c_strain)),
+                    ("cStress", StateValue::f64s(&self.c_stress)),
+                    ("cResisting", StateValue::f64s(&self.c_resisting)),
+                ]),
+            ),
+        ]))
+    }
+
+    fn restore_state(&mut self, snapshot: &StateValue) -> Result<(), FeaError> {
+        let sec = snapshot.req_obj("section")?;
+        check_type(sec, "ElasticMembranePlateSection", "ShellMITC4 section")?;
+        let st = snapshot.req_obj("state")?;
+        self.strain = st.req_f64_vec("strain")?;
+        self.stress = st.req_f64_vec("stress")?;
+        self.resisting = st.req_f64_vec("resisting")?;
+        self.c_strain = st.req_f64_vec("cStrain")?;
+        self.c_stress = st.req_f64_vec("cStress")?;
+        self.c_resisting = st.req_f64_vec("cResisting")?;
+        let n_gp_state = N_GP * 6;
+        if self.strain.len() != n_gp_state
+            || self.stress.len() != n_gp_state
+            || self.c_strain.len() != n_gp_state
+            || self.c_stress.len() != n_gp_state
+        {
+            return Err(FeaError::bad_args(format!(
+                "ShellMITC4 snapshot: strain/stress must have {n_gp_state} entries"
+            )));
+        }
+        Ok(())
     }
 }
 
