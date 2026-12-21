@@ -217,8 +217,12 @@ const __registerFacadeClasses = () => {
   wasm.__feajsRegisterClass("Broyden", wasm.Broyden);
   wasm.__feajsRegisterClass("BFGS", wasm.BFGS);
   wasm.__feajsRegisterClass("KrylovNewton", wasm.KrylovNewton);
-  // M7-05 GeneralizedAlpha 实例识别（analysis 解析时区分实例 getter 与裸 {kind} 对象）
+  // M7-05 时程积分器实例识别（analysis 解析严格要求注册类实例；裸 {kind} 对象拒绝）
+  wasm.__feajsRegisterClass("Newmark", wasm.Newmark);
+  wasm.__feajsRegisterClass("HHT", wasm.HHT);
+  wasm.__feajsRegisterClass("TRBDF2", wasm.TRBDF2);
   wasm.__feajsRegisterClass("GeneralizedAlpha", wasm.GeneralizedAlpha);
+  wasm.__feajsRegisterClass("ExplicitDifference", wasm.ExplicitDifference);
 };
 // facade: M6-03 WASM 插件运行时（loadWasmPlugin；Node / 浏览器 / Worker 通用）
 //   - uniaxial：校验 feajs_abi_version() === 1 → 构造 proto（内部句柄存 Symbol("feajs.plugin.handle")

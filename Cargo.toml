@@ -42,7 +42,7 @@ feajs-plugin-sdk = { path = "crates/feajs-plugin-sdk" }
 faer = { version = "=0.24.4", default-features = false, features = ["std", "linalg", "sparse", "sparse-linalg"] }
 
 [profile.release]
-opt-level = 3
+opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "abort"

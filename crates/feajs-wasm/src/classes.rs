@@ -623,6 +623,8 @@ impl Model {
                             reset_min_unbal = true;
                         }
                         "Newmark" => {
+                            require_integrator_instance(&integ, CLASS_NEWMARK, "new Newmark(...)")
+                                .map_err(to_js_err)?;
                             let g = opt_f64(&integ, "gamma").map_err(to_js_err)?.unwrap_or(0.5);
                             let b = opt_f64(&integ, "beta").map_err(to_js_err)?.unwrap_or(0.25);
                             let nm = CoreNewmark::new(g, b).map_err(to_js_err)?;
@@ -630,36 +632,46 @@ impl Model {
                             saw_transient_integrator = Some("Newmark");
                         }
                         "HHT" => {
+                            require_integrator_instance(&integ, CLASS_HHT, "new HHT(...)")
+                                .map_err(to_js_err)?;
                             let a = opt_f64(&integ, "alpha").map_err(to_js_err)?.unwrap_or(0.9);
                             let h = CoreHht::new(a).map_err(to_js_err)?;
                             transient_integrator = TransientIntegrator::Hht(h);
                             saw_transient_integrator = Some("HHT");
                         }
                         "TRBDF2" => {
+                            require_integrator_instance(&integ, CLASS_TRBDF2, "new TRBDF2()")
+                                .map_err(to_js_err)?;
                             transient_integrator = TransientIntegrator::Trbdf2(feajs_api::Trbdf2);
                             saw_transient_integrator = Some("TRBDF2");
                         }
                         "GeneralizedAlpha" => {
-                            // 真正由 wasm 类构造的实例：getter 同时暴露 rhoInf/alphaM/alphaF（单参数模式
-                            // 也给出导出的 alphaM/alphaF）→ 用 alphaM/alphaF/gamma/beta 等值重建；
-                            // 裸 { kind, ... } 对象仍走构造规则（rhoInf 与 alphaM/alphaF 冲突 → badArgs）。
-                            let opts = if is_instance_of_registered(&integ, CLASS_GENERALIZED_ALPHA)
-                            {
-                                GeneralizedAlphaOptions {
-                                    rho_inf: None,
-                                    alpha_m: opt_f64(&integ, "alphaM").map_err(to_js_err)?,
-                                    alpha_f: opt_f64(&integ, "alphaF").map_err(to_js_err)?,
-                                    gamma: opt_f64(&integ, "gamma").map_err(to_js_err)?,
-                                    beta: opt_f64(&integ, "beta").map_err(to_js_err)?,
-                                }
-                            } else {
-                                parse_generalized_alpha_js(&integ).map_err(to_js_err)?
+                            require_integrator_instance(
+                                &integ,
+                                CLASS_GENERALIZED_ALPHA,
+                                "new GeneralizedAlpha(...)",
+                            )
+                            .map_err(to_js_err)?;
+                            // 实例 getter 导出全部参数（单/双参数模式均给出 alphaM/alphaF/gamma/beta）；
+                            // 由这些一致值重建（与构造器同一校验规则），避免把派生 rhoInf 与 alphaM/alphaF 同传。
+                            let opts = GeneralizedAlphaOptions {
+                                rho_inf: None,
+                                alpha_m: opt_f64(&integ, "alphaM").map_err(to_js_err)?,
+                                alpha_f: opt_f64(&integ, "alphaF").map_err(to_js_err)?,
+                                gamma: opt_f64(&integ, "gamma").map_err(to_js_err)?,
+                                beta: opt_f64(&integ, "beta").map_err(to_js_err)?,
                             };
                             let ga = CoreGeneralizedAlpha::new(opts).map_err(to_js_err)?;
                             transient_integrator = TransientIntegrator::GeneralizedAlpha(ga);
                             saw_transient_integrator = Some("GeneralizedAlpha");
                         }
                         "ExplicitDifference" => {
+                            require_integrator_instance(
+                                &integ,
+                                CLASS_EXPLICIT_DIFFERENCE,
+                                "new ExplicitDifference()",
+                            )
+                            .map_err(to_js_err)?;
                             transient_integrator =
                                 TransientIntegrator::ExplicitDifference(CoreExplicitDifference);
                             saw_transient_integrator = Some("ExplicitDifference");
@@ -1873,7 +1885,11 @@ const CLASS_NEWTON_LINE_SEARCH: &str = "NewtonLineSearch";
 const CLASS_BROYDEN: &str = "Broyden";
 const CLASS_BFGS: &str = "BFGS";
 const CLASS_KRYLOV_NEWTON: &str = "KrylovNewton";
+const CLASS_NEWMARK: &str = "Newmark";
+const CLASS_HHT: &str = "HHT";
+const CLASS_TRBDF2: &str = "TRBDF2";
 const CLASS_GENERALIZED_ALPHA: &str = "GeneralizedAlpha";
+const CLASS_EXPLICIT_DIFFERENCE: &str = "ExplicitDifference";
 
 thread_local! {
     /// facade 在模块加载（node）/ `init()`（web）时登记的 wasm-bindgen 类构造器（M4-03）。
@@ -1897,7 +1913,11 @@ pub fn feajs_register_class(name: &str, ctor: JsValue) -> Result<(), JsValue> {
         CLASS_BROYDEN => CLASS_BROYDEN,
         CLASS_BFGS => CLASS_BFGS,
         CLASS_KRYLOV_NEWTON => CLASS_KRYLOV_NEWTON,
+        CLASS_NEWMARK => CLASS_NEWMARK,
+        CLASS_HHT => CLASS_HHT,
+        CLASS_TRBDF2 => CLASS_TRBDF2,
         CLASS_GENERALIZED_ALPHA => CLASS_GENERALIZED_ALPHA,
+        CLASS_EXPLICIT_DIFFERENCE => CLASS_EXPLICIT_DIFFERENCE,
         other => {
             return Err(to_js_err(FeaError::bad_args(format!(
                 "__feajsRegisterClass: unknown class {other:?}"
@@ -3150,15 +3170,19 @@ impl TRBDF2 {
     }
 }
 
-/// 解析 `GeneralizedAlpha` 裸对象的 5 个可选字段（缺省/`null`/`undefined` → `None` 取默认）。
-fn parse_generalized_alpha_js(integ: &JsValue) -> Result<GeneralizedAlphaOptions, FeaError> {
-    Ok(GeneralizedAlphaOptions {
-        rho_inf: opt_f64(integ, "rhoInf")?,
-        alpha_m: opt_f64(integ, "alphaM")?,
-        alpha_f: opt_f64(integ, "alphaF")?,
-        gamma: opt_f64(integ, "gamma")?,
-        beta: opt_f64(integ, "beta")?,
-    })
+/// 要求时程积分器为注册 wasm 类实例（M7-05 审查修订：拒绝裸 `{ kind, ... }` 对象；五种积分器一致契约）。
+fn require_integrator_instance(
+    v: &JsValue,
+    class_name: &'static str,
+    ctor: &str,
+) -> Result<(), FeaError> {
+    if is_instance_of_registered(v, class_name) {
+        Ok(())
+    } else {
+        Err(FeaError::bad_args(format!(
+            "analysis: transient integrator must be a {class_name} instance (construct with {ctor}); plain {{ kind: ... }} objects are not accepted"
+        )))
+    }
 }
 
 /// `new GeneralizedAlpha({ rhoInf?, alphaM?, alphaF?, gamma?, beta? })` — 广义-α 时程积分器（M7-05；

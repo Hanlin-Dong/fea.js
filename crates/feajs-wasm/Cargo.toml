@@ -18,5 +18,6 @@ feajs-api.workspace = true
 
 [package.metadata.wasm-pack.profile.release]
 # wasm-opt 依赖从 GitHub 下载 binaryen（本机不可达）→ 全局（含 CI/发布）跳过 wasm-opt；
-# 体积/速度由 [profile.release] opt-level=3 + lto + strip 保证（M3-04：raw ≈ 708 KB ≤ 1.5 MB）
+# 体积/速度由 [profile.release] opt-level="z" + lto + strip 保证（M7-05 审查修订后 raw ≈ 1.29 MB、
+# gzip ≈ 443 KB ≤ 512 KB；测试用 dev profile 不受影响）
 wasm-opt = false

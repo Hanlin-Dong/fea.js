@@ -125,8 +125,8 @@ s.setTrialStrain(0.002); s.stress(); s.tangent();
 | `Newmark` | `{ gamma, beta }` |
 | `HHT` | `{ alpha }` |
 | `TRBDF2` | `{}` |
-| `GeneralizedAlpha` | `{ rhoInf?, alphaM?, alphaF?, gamma?, beta? }`（Chung–Hulbert 广义-α；默认 `rhoInf=1` → `alphaM=alphaF=0.5, gamma=0.5, beta=0.25`；`rhoInf∈[0,1]` 或成对 `alphaM∈[-1,0.5]`、`alphaF∈[0,0.5]`、`alphaM≤alphaF`；显式 `gamma/beta` 须 `γ ≥ 1/2−α_m+α_f`、`β ≥ (γ+1/2)²/4`；与 `rhoInf` 冲突 → `badArgs`；`null`/`undefined` 取默认，未知键拒绝） |
-| `ExplicitDifference` | `{}`（中心差分显式；要求对角/集中质量、自由 dof 质量 `> 0`；仅 `alphaM` 质量比例阻尼（`betaK*` → `badArgs`）；外载位移推进取 `P(t_n)`（首步 `P(0)`）；条件稳定 `ω_max·dt < 2`，不自动调 `dt`；`iterations=[1]`、`norms=[0]`；`run(0)` 即校验质量/阻尼） |
+| `GeneralizedAlpha` | `{ rhoInf?, alphaM?, alphaF?, gamma?, beta? }`（Chung–Hulbert 广义-α；默认 `rhoInf=1` → `alphaM=alphaF=0.5, gamma=0.5, beta=0.25`，线性等价 `Newmark(0.5,0.25)`、非线性不等价；`rhoInf∈[0,1]` 或成对 `alphaM∈[-1,0.5]`、`alphaF∈[0,0.5]`、`alphaM≤alphaF`；显式 `gamma/beta` 须 `γ ≥ 1/2−α_m+α_f`、`β ≥ (γ+1/2)²/4`；与 `rhoInf` 冲突 → `badArgs`；`rhoInf` 与 `(1+alphaM)/(2−alphaM)` 交叉校验；仅给 `gamma/beta` 默认 `rhoInf=1`；`null`/`undefined` 取默认，未知键拒绝；首步 `a_0` 仅在非零质量自由 dof 子空间求解，零质量自由 dof `a_0=0`，缩减奇异 `badArgs`） |
+| `ExplicitDifference` | `{}`（中心差分显式；要求对角/集中质量（先合并同位置三元组，非对角 `|M_ij| > 1e-12·max|M_kk|` → `badArgs`；旋转集中质量舍入容忍）、自由 dof 质量 `> 0`；仅 `alphaM` 质量比例阻尼（`betaK*` → `badArgs`）；外载位移推进取 `P(t_n)`（首步 `P(0)`）；条件稳定 `ω_max·dt < 2`，`dt > 2/ω_max` 发散、`dt = 2/ω_max` 中性稳定边界（`v0=0` 有界交替、`v0≠0` 有界线性漂移）；不自动调 `dt`；`iterations=[1]`、`norms=[0]`；`run(0)` 即校验质量/阻尼） |
 | `Linear` | `{}`（算法） |
 | `NewtonRaphson` | `{ tol?, maxIter?, test?: "normDispIncr" \| "normUnbalance" \| "energyIncr" \| "fixedNumIter" }` |
 | `ModifiedNewton` | 同上（默认 `test: "normUnbalance"`） |

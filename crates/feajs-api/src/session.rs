@@ -1473,6 +1473,13 @@ impl Session {
             }
             TransientIntegrator::ExplicitDifference(_) => {}
         }
+        // M7-05 审查修订：`run(0)` 与 `run(n)` 一致先检查 rigidDiaphragm（三种积分器均 `unimplemented`）。
+        if !self.domain.diaphragms.is_empty() {
+            return Err(FeaError::Unimplemented(
+                "transient analysis with rigidDiaphragm is not supported (static LoadControl only)"
+                    .to_string(),
+            ));
+        }
         if steps == 0 {
             // M7-05：ExplicitDifference 的 `run(0)` 也校验质量（对角/集中 + 正）与阻尼（仅 alphaM）
             if matches!(integrator, TransientIntegrator::ExplicitDifference(_)) {
@@ -1480,12 +1487,6 @@ impl Session {
                 let _ = ctx.explicit_diagonal_inv_mass(self.domain.ndf, self.rayleigh)?;
             }
             return Ok(());
-        }
-        if !self.domain.diaphragms.is_empty() {
-            return Err(FeaError::Unimplemented(
-                "transient analysis with rigidDiaphragm is not supported (static LoadControl only)"
-                    .to_string(),
-            ));
         }
         let d = self.rayleigh;
         // K_0 = 段首切线（betaKinit）；K_c = 上一收敛步切线（betaKcomm）——仅系数非 0 时装配。

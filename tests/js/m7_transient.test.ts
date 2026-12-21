@@ -12,6 +12,13 @@ import {
   GeneralizedAlpha,
   ExplicitDifference,
   Newmark,
+  HHT,
+  TRBDF2,
+  ElasticBeamColumn2D,
+  ElasticMembranePlateSection,
+  ShellMITC4,
+  Path,
+  Trig,
   Linear,
   NewtonRaphson,
   ModifiedNewton,
@@ -667,5 +674,292 @@ describe("M7-05 · ExplicitDifference (central difference, explicit)", () => {
       .analysis("transient", { dt: 0.1, integrator: new ExplicitDifference() })
       .run(0);
     expect(r0.steps).toBe(0);
+  });
+});
+
+/** 独立标量 GA 线性 SDOF 单步参考（加权方程 + Newmark 运动学，不调用内部装配）。 */
+function gaRefStep(
+  ga: any,
+  u: number,
+  v: number,
+  a: number,
+  dt: number,
+  m: number,
+  c: number,
+  k: number,
+  pn: number,
+  pn1: number,
+): [number, number, number] {
+  const { alphaM: am, alphaF: af, gamma, beta } = ga;
+  const a0 = 1 / (beta * dt * dt);
+  const a1 = gamma / (beta * dt);
+  const a2 = 1 / (beta * dt);
+  const a3 = 1 / (2 * beta) - 1;
+  const cv = 1 - gamma / beta;
+  const ca = dt * (1 - gamma / (2 * beta));
+  const wm = 1 - am;
+  const wf = 1 - af;
+  const coeff = wm * a0 * m + c * wf * a1 + k * wf;
+  const constPart =
+    wm * (-a0 * u - a2 * v - a3 * a) * m + am * a + c * (wf * (-a1 * u + cv * v + ca * a) + af * v) + k * af * u;
+  const un = (wf * pn1 + af * pn - constPart) / coeff;
+  const an = a0 * (un - u) - a2 * v - a3 * a;
+  const vn = a1 * (un - u) + cv * v + ca * a;
+  return [un, vn, an];
+}
+
+function buildRotatedBeam(theta: number, consistent: boolean) {
+  const m = new Model({ ndm: 2, ndf: 3 });
+  const n1 = m.addNode(1, 0, 0);
+  const n2 = m.addNode(2, Math.cos(theta), Math.sin(theta));
+  n1.fix("all");
+  n2.mass({ ux: 0.5, uy: 0.5, rz: 0.01 });
+  m.addElement(new ElasticBeamColumn2D({ i: n1, j: n2, A: 0.1, E: 100, I: 0.01, rho: 0.1, consistent }));
+  return { m, n1, n2 };
+}
+
+function buildZeroMassRotBeam() {
+  const m = new Model({ ndm: 2, ndf: 3 });
+  const n1 = m.addNode(1, 0, 0);
+  const n2 = m.addNode(2, 1, 0);
+  n1.fix("all");
+  n2.mass({ ux: 0.5, uy: 0.5 }); // rz 质量 0
+  m.addElement(new ElasticBeamColumn2D({ i: n1, j: n2, A: 0.1, E: 100, I: 0.01 }));
+  const p = m.plainPattern(new ConstantSeries({ factor: 1 }));
+  p.nodalLoad(n2, { fx: 1, fy: 0.2 });
+  return { m, n2 };
+}
+
+function buildDiaphragmModel() {
+  const m = new Model({ ndm: 3, ndf: 6 });
+  const nodes = [
+    m.addNode(1, 0, 0, 0),
+    m.addNode(2, 1, 0, 0),
+    m.addNode(3, 1, 1, 0),
+    m.addNode(4, 0, 1, 0),
+  ];
+  const section = new ElasticMembranePlateSection({ E: 1000, nu: 0.3, h: 0.1 });
+  m.addElement(new ShellMITC4({ nodes, section }));
+  m.rigidDiaphragm({ direction: 3, master: nodes[1], nodes: [nodes[2]] });
+  return { m, nodes };
+}
+
+describe("M7-05 · transient integrator review contracts", () => {
+  it("analysis(transient) requires registered integrator instances; bare objects and unknown keys are badArgs", () => {
+    const { m } = buildSdof();
+    // 合法实例：5 种积分器 run(0) 均通过
+    for (const integrator of [
+      new Newmark(),
+      new HHT(),
+      new TRBDF2(),
+      new GeneralizedAlpha({ rhoInf: 0.8 }),
+      new ExplicitDifference(),
+    ]) {
+      const r = m.analysis("transient", { dt: 0.05, integrator: integrator as any }).run(0);
+      expect(r.steps).toBe(0);
+    }
+    // 裸 {kind} 对象 → badArgs（含 instance 提示），未知键也被拒（不静默忽略）
+    const bareObjects: any[] = [
+      { kind: "GeneralizedAlpha", rhoInf: 0.8 },
+      { kind: "GeneralizedAlpha", rhoInf: 0.8, foo: 123 },
+      { kind: "GeneralizedAlpha", alphaM: 0, alphaF: 1 / 3 },
+      { kind: "GeneralizedAlpha", rhoInf: 0.8, alphaM: 0, alphaF: 0.3 },
+      { kind: "ExplicitDifference" },
+      { kind: "ExplicitDifference", alphaM: 0.1 },
+      { kind: "ExplicitDifference", foo: 1 },
+      { kind: "Newmark" },
+      { kind: "HHT", alpha: 0.9 },
+      { kind: "TRBDF2" },
+    ];
+    for (const integ of bareObjects) {
+      const e = expectFeaError(
+        () => m.analysis("transient", { dt: 0.05, integrator: integ }).run(0),
+        "badArgs",
+      );
+      expect(String(e.message), JSON.stringify(integ)).toContain("instance");
+    }
+    // 构造器未知键仍 badArgs / 白名单保持
+    expectFeaError(() => new GeneralizedAlpha({ foo: 1 } as any), "badArgs");
+    expectFeaError(() => new ExplicitDifference({ foo: 1 } as any), "badArgs");
+  });
+
+  it("ExplicitDifference: rotated lumped mass rounding tolerated; consistent mass still rejected", () => {
+    for (const theta of [0, Math.PI / 4, 0.3, 1.2]) {
+      const { m } = buildRotatedBeam(theta, false);
+      const a0 = m.analysis("transient", { dt: 0.05, integrator: new ExplicitDifference(), algorithm: new Linear() });
+      expect(a0.run(0).steps).toBe(0);
+      const a1 = m.analysis("transient", { dt: 0.05, integrator: new ExplicitDifference(), algorithm: new Linear() });
+      expect(a1.run(1).steps).toBe(1);
+      expect(Array.from(m.node(2).disp()).every((x) => Number.isFinite(x))).toBe(true);
+    }
+    for (const theta of [0, 0.3, 1.2]) {
+      const { m } = buildRotatedBeam(theta, true);
+      const e = expectFeaError(
+        () =>
+          m
+            .analysis("transient", { dt: 0.05, integrator: new ExplicitDifference(), algorithm: new Linear() })
+            .run(0),
+        "badArgs",
+      );
+      expect(String(e.message)).toContain("diagonal");
+      expect(String(e.message)).toContain("lumped");
+    }
+  });
+
+  it("GeneralizedAlpha: zero-mass rotational dof beam first step succeeds and stays finite", () => {
+    const { m, n2 } = buildZeroMassRotBeam();
+    const a = m.analysis("transient", {
+      dt: 0.01,
+      integrator: new GeneralizedAlpha({ rhoInf: 0.8 }),
+      algorithm: newton(),
+    });
+    const r = a.run(1);
+    expect(r.ok).toBe(true);
+    const u = Array.from(n2.disp());
+    expect(u.every((x) => Number.isFinite(x))).toBe(true);
+    expect(Array.from(n2.vel()).every((x) => Number.isFinite(x))).toBe(true);
+    expect(Array.from(n2.accel()).every((x) => Number.isFinite(x))).toBe(true);
+    expect(Math.abs(u[0]) + Math.abs(u[1])).toBeGreaterThan(1e-10);
+    for (let k = 0; k < 9; k++) {
+      const rk = a.run(1);
+      expect(rk.ok).toBe(true);
+      expect(Array.from(n2.disp()).every((x) => Number.isFinite(x))).toBe(true);
+    }
+  });
+
+  it("rigidDiaphragm makes run(0) unimplemented consistently for Newmark / GeneralizedAlpha / ExplicitDifference", () => {
+    for (const integrator of [
+      new Newmark(),
+      new GeneralizedAlpha({ rhoInf: 0.8 }),
+      new ExplicitDifference(),
+    ]) {
+      const { m } = buildDiaphragmModel();
+      const e = expectFeaError(
+        () =>
+          m
+            .analysis("transient", { dt: 0.1, integrator: integrator as any, algorithm: new Linear() })
+            .run(0),
+        "unimplemented",
+      );
+      expect(String(e.message)).toContain("rigidDiaphragm");
+    }
+  });
+
+  it("GA weighted Path/Trig loads, rhoInf=0.5 decay, run(1) loop vs run(n), dt change and time=0 reopen", () => {
+    const dt = 0.05;
+    const ga = new GeneralizedAlpha({ rhoInf: 0.8 });
+    // Path 折点/端点加权外载 vs 独立标量递推
+    {
+      const { m } = buildSdof();
+      const p = m.plainPattern(new Path({ dt: 0.05, values: [0, 1, 2, 1, 0], factor: 1, useLast: false }));
+      p.nodalLoad(m.node(2), { fx: 1 });
+      const a = m.analysis("transient", { dt, integrator: ga, algorithm: new Linear() });
+      const vals = [0, 1, 2, 1, 0];
+      const pathAt = (t: number) => {
+        const last = 4 * 0.05;
+        if (t >= last) return 0;
+        const x = t / 0.05;
+        const i = Math.min(Math.floor(x), vals.length - 2);
+        return vals[i] + (vals[i + 1] - vals[i]) * (x - i);
+      };
+      let [ur, vr, ar] = [0, 0, 0];
+      let maxD = 0;
+      for (let k = 0; k < 6; k++) {
+        const tOld = a.time;
+        const tNew = tOld + dt;
+        a.run(1);
+        const [un, vn, an] = gaRefStep(ga, ur, vr, ar, dt, 1, 0, 100, pathAt(tOld), pathAt(tNew));
+        maxD = Math.max(
+          maxD,
+          Math.abs(m.node(2).disp()[0] - un),
+          Math.abs(m.node(2).vel()[0] - vn),
+          Math.abs(m.node(2).accel()[0] - an),
+        );
+        [ur, vr, ar] = [un, vn, an];
+      }
+      expect(maxD).toBeLessThan(1e-10);
+    }
+    // Trig 边界/外部加权外载
+    {
+      const { m } = buildSdof();
+      const p = m.plainPattern(new Trig({ tStart: 0, tEnd: 0.2, period: 0.2, factor: 1 }));
+      p.nodalLoad(m.node(2), { fx: 1 });
+      const a = m.analysis("transient", { dt, integrator: ga, algorithm: new Linear() });
+      const trigAt = (t: number) => (t < 0 || t > 0.2 ? 0 : Math.sin((2 * Math.PI * t) / 0.2));
+      let [ur, vr, ar] = [0, 0, 0];
+      let maxD = 0;
+      for (let k = 0; k < 6; k++) {
+        const tOld = a.time;
+        const tNew = tOld + dt;
+        a.run(1);
+        const [un, vn, an] = gaRefStep(ga, ur, vr, ar, dt, 1, 0, 100, trigAt(tOld), trigAt(tNew));
+        maxD = Math.max(
+          maxD,
+          Math.abs(m.node(2).disp()[0] - un),
+          Math.abs(m.node(2).vel()[0] - vn),
+          Math.abs(m.node(2).accel()[0] - an),
+        );
+        [ur, vr, ar] = [un, vn, an];
+      }
+      expect(maxD).toBeLessThan(1e-10);
+    }
+    // rhoInf=0.5 Ω=2 时域耗散 ≈ 0.93888652（谱半径 0.9371323065）
+    {
+      const m = withInitial(buildSdof().m, 2, { u: 1 });
+      const a = m.analysis("transient", { dt: 0.2, integrator: new GeneralizedAlpha({ rhoInf: 0.5 }), algorithm: newton() });
+      const hist = [1];
+      for (let k = 0; k < 120; k++) {
+        a.run(1);
+        hist.push(m.node(2).disp()[0]);
+      }
+      const amps: number[] = [];
+      for (let w = 0; w < 6; w++) {
+        let mx = 0;
+        for (let i = w * 20; i <= (w + 1) * 20; i++) mx = Math.max(mx, Math.abs(hist[i]));
+        amps.push(mx);
+      }
+      let ratio = 0;
+      for (let w = 1; w < 5; w++) ratio += Math.pow(amps[w + 1] / amps[w], 1 / 20);
+      ratio /= 4;
+      expect(Math.abs(ratio - 0.9371323065)).toBeLessThan(0.005);
+      expect(amps[5]).toBeLessThan(0.01);
+    }
+    // run(1) 循环 vs run(n)：GA Rayleigh 4 项 + 恒载
+    {
+      const mk = () => {
+        const { m } = buildSdof();
+        const p = m.plainPattern(new ConstantSeries({ factor: 1 }));
+        p.nodalLoad(m.node(2), { fx: 1 });
+        m.rayleigh({ alphaM: 0.2, betaK: 0.01, betaKinit: 0.02, betaKcomm: 0.005 });
+        return m;
+      };
+      const ma = mk();
+      const mb = mk();
+      const aa = ma.analysis("transient", { dt, integrator: new GeneralizedAlpha({ rhoInf: 0.8 }), algorithm: newton() });
+      aa.run(6);
+      for (let k = 0; k < 6; k++) {
+        mb.analysis("transient", { dt, integrator: new GeneralizedAlpha({ rhoInf: 0.8 }), algorithm: newton() }).run(1);
+      }
+      expect(Math.abs(ma.node(2).disp()[0] - mb.node(2).disp()[0])).toBeLessThanOrEqual(1e-12);
+      expect(Math.abs(ma.node(2).vel()[0] - mb.node(2).vel()[0])).toBeLessThanOrEqual(1e-12);
+      expect(Math.abs(ma.node(2).accel()[0] - mb.node(2).accel()[0])).toBeLessThanOrEqual(1e-12);
+    }
+    // dt 变化 + time=0 重开（GA）
+    {
+      const { m } = buildSdof();
+      const p = m.plainPattern(new ConstantSeries({ factor: 1 }));
+      p.nodalLoad(m.node(2), { fx: 1 });
+      const a = m.analysis("transient", { dt: 0.02, integrator: ga, algorithm: newton() });
+      a.run(2);
+      const a2 = m.analysis("transient", { dt: 0.01, integrator: ga, algorithm: newton() });
+      a2.run(2);
+      expect(a2.time).toBeCloseTo(0.06, 12);
+      m.setTime(0);
+      const a3 = m.analysis("transient", { dt: 0.02, integrator: ga, algorithm: newton() });
+      const r = a3.run(1);
+      expect(r.ok).toBe(true);
+      expect(a3.time).toBeCloseTo(0.02, 12);
+      expect(Number.isFinite(m.node(2).disp()[0])).toBe(true);
+    }
   });
 });

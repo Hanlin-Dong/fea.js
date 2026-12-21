@@ -308,6 +308,16 @@ impl GeneralizedAlpha {
                 self.beta
             )));
         }
+        // M7-05 审查修订：`rho_inf` 为派生量（getter），须与 `alpha_m` 一致，避免手工构造结构体出现
+        // 不一致（`rho_inf` 不参与动力学，但影响 getter / 文档映射）。
+        let rho_expected = (1.0 + self.alpha_m) / (2.0 - self.alpha_m);
+        let rho_tol = 1e-12 * rho_expected.abs().max(1.0);
+        if (self.rho_inf - rho_expected).abs() > rho_tol {
+            return Err(FeaError::bad_args(format!(
+                "GeneralizedAlpha: rhoInf = {} must equal (1 + alphaM)/(2 - alphaM) = {} (rhoInf is derived from alphaM; specify rhoInf OR alphaM/alphaF, not inconsistent values)",
+                self.rho_inf, rho_expected
+            )));
+        }
         Ok(())
     }
 }
@@ -710,21 +720,38 @@ impl TransientContext {
             )));
         }
         let ndof = self.order.len() * ndf;
-        let mut diag = vec![0.0f64; ndof];
+        // M7-05 审查修订：先合并同位置三元组（节点质量 + 单元集中/一致质量可能重叠），再判定非对角。
+        // 旋转后的集中质量矩阵因浮点舍入出现 ~1e-19 的非对角噪声；以 `1e-12 · max|M_kk|` 相对容差
+        // 视为零（真正的耦合一/一致质量非对角项远大于该阈值，仍拒绝）。
+        let mut entries: FxHashMap<(usize, usize), f64> = FxHashMap::default();
         for &(i, j, v) in &self.m_trip {
             if !v.is_finite() {
                 return Err(FeaError::NonFinite(format!(
                     "ExplicitDifference: mass matrix entry ({i},{j}) = {v}"
                 )));
             }
-            if i != j {
-                if v != 0.0 {
-                    return Err(FeaError::bad_args(format!(
-                        "ExplicitDifference requires diagonal/lumped mass (no off-diagonal mass terms); found off-diagonal M[{i},{j}] = {v}"
-                    )));
-                }
-            } else if i < ndof {
-                diag[i] += v;
+            if i < ndof && j < ndof {
+                *entries.entry((i, j)).or_insert(0.0) += v;
+            }
+        }
+        let mut diag = vec![0.0f64; ndof];
+        for (&(i, j), &v) in entries.iter() {
+            if !v.is_finite() {
+                return Err(FeaError::NonFinite(format!(
+                    "ExplicitDifference: assembled mass matrix entry ({i},{j}) = {v}"
+                )));
+            }
+            if i == j {
+                diag[i] = v;
+            }
+        }
+        let max_diag = diag.iter().fold(0.0f64, |acc, &v| acc.max(v.abs()));
+        let off_tol = 1e-12 * max_diag;
+        for (&(i, j), &v) in entries.iter() {
+            if i != j && v.abs() > off_tol {
+                return Err(FeaError::bad_args(format!(
+                    "ExplicitDifference requires diagonal/lumped mass (no off-diagonal mass terms); found off-diagonal M[{i},{j}] = {v}"
+                )));
             }
         }
         let mut inv = vec![0.0f64; ndof];
@@ -1716,6 +1743,9 @@ fn generalized_alpha_inner(
 
     // 首步（t_old == 0）：由 t=0 平衡确定初始加速度 a_0 = M⁻¹(P_0 − C v_0 − f_int(u_0))，
     // 用于运动学与 α_m 加权（避免初始不平衡残差以 (−1)^n 持续振荡；续算 t_old > 0 直接用已存 a_n）。
+    // M7-05 审查修订：仅在有质量自由 dof 子空间求解；零质量自由 dof（例如单元无质量且节点未给
+    // 转动惯量的梁节点 rz）取 a_0 = 0（与 Newmark 允许零质量自由 dof 的行为对齐；M 在非零质量
+    // 子空间可逆即可）。若缩减系统仍奇异 → 清晰 badArgs。
     if t_old == 0.0 && nfree > 0 {
         for (i, tag) in order.iter().enumerate() {
             let n = domain.node_mut(*tag)?;
@@ -1741,28 +1771,61 @@ fn generalized_alpha_inner(
             cv,
             tmp,
         )?;
-        reset_zero(rhs, nfree);
-        for g in 0..ndof {
-            if let Some(f) = free_of[g] {
-                rhs[f] = load_old[g] - f_int[g] - cv[g];
+        let mut has_mass = vec![false; ndof];
+        for &(i, j, v) in m_trip.iter() {
+            if v != 0.0 {
+                if i < ndof {
+                    has_mass[i] = true;
+                }
+                if j < ndof {
+                    has_mass[j] = true;
+                }
             }
         }
-        trip.clear();
-        push_scaled(trip, m_trip.as_slice(), 1.0, free_of.as_slice());
-        solve_into(
-            solver,
-            nfree,
-            trip.as_slice(),
-            rhs.as_slice(),
-            du,
-            solver_band,
-            solver_piv,
-        )?;
-        reset_zero(a_n, ndof);
+        let mut active: Vec<usize> = Vec::with_capacity(nfree);
+        let mut active_index: Vec<usize> = vec![usize::MAX; ndof];
         for g in 0..ndof {
-            if let Some(f) = free_of[g] {
-                a_n[g] = du[f];
+            if free_of[g].is_some() && has_mass[g] {
+                active_index[g] = active.len();
+                active.push(g);
             }
+        }
+        let n_act = active.len();
+        reset_zero(rhs, n_act);
+        for (k, &g) in active.iter().enumerate() {
+            rhs[k] = load_old[g] - f_int[g] - cv[g];
+        }
+        reset_zero(a_n, ndof);
+        if n_act > 0 {
+            trip.clear();
+            trip.reserve(m_trip.len());
+            for &(i, j, v) in m_trip.iter() {
+                if v == 0.0 || i >= ndof || j >= ndof {
+                    continue;
+                }
+                let (mi, mj) = (active_index[i], active_index[j]);
+                if mi != usize::MAX && mj != usize::MAX {
+                    trip.push((mi, mj, v));
+                }
+            }
+            solve_into(
+                solver,
+                n_act,
+                trip.as_slice(),
+                rhs.as_slice(),
+                du,
+                solver_band,
+                solver_piv,
+            )
+            .map_err(|e| match e {
+                FeaError::Singular { .. } => FeaError::bad_args(
+                    "GeneralizedAlpha: initial acceleration a0 = M^-1(P0 - C v0 - f_int(u0)) solve is singular on mass-bearing free dofs (check mass matrix rank / supply consistent or lumped mass)".to_string(),
+                ),
+                other => other,
+            })?;
+        }
+        for (k, &g) in active.iter().enumerate() {
+            a_n[g] = du[k];
         }
     }
 

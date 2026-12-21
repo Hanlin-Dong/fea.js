@@ -10,6 +10,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..", "..");
 const RAW_BUDGET = 1_572_864;
 const GZIP_BUDGET = 512_000;
+// 软阈值（不改变硬门限）：gzip 接近上限时提示裁剪，每次 PR/功能新增后复测。
+const GZIP_WARN = 508_000;
 const dist = path.join(root, "packages", "fea.js", "dist");
 const targets = [
   { name: "wasm-web", file: path.join(dist, "wasm-web", "feajs_wasm_bg.wasm"), required: true },
@@ -48,6 +50,11 @@ for (const t of targets) {
   );
   if (!rawOk) console.error(`      raw 超出 ${fmt(raw - RAW_BUDGET)} B`);
   if (!gzOk) console.error(`      gzip 超出 ${fmt(gz - GZIP_BUDGET)} B`);
+  if (gzOk && gz >= GZIP_WARN) {
+    console.warn(
+      `      ⚠ gzip 软阈值警告：${fmt(gz)} B ≥ ${fmt(GZIP_WARN)} B（硬门限 ${fmt(GZIP_BUDGET)} B，余量 ${fmt(GZIP_BUDGET - gz)} B）——请优先裁剪 wasm 导出/字符串/类后复测`,
+    );
+  }
   if (!ok) failed = true;
 }
 
