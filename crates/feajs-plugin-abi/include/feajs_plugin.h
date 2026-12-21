@@ -8,9 +8,11 @@
  *   2. 导出入口符号：
  *        FEAJS_EXPORT const FeajsPluginV1 *feajs_plugin_entry(void);
  *      返回指向插件内静态只读 FeajsPluginV1 的指针。
- *   3. 宿主校验 abi_version == FEAJS_PLUGIN_ABI_VERSION 且 size >= sizeof(FeajsPluginV1)，
- *      然后调用 init(&host_api)；插件在 init 中调用 host_api->register_uniaxial(...)
- *      登记全部单轴材料。
+ *   3. 宿主先读取并校验公共前缀头 FeajsAbiHeader（abi_version == FEAJS_PLUGIN_ABI_VERSION
+ *      且 size >= sizeof(FeajsPluginV1)），通过后才读取完整描述表并调用 init(&host_api)；
+ *      插件在 init 中调用 host_api->register_uniaxial(...) 登记全部单轴材料（init 内同样先
+ *      校验 FeajsHostApi 的公共前缀）。init 失败（返回非 0 或登记失败）时宿主会调用
+ *      shutdown（若提供）再卸载。
  *   4. 材料是插件拥有的不透明句柄（void *）：create / clone 产生新句柄，destroy 释放。
  *
  * WASM 插件（M6-03）导出名与 op 常量见本文件末尾；本文件只声明 C ABI v1 原生接口。
@@ -44,6 +46,14 @@ extern "C" {
 
 /* 原生动态库入口符号名（nul 终止字符串）。 */
 #define FEAJS_PLUGIN_ENTRY_SYMBOL "feajs_plugin_entry"
+
+/* 公共 ABI 表前缀头：FeajsUniaxialVtable / FeajsHostApi / FeajsPluginV1 的前两个字段布局相同。
+ * 宿主与插件 init 必须先只读取该前缀，校验 abi_version == FEAJS_PLUGIN_ABI_VERSION 且
+ * size >= sizeof(完整结构)，通过后才读取/复制完整表（短表只读前缀即拒绝，避免越界读取）。 */
+typedef struct FeajsAbiHeader {
+    uint32_t abi_version; /* 必须 == FEAJS_PLUGIN_ABI_VERSION */
+    size_t   size;        /* 必须 >= 对应完整表的 sizeof */
+} FeajsAbiHeader;
 
 /* UTF-8 字符串视图（不要求 nul 终止；len == 0 时 ptr 可为 NULL）。 */
 typedef struct FeajsStr {

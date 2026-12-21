@@ -437,6 +437,8 @@ fn golden_json(o: &Outcome) -> String {
     s
 }
 
+// 容差口径：golden 记 rtol=atol=1e-14；Rust 侧用 atol + rtol·max(|a|,|b|)（与 JS 侧更严格的
+// 绝对差 max|a−b| ≤ 1e-14 相比略宽松，但实测差均为 0）。
 fn close(a: f64, b: f64, rtol: f64, atol: f64) -> bool {
     (a - b).abs() <= atol + rtol * a.abs().max(b.abs())
 }

@@ -1,6 +1,9 @@
 # M6-01 · 实例级 Registry + 内置材料经 registry 注册 + JS class 单轴材料注册
 
-> 状态：已实现（父代理验收后提交）。
+> 状态：已实现 + 独立审查修订（M6-01 提交 `2e9c061`；M6-01+02+03 整体独立审查结论
+> 「0 Blocker / 4 Major / 5 Minor / 3 Nit，修订 4 Major 后可通过」→ 修订已落地；本切片核心
+> Registry / JS class 语义未变，仅 `js_material::copy_own_props` 追加跳过保留键 `__h`/`__proto__`，
+> 并同步文档与测试）。
 > 范围：`feajs-core::registry` · `feajs-materials::builtin_registry()` · `feajs-api::Session.registry` ·
 > `feajs-wasm` 内置材料规格改走 registry · `fea.registerUniaxialMaterial`（JS class 单轴材料）·
 > 测试 / 示例 / 文档双轨。

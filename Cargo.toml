@@ -16,6 +16,8 @@ members = [
     "crates/feajs-plugin-host",
     "plugins/my-damper",
     "plugins/bad-abi",
+    "plugins/bad-short-abi",
+    "plugins/bad-clone",
     "plugins/truss2",
 ]
 

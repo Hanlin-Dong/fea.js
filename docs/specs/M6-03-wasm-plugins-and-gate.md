@@ -1,6 +1,8 @@
 # M6-03 · WASM 插件运行时（`loadWasmPlugin`）+ 自定义单元 `plugins/truss2` + 四形态 Gate（wasm / JS class）+ 浏览器运行时 fetch 插件
 
-> 状态：已实现（M6 收尾切片；提交「父代理验收后提交」；独立审查待父代理安排）。
+> 状态：已实现 + 独立审查修订（M6 收尾切片；提交 `38340d0`；独立审查结论
+> 「0 Blocker / 4 Major / 5 Minor / 3 Nit，修订 4 Major 后可通过」→ 修订已全部落地，
+> 审查修订随后的提交）。
 > 范围：`feajs-plugin-sdk-macros` / `feajs-plugin-abi`（`feajs_out_ptr`）· `plugins/truss2`（自定义单元 wasm 插件）·
 > `plugins/bad-abi`（wasm32 导出）· `feajs-api`（`Session::next_elem_tag` / `add_boxed_element`）·
 > `feajs-wasm`（`js_element.rs`：`registerPluginElement` / `JsElement` / `Model.__addPluginElement`）·
@@ -18,10 +20,11 @@
    - 校验 `feajs_abi_version() === 1`，否则 `FeaError`（`name = "FeaError"`、`code = "abiMismatch"`，
      消息 `plugin ABI mismatch: got <got>, want 1`）；
    - **uniaxial**：读 `feajs_material_name_ptr/len`（UTF-8）与 manifest/`opts.name` 一致性校验，
-     构造共享原型对象（`__h` 惰性 `feajs_create`；取值类 op 经 `feajs_out_ptr()` 取可写静态 `f64`
-     地址、`feajs_call(..., out)` 后**每次重新取 `memory.buffer`** 用 `DataView.getFloat64(out, true)`
-     读取），注册进 `registerUniaxialMaterial(name, proto)`；返回 `{ name, kind: "uniaxial",
-     materials: [name], abiVersion: 1 }`；
+     构造共享原型对象（内部句柄存 `Symbol("feajs.plugin.handle")` 实例属性、惰性 `feajs_create`；
+     取值类 op 经 `feajs_out_ptr()` 取可写静态 `f64` 地址、`feajs_call(..., out)` 后**每次重新取
+     `memory.buffer`** 用 `DataView.getFloat64(out, true)` 读取），注册进
+     `registerUniaxialMaterial(name, proto)`（同名已注册则跳过注册、幂等返回 info）；返回
+     `{ name, kind: "uniaxial", materials: [name], abiVersion: 1 }`；
    - **element**：校验 `feajs_elem_nnodes/ndm/ndf = 2/2/2` 与 `feajs_elem_stiffness/force` 导出，
      创建 bridge 工厂并 `registerPluginElement(name, factory)`；返回 `{ name, kind: "element",
      elements: [name], abiVersion: 1 }`；之后 `m.addElement({ kind, nodes: [i, j], ka, kt })` 可用。
@@ -40,8 +43,9 @@
    对照 golden；实测最大绝对差均为 `0e0`（≤1e-14；与 M6-02 builtin/dylib 的 `0e0` 合并为四形态位级一致）。
 6. 浏览器 demo 运行时 fetch 插件：`apps/web/public/plugins/{my-damper,truss2}/{plugin.wasm,manifest.json}`
    （由 `scripts/build-plugins.mjs` 构建并复制）；`apps/web/src/examples/example_plugin.js` 第 5 个示例；
-   E2E 第 11 项断言 `page.on("request")` 见到 `/plugins/my-damper/plugin.wasm` 请求、运行 ok、
-   `framesRendered` 增长。
+   E2E 第 11 项断言页面 ready 后清空记录、点击 Run 后发生 `/plugins/my-damper/plugin.wasm` 的
+   `resourceType=fetch` / HTTP 200 / `response.ok()` 请求、运行 ok、`framesRendered` 增长；并在**同一
+   常驻 Worker 连续第二次 Run** 仍 ok（缓存命中、无新增插件 fetch）。
 7. 文档：`docs/plugins.md` 定稿、本 spec、`docs/MILESTONE-M6.md`、`docs/00` §3i 全勾 + 头部状态、
    `README.md`、用户文档 `docs/guide/plugins.md` + `site/guide/plugins.md` + 侧栏 + 链接、`apps/web/README.md`。
 
@@ -124,7 +128,7 @@ loadWasmPlugin(
    - 请求名（若给出）与插件导出名 **必须一致**，否则 `FeaError("abiMismatch")`：消息
      `plugin ABI mismatch: exported material name "X" does not match requested name "Y"`；
    - 最终 `name = 请求名 ?? 导出名`。
-3. **proto**（普通对象，方法以 `this = 实例` 调用；`this.__h` 惰性创建）：
+3. **proto**（普通对象，方法以 `this = 实例` 调用；内部句柄存 `Symbol("feajs.plugin.handle")`，惰性创建）：
 
    | 方法 | 行为 |
    |---|---|
@@ -136,13 +140,20 @@ loadWasmPlugin(
    | `commit()` | `op=4`（out 传 `0`；状态码非 0 → 抛错） |
    | `revert()` | `op=5` |
    | `revertToStart()` | `op=8` |
-   | `clone()` | `ensureH(this)` → `feajs_clone(h)`；null → 抛 `FeaError("other")`；返回 `Object.create(proto)` 且 `__h = newHandle` |
+   | `clone()` | `ensureH(this)` → `feajs_clone(h)`；null → 抛 `FeaError("other")`；返回 `Object.create(proto)` 且 `o[H] = newHandle`（Symbol 键） |
 
-   `ensureH(self)`：`self.__h == null` 时 `feajs_create()`（null → 抛错 `other`）并写入实例自有属性 `__h`
-   （不在共享 proto 上）。`op` 常量与 `FEAJS_WASM_OP_*` 一致（1..8；`OP_CLONE=9` 保留，克隆走独立导出）。
-4. `wasm.registerUniaxialMaterial(name, proto)`：注册进 Rust `PROTOS`（名称空/重名/与内置冲突 → 原样
+   `const H = Symbol("feajs.plugin.handle")`；`ensureH(self)`：`self[H]` 为 undefined/null/0 时
+   `feajs_create()`（null → 抛错 `other`）并写入实例自有 **Symbol** 属性（不在共享 proto 上）。
+   `Object.keys` / 规格自有字符串属性复制看不到 Symbol，因此恶意规格 `{ kind: "MyDamper", __h: 4 }`
+   无法覆盖内部句柄；`feajs-wasm::js_material::copy_own_props` 另显式跳过保留键 `__h` / `__proto__`
+   （防注入/原型污染）。`op` 常量与 `FEAJS_WASM_OP_*` 一致（1..8；`OP_CLONE=9` 保留，克隆走独立导出）。
+4. **幂等**：`wasm.__feajsHasUniaxialMaterial(name)`（内置 / JS class / 插件原型任一已注册）为 true 时
+   跳过 `registerUniaxialMaterial`，直接返回 info（同进程同名首次注册为准；不重复注册/不抛错）。
+   否则 `wasm.registerUniaxialMaterial(name, proto)`：注册进 Rust `PROTOS`（名称空/与内置冲突 → 原样
    抛 `FeaError("badArgs")`；JS 异常直接传播）。
 5. 返回 `{ name, kind: "uniaxial", materials: [name], abiVersion: 1 }`。
+6. **缓存**（`loadWasmPlugin` 层，见 §2.2 与 §2.6）：按 `kind + name + source` 缓存 Promise，重复调用
+   返回同一 info；缓存命中前仍先做 `manifest.abi_version` 校验。
 
 **句柄生命周期（诚实的限制）**：`feajs_create` / `feajs_clone` 产生的插件句柄**不会**自动调用
 `feajs_destroy`（未使用 `FinalizationRegistry`；`JsUniaxialMaterial` 的 `Drop` 只移除 JS 对象表项，
@@ -175,17 +186,22 @@ JS 对象被 GC 后 wasm 线性内存中的句柄仍保留）。页面上所有�
        → `new Float64Array(exp.memory.buffer, ptr, 4).slice()`；
      - `update(coords, disp)`（可选）：仅校验输入；
      - `commit() / revert() / revertToStart() / clone()`（可选；`commit/revert/revertToStart` 空操作，
-       `clone()` 返回绑定同一 spec 的新 bridge；宿主 Rust `clone_box` 走「重新调用注册 factory」，不调
-       bridge.clone）。
+       `clone()` 返回绑定同一 spec 的新 bridge）。宿主 Rust `JsElement::clone_box` 协议：优先调用
+       bridge 可选 `clone()`（返回对象须为非 null/非数组对象且带 `stiffness`/`force`），登记为新 bridge
+       id（保留 spec）；bridge 无 `clone` / 抛异常 / 返回非法值时回退「重新调用注册 factory(spec)」；
+       两者均失败视为 ABI 契约违约 panic。`Truss2` 无状态，两种路径等价。
    - 每次读取都从 `exp.memory.buffer` 现取 `Float64Array` 视图并 `.slice()` 拷贝（静态输出缓冲可能被下一次
      调用覆盖，且 `memory.grow` 会使旧视图失效）。
-4. `wasm.registerPluginElement(name, factory)`（Rust 侧校验 name 非空、非内置单元 kind、不重名、factory 为函数）。
+4. **幂等**：`wasm.__feajsHasPluginElement(name)` 为 true 时跳过 `registerPluginElement`，直接返回 info。
+   否则 `wasm.registerPluginElement(name, factory)`（Rust 侧校验 name 非空、非内置单元 kind、不重名、
+   factory 为函数）。
 5. 返回 `{ name, kind: "element", elements: [name], abiVersion: 1 }`。
 
 **错误码**：fetch / JSON / 响应读取 → `io`；坏字节 / ABI 版本 / 缺导出 / imports≠0 / 名称或维度不一致 /
-manifest 声明的 nnodes/ndm/ndf≠2 → `abiMismatch`；选项/格式/多材料/名称冲突/注册重名 → `badArgs`；
+manifest 声明的 nnodes/ndm/ndf≠2 → `abiMismatch`；选项/格式/多材料/名称冲突 → `badArgs`；
 插件方法返回非 0 状态码（uniaxial）→ `other`（`wasm.registerUniaxialMaterial` 等原样 FeaError）；
 插件加载后 `registerUniaxialMaterial` / `registerPluginElement` 的 Rust 校验错误身份（name/code/message）原样传播。
+JS factory 返回非对象 / 缺必需 `stiffness` / `force` → `badArgs`（`JsElement::create` 前置校验）。
 
 ### 2.5 错误码表（JS 运行时）
 
@@ -199,9 +215,27 @@ manifest 声明的 nnodes/ndm/ndf≠2 → `abiMismatch`；选项/格式/多材�
 | manifest `abi_version` ≠ 1 | `abiMismatch` |
 | `fetch` 失败 / HTTP 非 2xx / 读取响应失败 / manifest JSON 失败（fetch） | `io`；JSON 解析失败为 `badArgs` |
 | 未知 opts 键 / 非法 source 类型 / 多材料或多单元 manifest / opts 与 manifest 名称/kind 冲突 | `badArgs` |
-| 已注册名再次 `loadWasmPlugin` | `badArgs`（来自 `registerUniaxialMaterial` / `registerPluginElement`，消息 `already registered` / `is already registered`） |
-| `addElement` 插件规格校验（§4.4）或 JS factory 校验（零长度/非有限） | `badArgs`（消息含 `plugin element "Truss2"` 与具体原因） |
+| 已注册名再次 `loadWasmPlugin`（同 source/name） | **不再报错**（幂等）：缓存命中返回同一 info；已注册（`__feajsHasUniaxialMaterial` / `__feajsHasPluginElement`）跳过注册返回 info（首次注册为准） |
+| `addElement` 插件规格校验（§4.4）或 JS factory 校验（零长度/非有限 / 返回非对象或缺 `stiffness`/`force`） | `badArgs`（消息含 `plugin element "Truss2"` 与具体原因） |
 | `feajs_call` 返回非 0 / `feajs_create`/`feajs_clone` 返回 null | `other` |
+
+### 2.6 幂等与缓存（`loadWasmPlugin`）
+
+- **缓存键** = `kind + "|" + name（或空） + "|" + source 标识`：
+  - URL 字符串 / `URL`：`url:<String(source)>`；
+  - `ArrayBuffer` / `ArrayBufferView`：`bytes:<字节长度>:<FNV-1a 32 位内容哈希>`；
+  - `Response` / `WebAssembly.Module`：无法稳定标识内容，不缓存（注册阶段仍由 has 检查幂等跳过）。
+- 缓存 **Promise**（并发调用共享同一 in-flight Promise）；失败时移除该键允许重试；成功后若 `info.name`
+  与预取名不同（无 manifest 名场景）同时写 `kind|info.name|source` 键；若最终键与尝试键相同不重复回读
+  （避免 Promise 自等待）。重复调用返回**同一 `info` 对象**（不重复实例化/编译/注册）。
+- **校验顺序**：`manifest.abi_version` 在缓存命中**之前**校验（相同 source/name 但 manifest 声明版本
+  错误仍抛 `abiMismatch`）。
+- **同名策略**：同进程同名（内置 / JS class / 插件）首次注册为准；`__feajsHasUniaxialMaterial(name)` /
+  `__feajsHasPluginElement(name)` 为 true 时直接返回 info（不重复注册、不抛错）。同一 wasm 但请求
+  不同 name（与导出名不一致）仍抛 `abiMismatch`。
+- 测试：`tests/js/m6_wasm_plugin.test.ts` 覆盖 bytes 重复调用（同一 info + 数值一致）、URL 重复调用
+  （只 fetch 一次 + 同一 info + 数值一致）、不同 name 冲突、truss2 重复加载；E2E 第 11 项在同一常驻
+  Worker 连续 Run 两次均 ok 且无第二次插件 fetch（见 §6.3）。
 
 ## 3. `plugins/truss2`（自定义单元 WASM 插件）
 
@@ -285,7 +319,8 @@ impl Session {
   `#![forbid(unsafe_code)]` 保持）。
 - `JsElement::create(kind, tag, i, j, spec)`：查工厂 → `factory.call1(undefined, spec)`（不持
   `RefCell` 借用；JS 异常 `code=="badArgs"/"nonFinite"` 映射 `FeaError::BadArgs/NonFinite`，其余 `Other`）
-  → 校验返回对象含 `stiffness`/`force` 函数 → 新 `id` 登记 `BRIDGES { bridge, spec }`。
+  → 校验返回对象为非 null/非数组对象且含 `stiffness`/`force` 函数（不满足 → `FeaError("badArgs")`）
+  → 新 `id` 登记 `BRIDGES { bridge, spec }`。
 - `Element` 实现：
 
   | trait 方法 | 行为 |
@@ -298,7 +333,7 @@ impl Session {
   | `commit_state / revert_to_last_commit / revert_to_start` | 可选 bridge `commit / revert / revertToStart`（缺失 → Ok；JS 异常映射） |
   | `axial_force / basic_force / section_* / stress / strain` | trait 默认 `None` → `ElementRef` 对应查询报 `unimplemented` |
   | `has_mass()` | `false`（`massMatrix()` 无该单元贡献；trait 默认 `mass_matrix`） |
-  | `clone_box()` | 用 `BRIDGES[id].spec` 重新调用注册工厂得到新 bridge id（独立 bridge）；失败/句柄失效 panic（ABI 契约违例，文档写明） |
+  | `clone_box()` | **优先**调用 bridge 可选 `clone()`：返回须为非 null/非数组对象且带 `stiffness`/`force`，登记为**新 bridge id**（保留同一 spec，状态由 bridge 复制）；无 `clone` / 抛异常 / 返回非法值 → **回退**用 `BRIDGES[id].spec` 重新调用注册 factory；仍失败或句柄失效 panic（ABI 契约违例，文档写明）。`Truss2` 无状态两路径等价 |
   | `Drop` | 从 `BRIDGES` 移除 `id`（JS bridge/spec 由 JS GC 回收） |
   | `body_force_load / surface_load` | trait 默认 → `Unimplemented`（facade `eleLoad` 不接受该单元） |
 
@@ -361,7 +396,8 @@ export type WasmPluginInfo =
   （仅避免同进程已注册重名——`registerUniaxialMaterial` 重名报 `badArgs`）；两 proto/插件公式逐字同序。
 - 比较口径（`m6_four_forms.test.ts` 与 Rust `compare_outcomes` 一致）：`u_final`、`reactions_final`、
   `t_final`、`basic_force_final`、`section_force_final`、`section_deformation_final` 与 10 步每步
-  `t / norm / u / reactions / iterations`；容差 `rtol=atol=1e-14`。
+  `t / norm / u / reactions / iterations`；golden 记 `rtol=atol=1e-14`。断言口径：Rust 用
+  `atol + rtol·max(|a|,|b|)`，JS 用更严格的**绝对差** `max|a−b| ≤ 1e-14`（不放大相对容差）；实测差全为 0。
 - 结论：同一 `MyDamper` 公式四形态（builtin / dylib / wasm / JS class）位级一致（差 0，≤1e-14）。
 
 ## 6. 浏览器 demo 运行时 fetch 插件
@@ -402,59 +438,71 @@ Worker 内 `fetch("/plugins/...")` 相对 worker origin（Vite preview 同源根
 ### 6.3 E2E（第 11 项）`apps/web/e2e/simulator.spec.js`
 
 - 原第 1 项更新为示例 5 个（下拉 `option` 数 `toBe(5)`，含 `WASM 插件`）；原 10 项断言保持通过。
-- 新增第 11 项「WASM 插件示例…」：`page.on("request")` 捕获请求，选 `example_plugin` → 运行 →
+- 新增第 11 项「WASM 插件示例…」：`page.on("response")` 记录 `{url, resourceType, method, status, ok}`，
+  `page.goto` → `waitReady` → 选 `example_plugin` → **清空记录**（只保留点击 Run 之后的请求）→ 运行 →
   `status=data-state=ok`、错误框隐藏、summary 含 `MyDamper` / `plugin.wasm` / `WASM 插件`；`lastRun.ok`、
   `title` 含 `WASM 插件`、`frameCount = 11`、`summaryText` 含 `MyDamper` 与 `plugin`、`view3d=false`；
-  请求列表含 `/plugins/my-damper/plugin.wasm`（证明 Worker 运行时 fetch）；`framesRendered` 从 >0 增长；
-  截图默认写 `apps/web/test-results/m6-plugin.png`（gitignore，不入库），仅 `FEAJS_DOCS_SCREENSHOT=1`
-  写 `docs/images/m6-plugin.png`（本次未生成 docs 图）。
-- 实测：`pnpm --filter feajs-web test:e2e` **11 passed / 0 failed**（3.1 m；默认 msedge + SwiftShader）。
+  捕获 `/plugins/my-damper/plugin.wasm` 请求须 `resourceType = "fetch"`、`method = "GET"`、`status = 200`、
+  `response.ok() = true`；`framesRendered` 从 >0 增长；随后**连续第二次点击 Run**（同一常驻 Worker，
+  不重建）→ 仍 `ok`、`frameCount = 11`、summary 数值行一致（`5.000000` / `0.07499829`）、`workerReady`
+  仍 true、**无新增插件 wasm fetch**（缓存命中）。截图默认写 `apps/web/test-results/m6-plugin.png`
+  （gitignore，不入库），仅 `FEAJS_DOCS_SCREENSHOT=1` 写 `docs/images/m6-plugin.png`（本次未生成 docs 图）。
+- 实测：`pnpm --filter feajs-web test:e2e` **11 passed / 0 failed**（3.2 min；默认 msedge + SwiftShader）。
 
 ## 7. 测试清单与验证数字
 
-### 7.1 新增 Rust 测试（+4；324 → 328）
+### 7.1 Rust 测试（M6-03 原 +4；独立审查修订再 +6 → 328 → **334** pass）
 
 | 位置 | 数量 | 内容 |
 |---|---|---|
 | `plugins/truss2/src/lib.rs` 单测 | 4 | 轴向刚度/力对角；倾斜杆对称 + `force == K·u` + 平衡 + `kt=0` 轴向；非法输入 NaN + 常量/名称；导出静态缓冲往返（零长度 NaN） |
-| 合计 | **4** | 原 324 → **328 passed / 0 failed**（1 ignored 为既有 doctest） |
+| `plugins/bad-short-abi/src/lib.rs` 单测 | 1 | 前缀 `abi_version = 1, size = 8`（16 B 短表）且 `size < sizeof(FeajsPluginV1)` |
+| `feajs-plugin-abi` 单测 | +1 | `FeajsAbiHeader` 布局 16 B / 与三种表前缀偏移一致；`check_header` 版本错 / 短表 `SizeTooSmall` / 空指针 |
+| `feajs-plugin-host` 库内单测 | +2 | `intern_str` 去重（跨线程同指针）；短 vtable 前缀拒绝 `AbiMismatch{0,1}` |
+| `feajs-plugin-host/tests/loader.rs` | +2 | `bad-short-abi` → `AbiMismatch{0,1}`（不越界读）；`bad-clone` 加载成功、`clone_box` panic 含 `clone`/`ABI violation` |
+| `feajs-cli/tests/cli.rs`（ignored） | +1 | 模板 `[workspace]` 真实 `cargo build --manifest-path` 冒烟（默认忽略；手动 `--ignored` 通过） |
+| 合计 | **+6（+1 ignored）** | 原 328 → **334 passed / 0 failed / 2 ignored**（1 既有 doctest + 1 CLI 冒烟） |
 
-> `feajs-plugin-abi` 既有单测追加 `FEAJS_WASM_EXPORT_OUT_PTR` 断言（不新增测试函数）。
-> `cargo fmt --all -- --check` ✓；`cargo clippy --workspace --all-targets -- -D warnings` ✓（含 `plugins/truss2` 与 `bad-abi` wasm32 cfg）。
+> `cargo fmt --all -- --check` ✓；`cargo clippy --workspace --all-targets -- -D warnings` ✓（含 `plugins/{truss2,bad-abi,bad-short-abi,bad-clone}`）。
 
-### 7.2 新增 JS 测试（+2 文件 / +10 tests；26 files·162 → 28 files·172）
+### 7.2 JS 测试（M6-03 原 +2 文件 / +10 tests；修订再 +4 → 28 files · **176** tests）
 
 | 文件 | 数量 | 内容 |
 |---|---|---|
-| `tests/js/m6_wasm_plugin.test.ts` | 7 | my-damper 元数据；单步 Truss + DisplacementControl（`axialForce = 0.9952736318407962`、初始/提交后切线、`force`）；ABI/坏字节/缺导出/名称不一致/manifest abi 2/非法选项/重名 → FeaError 码；truss2 元数据；kt=0 等价内置 Truss + kt>0 倾斜杆解析解 + `systemMatrix` 4×4 + `ElementRef.force = K·u`；两单元链 + NewtonRaphson 两步（串联刚度/逐级加载/commit）；addElement 规格校验（缺 nodes/数量/非 Node/重名/未知 kind/维度/缺 ka/非有限/字符串/零长度）→ `badArgs` |
-| `tests/js/m6_four_forms.test.ts` | 3 | golden 自检；wasm 形态 vs golden `0e0`；JS class 形态 vs golden `0e0` 且 wasm vs JS `0e0` |
-| 合计 | 10 | 28 files / 172 tests passed（`pnpm test`，≈8 s） |
+| `tests/js/m6_wasm_plugin.test.ts` | 11 | my-damper 元数据；单步 Truss + DisplacementControl（`axialForce = 0.9952736318407962`、初始/提交后切线、`force`）；ABI/坏字节/缺导出/名称不一致/manifest abi 2/非法选项 → FeaError 码；**重复加载幂等返回同一 info（原 badArgs 改为成功）**；**`__h` 注入 0/4/8/1053072 与无 `__h` 逐位一致**；truss2 元数据；kt=0 等价内置 Truss + kt>0 倾斜杆解析解 + `systemMatrix` 4×4 + `ElementRef.force = K·u`；两单元链 + NewtonRaphson 两步；addElement 规格校验 → `badArgs`；**bytes 两次加载同一 info + 数值一致 + 不同 name → abiMismatch；URL 两次加载只 fetch 一次 + 同一 info + 数值一致；truss2 重复加载同一 info** |
+| `tests/js/m6_four_forms.test.ts` | 3 | golden 自检；wasm 形态 vs golden `0e0`；JS class 形态 vs golden `0e0` 且 wasm vs JS `0e0`（注释注明容差口径） |
+| 合计 | 14 | 28 files / **176 tests** passed（`pnpm test`，≈8 s） |
 
-### 7.3 验证命令与实测（2026-12-21）
+### 7.3 验证命令与实测（2026-12-21，修订后全量复验）
 
 ```bash
 export PATH="$HOME/.cargo/bin:$PATH"; cd /d/OpenSeesRust
-cargo build -p my-damper -p bad-abi -p truss2                        # native cdylib
+cargo build -p my-damper -p bad-abi -p bad-short-abi -p bad-clone -p truss2  # native cdylib
 cargo build -p my-damper -p truss2 -p bad-abi --target wasm32-unknown-unknown --release
-cargo test --workspace                                               # 328 passed / 0 failed
+cargo test --workspace                                               # 334 passed / 0 failed / 2 ignored
+cargo test -p feajs-cli --test cli -- --ignored                      # CLI 模板真实构建 1 passed
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 env -u NODE_OPTIONS pnpm build:plugins                               # 产物复制
 env -u NODE_OPTIONS pnpm --filter fea.js build:release               # host wasm release
-env -u NODE_OPTIONS pnpm --filter feajs-web check:budget            # raw 1,056,182 B / gzip-9 371,973 B
-env -u NODE_OPTIONS pnpm test                                        # 28 files / 172 tests
+env -u NODE_OPTIONS pnpm --filter feajs-web check:budget            # raw 1,056,805 B / gzip-9 372,565 B
+env -u NODE_OPTIONS pnpm test                                        # 28 files / 176 tests
 node examples/*.js                                                   # 26/26
 env -u NODE_OPTIONS pnpm --filter feajs-web build                    # 插件静态资源入 dist/plugins
-env -u NODE_OPTIONS pnpm --filter feajs-web test:e2e                # 11 passed (3.1 m)
+env -u NODE_OPTIONS pnpm --filter feajs-web test:e2e                # 11 passed (约 3.3 m)
 env -u NODE_OPTIONS pnpm docs:build                                  # VitePress 出站
 grep -rn "codex\|审查\|M[0-9]-" site --include=*.md                  # 空
 ```
 
-- 宿主体积：wasm-web / wasm-node raw **1,056,182 B**（1.01 MiB）/ Node zlib gzip-9 **371,973 B**
-  （较 M6-02 的 1,032,464 / 364,232 增加 23,718 / 7,741 B：`JsElement` + 插件分派 + `out_ptr` 等绑定代码）。
+- 宿主体积：wasm-web / wasm-node raw **1,056,805 B**（1.01 MiB）/ Node zlib gzip-9 **372,565 B**
+  （较审查前 1,056,182 / 371,973 增 623 / 592 B：`__feajsHasUniaxialMaterial` 导出与相关绑定）。
   门限 ≤1,572,864 / ≤512,000 通过。
-- 插件产物：`my-damper` 41,992 B · `truss2` 1,623 B · `bad-abi` 146 B；Host 构建仅新增 workspace member
-  `plugins/truss2`（`Cargo.lock` 更新）。
+- 插件产物：`my-damper` 41,992 B · `truss2` 1,623 B · `bad-abi` 146 B（重建后字节数不变）；Host 构建新增
+  workspace members `plugins/bad-short-abi` 与 `plugins/bad-clone`（`Cargo.lock` 更新）。
+- 独立回归实验（scratch，Node，修复后）：`__h = 0/4/8/1053072` 均与无 `__h` 完全相同
+  （K = `[100,-100,0]`、轴力 `0.9952736318407962`、force = `[-0.9952736318407962,0,0.9952736318407962,0]`）；
+  `example_plugin.js` 同进程连续两次执行均 `ok=true`、10 步、每步 2 迭代、`uy=5.000000`、
+  `rz=0.07499829`、`t=9.373072e-4`（第二次无异常）。
 
 ## 8. 已知限制与偏差（诚实记录）
 
@@ -469,7 +517,8 @@ grep -rn "codex\|审查\|M[0-9]-" site --include=*.md                  # 空
    `feajs-plugin-abi`）。
 5. **元素 API 限制**：`JsElement` 无 `axialForce/basicForce/sectionForce/stress/strain`（trait 默认
    `None` → `ElementRef` 查询报 `unimplemented`）；无质量（`has_mass = false`；`massMatrix` 无贡献）；
-   `bodyForce/surfaceLoad` 未实现（`unimplemented`）；`clone_box` 失败即 panic（不返回 `Result`）。
+   `bodyForce/surfaceLoad` 未实现（`unimplemented`）；`clone_box` 优先 bridge.clone()、失败回退重调
+   factory，均失败 panic（不返回 `Result`，ABI 契约违约）。
 6. **wasm 无 imports、单线程**：仅支持 0 imports 自包含模块；同一 wasm 实例不跨线程；`static mut` 输出缓冲
    在 native 并发调用不安全（仅 wasm 单线程 / 单测顺序调用）。
 7. **JS 桥接校验阈值**：`L <= 1e-12` 拒绝；原生 `Truss2` 函数对非法输入填 `NaN`（不 panic）。
@@ -479,5 +528,9 @@ grep -rn "codex\|审查\|M[0-9]-" site --include=*.md                  # 空
    `loadWasmPlugin` 以 `abiMismatch` 拒绝。
 10. **JS class 形态命名**：`MyDamperJs` 仅同进程避重名；公式与 `MyDamper` 相同。
 11. **docs 截图**：未生成 `docs/images/m6-plugin.png`（仅 `apps/web/test-results/m6-plugin.png`，gitignore）。
-12. **独立审查待父代理**：本切片未运行 codex 独立审查；待父代理安排并回填 `docs/MILESTONE-M6.md`/`docs/00`。
-13. **未 commit**：工作树改动留待父代理验收后提交（无 `git add/commit/push/reset`）。
+12. **独立审查与修订**：M6-01+02+03 独立审查结论「0 Blocker / 4 Major / 5 Minor / 3 Nit，修订 4 Major
+    后可通过」；全部 Major（ABI 前缀校验防短表越界、CLI 模板独立 `[workspace]`、WASM 句柄 Symbol 化、
+    `loadWasmPlugin` 幂等缓存/示例 5 二次运行）+ 5 Minor（`init` 失败调 `shutdown`、坏 `clone` 前置校验与
+    `plugins/bad-clone` 测试、`JsElement::clone_box` 优先 bridge.clone()（失败回退 factory）、名称
+    intern、文档回填）+ 3 Nit（容差口径注明、E2E 请求/响应断言加强、防御性回归）已修订并复验。
+13. **未 commit**：审查修订在工作树，留待父代理验收后提交（无 `git add/commit/push/reset`）。

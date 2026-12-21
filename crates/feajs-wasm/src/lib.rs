@@ -20,7 +20,7 @@ pub use classes::{
     Trig, Truss, HHT, TRBDF2,
 };
 pub use js_element::{has_plugin_element_js, register_plugin_element};
-pub use js_material::register_uniaxial_material;
+pub use js_material::{has_uniaxial_material_js, register_uniaxial_material};
 use wasm_bindgen::prelude::*;
 
 /// fea.js 的版本号（来自 Cargo.toml）。

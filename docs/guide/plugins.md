@@ -98,11 +98,13 @@ el.axialForce(); // 0.9952736318407962（MyDamper 的 stress(0.01) × A）
 
 - 浏览器 / Worker：`await fea.loadWasmPlugin("/plugins/my-damper/plugin.wasm", { manifest })`
   （先 `await fea.init()`；见浏览器模拟器第 5 个示例）。
-- 材料名必须与插件导出的名字一致（也可以不传 `manifest`，直接用插件导出名）；重复注册同名材料 →
-  `FeaError("badArgs")`。
+- 材料名必须与插件导出的名字一致（也可以不传 `manifest`，直接用插件导出名）。同一进程重复加载同一
+  插件（相同 `kind + name + source`）是幂等的：返回同一 `info`，不重复注册、不抛错；同名首次注册为准
+  （内置 / JS class / 插件）。同一 wasm 但请求不同 name（与导出名不一致）仍报 `abiMismatch`。
 - **ABI 不匹配**（例如插件的 `feajs_abi_version()` 不是 1）→ `FeaError`，`err.name === "FeaError"`、
   `err.code === "abiMismatch"`，消息含 `got <实际>, want 1`。
 - 坏字节 / 非 wasm / 需要 imports 的模块 / 缺少必需导出 → 同样 `abiMismatch`（消息说明原因）。
+- 插件材料规格里的 `__h` / `__proto__` 等保留键会被忽略；内部句柄不可通过材料规格覆盖。
 - 插件材料使用插件内固定常量（无参数）；材料句柄不做自动释放（实例生命周期内保留，页面卸载回收）。
 
 ### 2.2 自定义单元插件（`Truss2`）
@@ -149,7 +151,8 @@ m.systemMatrix(); // 含该单元 4×4 刚度块
 ## 3. 原生动态库插件（Rust，桌面/服务器）
 
 Rust 侧可用 C ABI v1 动态库（`crate-type = ["cdylib"]`）：`feajs-plugin-host::LoadedPlugin::load(path)`
-→ `install(&mut registry)`，或 `feajs plugin new <dir>` 生成模板。详见
+→ `install(&mut registry)`，或 `feajs plugin new <dir>` 生成模板（模板自带独立 `[workspace]`，
+生成到仓库 `plugins/<name>/` 后用 `cargo build --manifest-path plugins/<name>/Cargo.toml`）。详见
 [`docs/plugins.md`](../plugins.md) 的「原生动态库插件」与 SDK 章节。
 
 ## 4. 错误码与限制摘要
@@ -157,7 +160,7 @@ Rust 侧可用 C ABI v1 动态库（`crate-type = ["cdylib"]`）：`feajs-plugin
 | 情形 | 错误码 |
 |---|---|
 | ABI 版本不匹配 / 缺导出 / wasm 有 imports / 坏 wasm / manifest 名称或版本不一致 | `abiMismatch` |
-| 未知选项 / 非法 `source` / 多材料或多单元 manifest / 重名注册 / 规格校验失败（节点数、维度、`ka/kt`、零长度等） | `badArgs` |
+| 未知选项 / 非法 `source` / 多材料或多单元 manifest / 规格校验失败（节点数、维度、`ka/kt`、零长度等） | `badArgs` |
 | `fetch` 失败 / HTTP 非 2xx | `io` |
 | 插件方法返回失败 / 创建句柄失败 | `other` |
 

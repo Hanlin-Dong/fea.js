@@ -2,7 +2,10 @@
 //! M6-02 · `feajs` CLI 集成测试：`--version` 与 `plugin new` 模板生成/错误路径。
 //!
 //! 用 `env!("CARGO_BIN_EXE_feajs")` 调用已构建二进制；生成目录在 `<repo>/target/tmp/` 下
-//! （不跑 cargo 编译；只检查文件与关键内容）。
+//! （默认测试不跑 cargo 编译；只检查文件与关键内容）。
+//! 真实构建冒烟见 `#[ignore]` 测试 `plugin_new_template_builds_in_repo_plugins_dir`
+//! （手动执行：`cargo test -p feajs-cli --test cli -- --ignored`；生成到
+//! `plugins/_cli_smoke_tmp*` → `cargo build --manifest-path ...` → 始终清理）。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -90,6 +93,8 @@ fn plugin_new_generates_project_with_explicit_flags() {
     let out = stdout(&o);
     assert!(out.contains("my-x"), "{out}");
     assert!(out.contains("MyX"), "{out}");
+    assert!(out.contains("cargo build --manifest-path"), "{out}");
+    assert!(out.contains("Cargo.toml"), "{out}");
 
     for rel in ["Cargo.toml", "src/lib.rs", "manifest.json", "README.md"] {
         assert!(dir.join(rel).is_file(), "missing {rel}");
@@ -106,6 +111,8 @@ fn plugin_new_generates_project_with_explicit_flags() {
         cargo.contains("feajs-plugin-abi = { path = \"../../crates/feajs-plugin-abi\" }"),
         "{cargo}"
     );
+    // 模板自带独立 workspace（避免被根 workspace 显式 members 列表拒绝）。
+    assert!(cargo.contains("[workspace]"), "{cargo}");
 
     let lib = fs::read_to_string(dir.join("src/lib.rs")).unwrap();
     assert!(lib.contains("SPDX-License-Identifier"), "{lib}");
@@ -126,7 +133,10 @@ fn plugin_new_generates_project_with_explicit_flags() {
     let readme = fs::read_to_string(dir.join("README.md")).unwrap();
     assert!(readme.contains("my-x"), "{readme}");
     assert!(readme.contains("MyX"), "{readme}");
-    assert!(readme.contains("cargo build -p my-x"), "{readme}");
+    assert!(
+        readme.contains("cargo build --manifest-path plugins/my-x/Cargo.toml"),
+        "{readme}"
+    );
     cleanup(&dir);
 }
 
@@ -241,4 +251,60 @@ fn plugin_new_refuses_existing_file_path() {
     assert!(!o.status.success());
     assert!(stderr(&o).contains("不是目录"), "{}", stderr(&o));
     cleanup(&dir);
+}
+
+/// 真实构建冒烟（默认忽略，手动运行）：在仓库 `plugins/` 下生成模板（依赖 path `../../crates/...`
+/// 与独立 `[workspace]` 生效）→ `cargo build --manifest-path ...` 成功。无论成功/失败都清理临时目录。
+///
+/// 手动执行：`cargo test -p feajs-cli --test cli -- --ignored --nocapture`
+#[test]
+#[ignore = "真实 cargo build 冒烟（需数秒编译）；手动执行 --ignored"]
+fn plugin_new_template_builds_in_repo_plugins_dir() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("repo root");
+    let plugins_dir = repo.join("plugins");
+    fs::create_dir_all(&plugins_dir).expect("create plugins dir");
+    let dir = plugins_dir.join(format!("_cli_smoke_tmp_{}", std::process::id()));
+    cleanup(&dir);
+    struct Guard(PathBuf);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _guard = Guard(dir.clone());
+
+    let o = run(&[
+        "plugin",
+        "new",
+        dir.to_str().unwrap(),
+        "--name",
+        "cli-smoke-tmp",
+    ]);
+    assert!(o.status.success(), "plugin new failed: {}", stderr(&o));
+    let manifest = dir.join("Cargo.toml");
+    assert!(manifest.is_file());
+
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let build = Command::new(&cargo)
+        .args(["build", "--manifest-path", manifest.to_str().unwrap()])
+        .current_dir(repo)
+        .output()
+        .expect("spawn cargo build");
+    assert!(
+        build.status.success(),
+        "cargo build --manifest-path failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let dylib = if cfg!(target_os = "windows") {
+        dir.join("target/debug/cli_smoke_tmp.dll")
+    } else if cfg!(target_os = "macos") {
+        dir.join("target/debug/libcli_smoke_tmp.dylib")
+    } else {
+        dir.join("target/debug/libcli_smoke_tmp.so")
+    };
+    assert!(dylib.is_file(), "missing built cdylib: {}", dylib.display());
 }

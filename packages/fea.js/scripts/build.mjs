@@ -188,10 +188,13 @@ const __registerFacadeClasses = () => {
   wasm.__feajsRegisterClass("ElasticMembranePlateSection", wasm.ElasticMembranePlateSection);
 };
 // facade: M6-03 WASM 插件运行时（loadWasmPlugin；Node / 浏览器 / Worker 通用）
-//   - uniaxial：校验 feajs_abi_version() === 1 → 构造 proto（__h 惰性 feajs_create；取值类 op 用
+//   - uniaxial：校验 feajs_abi_version() === 1 → 构造 proto（内部句柄存 Symbol("feajs.plugin.handle")
+//     属性——Object.keys / 普通属性规格无法覆盖；惰性 feajs_create；取值类 op 用
 //     feajs_out_ptr() + 每次重新取 memory.buffer 的 DataView 小端读取）→ registerUniaxialMaterial；
 //   - element：校验 abi 与 feajs_elem_nnodes/ndm/ndf（2/2/2）→ 工厂 bridge（stiffness/force）→
 //     registerPluginElement；随后 m.addElement({ kind, nodes: [i, j], ka, kt }) 可用。
+//   - 幂等：同进程同名已注册（wasm.__feajsHasUniaxialMaterial / __feajsHasPluginElement）即跳过注册；
+//     loadWasmPlugin 另按 kind + name + source 标识缓存 Promise，重复调用返回同一 info（不重新实例化）。
 function __pluginError(message, code) {
   const e = new Error(message);
   e.name = "FeaError";
@@ -243,6 +246,46 @@ function __pluginIsArrayBuffer(src) {
 }
 function __pluginIsBytes(src) {
   return __pluginIsArrayBuffer(src) || ArrayBuffer.isView(src);
+}
+// loadWasmPlugin 幂等缓存：键 = kind + "|" + name（或空）+ "|" + source 标识。
+//   - URL 字符串 / URL：source 标识 = "url:" + String(source)；
+//   - ArrayBuffer / ArrayBufferView：source 标识 = "bytes:" + 字节长度 + ":" + FNV-1a 32 位内容哈希；
+//   - Response / WebAssembly.Module：无法稳定标识内容，不缓存（但注册阶段仍由
+//     __feajsHasUniaxialMaterial / __feajsHasPluginElement 幂等跳过，不重复注册）。
+// 缓存 Promise（并发去重）；失败时移除缓存项允许重试；成功后同时写入 finalKey（kind|info.name|source）。
+// 约定：同进程同名首次注册为准（已存在同名材料/单元即视为已加载，不重复注册/不抛错）。
+const __pluginCache = new Map();
+function __pluginSourceKey(source) {
+  if (typeof source === "string") return "url:" + source;
+  if (typeof URL !== "undefined" && source instanceof URL) return "url:" + String(source);
+  if (__pluginIsBytes(source)) {
+    const bytes = __pluginIsArrayBuffer(source)
+      ? new Uint8Array(source)
+      : new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
+    let h = 0x811c9dc5;
+    for (let i = 0; i < bytes.length; i++) {
+      h ^= bytes[i];
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return "bytes:" + bytes.length + ":" + h.toString(16);
+  }
+  return null;
+}
+function __pluginManifestName(manifest, kind) {
+  if (!manifest) return undefined;
+  if (kind === "uniaxial" && Array.isArray(manifest.materials) && manifest.materials.length === 1) {
+    const m = manifest.materials[0];
+    if (m && typeof m === "object" && !Array.isArray(m) && typeof m.name === "string" && m.name.trim() !== "") {
+      return m.name;
+    }
+  }
+  if (kind === "element" && Array.isArray(manifest.elements) && manifest.elements.length === 1) {
+    const e = manifest.elements[0];
+    if (e && typeof e === "object" && !Array.isArray(e) && typeof e.name === "string" && e.name.trim() !== "") {
+      return e.name;
+    }
+  }
+  return undefined;
 }
 async function __pluginCompile(source) {
   if (typeof WebAssembly === "undefined") {
@@ -440,14 +483,20 @@ function __pluginLoadUniaxial(exp, opts, manifest, abiVersion) {
     );
   }
   const name = requested !== undefined ? requested : exportedName;
+  // 幂等：同进程同名已注册（内置/JS/插件）直接返回 info，不重复注册、不抛错（首次注册为准）。
+  if (typeof wasm.__feajsHasUniaxialMaterial === "function" && wasm.__feajsHasUniaxialMaterial(name)) {
+    return { name: name, kind: "uniaxial", materials: [name], abiVersion: abiVersion };
+  }
   const OP_SET = 1, OP_STRESS = 2, OP_TANGENT = 3, OP_COMMIT = 4, OP_REVERT = 5, OP_STRAIN = 6, OP_INITIAL_TANGENT = 7, OP_REVERT_TO_START = 8;
+  // 内部句柄存 Symbol 键：Object.keys / 规格自有字符串属性复制无法触及，恶意规格 { __h: 4 } 无效。
+  const H = Symbol("feajs.plugin.handle");
   function ensureH(self) {
-    if (self.__h === undefined || self.__h === null) {
+    if (self[H] === undefined || self[H] === null || self[H] === 0) {
       const h = exp.feajs_create();
       if (!h) throw __pluginError("plugin material " + JSON.stringify(name) + ": feajs_create returned null", "other");
-      self.__h = h;
+      self[H] = h;
     }
-    return self.__h;
+    return self[H];
   }
   function callStatus(self, op, a0, a1) {
     const h = ensureH(self);
@@ -497,7 +546,7 @@ function __pluginLoadUniaxial(exp, opts, manifest, abiVersion) {
       const nh = exp.feajs_clone(h);
       if (!nh) throw __pluginError("plugin material " + JSON.stringify(name) + ": feajs_clone returned null", "other");
       const o = Object.create(proto);
-      o.__h = nh;
+      o[H] = nh;
       return o;
     },
   };
@@ -581,6 +630,10 @@ function __pluginLoadElement(exp, opts, manifest, abiVersion) {
     );
   }
   const name = requested;
+  // 幂等：同进程同名插件单元已注册（首次注册为准）直接返回 info，不重复注册/不抛错。
+  if (typeof wasm.__feajsHasPluginElement === "function" && wasm.__feajsHasPluginElement(name)) {
+    return { name: name, kind: "element", elements: [name], abiVersion: abiVersion };
+  }
   function checkCoords(coords) {
     if (!coords || typeof coords.length !== "number" || coords.length !== 4) {
       throw __pluginError("plugin element " + JSON.stringify(name) + ": expected coords Float64Array [x1, y1, x2, y2]", "badArgs");
@@ -699,11 +752,43 @@ export async function loadWasmPlugin(source, opts) {
     throw __pluginError("loadWasmPlugin: manifest must be an object", "badArgs");
   }
   const kind = __pluginMergeKind(o, manifest);
-  const mod = await __pluginCompile(source);
-  const exp = await __pluginInstantiate(mod);
-  const abiVersion = __pluginCheckAbi(exp);
-  if (kind === "element") return __pluginLoadElement(exp, o, manifest, abiVersion);
-  return __pluginLoadUniaxial(exp, o, manifest, abiVersion);
+  // manifest abi_version 校验在任何缓存命中之前（相同 source/name 但 manifest 声明错误版本仍需报错）。
+  __pluginCheckManifestAbi(manifest);
+  const sourceKey = __pluginSourceKey(source);
+  const preName = o.name !== undefined ? o.name : __pluginManifestName(manifest, kind);
+  const attemptKey = sourceKey ? kind + "|" + (preName === undefined ? "" : preName) + "|" + sourceKey : null;
+  if (attemptKey) {
+    const cached = __pluginCache.get(attemptKey);
+    if (cached) return cached;
+  }
+  async function run() {
+    const mod = await __pluginCompile(source);
+    const exp = await __pluginInstantiate(mod);
+    const abiVersion = __pluginCheckAbi(exp);
+    return kind === "element" ? __pluginLoadElement(exp, o, manifest, abiVersion) : __pluginLoadUniaxial(exp, o, manifest, abiVersion);
+  }
+  if (!attemptKey) return run();
+  let tracked = null;
+  const p = (async () => {
+    const info = await run();
+    if (sourceKey) {
+      const finalKey = info.kind + "|" + info.name + "|" + sourceKey;
+      // 注意：finalKey 可能与 attemptKey 相同（此时缓存条目就是本 Promise 自身，
+      // 不能在 run 内回读它，否则 Promise 自等待永不 settle）。
+      if (finalKey !== attemptKey) {
+        const existing = __pluginCache.get(finalKey);
+        if (existing) return existing;
+        __pluginCache.set(finalKey, Promise.resolve(info));
+      }
+    }
+    return info;
+  })().catch((e) => {
+    if (__pluginCache.get(attemptKey) === tracked) __pluginCache.delete(attemptKey);
+    throw e;
+  });
+  tracked = p;
+  __pluginCache.set(attemptKey, p);
+  return p;
 }
 `;
 
@@ -754,7 +839,8 @@ export declare function version(): string;
  * setTrialStrain(strain, rate) · stress() · tangent() · commit() · revert()。
  * 可选方法：getStrain() · initialTangent() · revertToStart() · clone()（缺省按浅拷贝克隆）。
  * 方法以 this = 材料实例 调用；实例由 Object.create(proto) 创建，并浅拷贝材料规格中除 kind
- * 外的自有可枚举属性（数组/对象为引用共享，需要深拷贝请实现 clone()）；状态应存于实例自有属性。
+ * 外的自有可枚举属性（保留键 __h / __proto__ 始终跳过；数组/对象为引用共享，需要深拷贝请
+ * 实现 clone()）；状态应存于实例自有属性。
  * name 非空且不得与内置材料或已注册名称重名；缺失必需方法 / 非法 proto → FeaError("badArgs")。
  */
 export declare function registerUniaxialMaterial(name: string, proto: Record<string, any>): void;
@@ -771,10 +857,15 @@ export declare function registerUniaxialMaterial(name: string, proto: Record<str
  *   feajs_material_name_ptr/len 与 manifest 名一致（不一致 → abiMismatch），构造共享原型
  *   并调用 registerUniaxialMaterial(name, proto)；返回 { name, kind: "uniaxial",
  *   materials: [name], abiVersion: 1 }。之后模型材料规格 { kind: "<name>" } 可用。
- *   句柄（feajs_create / feajs_clone）不自动 feajs_destroy（实例生命周期内保留，页面卸载回收）。
+ *   内部句柄（feajs_create / feajs_clone）保存在实例的 Symbol 属性中（规格 { __h: ... } 无效），
+ *   不自动 feajs_destroy（实例生命周期内保留，页面卸载回收）。
  * - element：校验 feajs_elem_nnodes/ndm/ndf 为 2/2/2 并注册插件单元；
  *   m.addElement({ kind: "<name>", nodes: [Node, Node], ka, kt }) 可用。返回
  *   { name, kind: "element", elements: [name], abiVersion: 1 }。
+ * - 幂等/缓存：按 kind + name + source 标识缓存 Promise（URL 用 url 字符串；bytes 用
+ *   长度 + FNV-1a 内容哈希；Response/Module 不缓存）。同进程重复调用同一 source/name 返回
+ *   同一 info（不重复实例化/注册）；同名已注册（内置/JS/插件，首次注册为准）也直接返回 info
+ *   而不抛错。不同 name 用同一 wasm（导出名不匹配）仍抛 FeaError("abiMismatch")。
  */
 export declare function loadWasmPlugin(
   source: string | URL | Response | WebAssembly.Module | ArrayBuffer | ArrayBufferView,

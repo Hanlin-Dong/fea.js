@@ -8,6 +8,8 @@
 // DisplacementControl 节点 2 uy +0.5 × 10 步；NewtonRaphson(1e-9, 30)）。
 // Rust 内置 vs dylib 已在 M6-02 以同一 golden 锁定（差 0）；本文件断言 wasm 与 JS class 均 ≤1e-14，
 // 并给出 wasm vs JS 的直接差（≤1e-14）。
+// 容差口径：golden 记 rtol=atol=1e-14；Rust 用 atol + rtol·max(|a|,|b|)，JS 侧采用更严格的
+// 绝对差 max|a−b| ≤ 1e-14（不放大相对容差；实测全为 0）。
 import { beforeAll, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";

@@ -96,6 +96,8 @@ el.axialForce(); // 0.9952736318407962
 - `opts`：`manifest`（描述名称/kind/材料或单元列表）、`manifestUrl`（未传 manifest 时 `fetch` 该 URL）、
   `name`、`kind`（`"uniaxial"` 或 `"element"`）。不传 manifest 时使用插件导出的材料名。
 - 名称不一致、ABI 版本不是 1、缺少必需导出、wasm 有 imports、坏字节 → `FeaError`，`code = "abiMismatch"`。
+- 同一进程重复加载同一插件（相同 kind + name + source）幂等：返回同一 `info`，不重复注册/不抛错；
+  同名首次注册为准。插件材料规格里的 `__h` / `__proto__` 等保留键会被忽略。
 - 插件材料使用插件内固定参数；句柄不自动销毁（实例存活期间保留，页面卸载回收）。
 
 ### 2.2 自定义单元插件（示例 `Truss2`）
@@ -138,13 +140,13 @@ m.systemMatrix(); // 含该单元刚度贡献
 | 情形 | 错误码 |
 |---|---|
 | ABI 版本不匹配 / 缺少必需导出 / wasm 有 imports / 坏 wasm / 名称或 manifest 不一致 | `abiMismatch` |
-| 未知选项 / 非法 `source` / 重名注册 / 插件材料或单元规格不合法（节点、维度、`ka/kt`、零长度等） | `badArgs` |
+| 未知选项 / 非法 `source` / 插件材料或单元规格不合法（节点、维度、`ka/kt`、零长度等） | `badArgs` |
 | `fetch` 失败 / HTTP 非 2xx | `io` |
 | 插件方法返回失败 / 创建句柄失败 | `other` |
 
 - 一个 `.wasm` 提供一个单轴材料或一个 2 节点 2D 单元；单线程；无 imports；ABI 版本 1。
 - 插件不是安全沙箱：只加载可信来源的 `.wasm` 或 JS 代码。
 - 浏览器示例：打开浏览器模拟器，选择「WASM 插件 · MyDamper 悬臂梁」，运行时 `fetch`
-  `/plugins/my-damper/plugin.wasm` 并求 10 步悬臂梁。
+  `/plugins/my-damper/plugin.wasm` 并求 10 步悬臂梁；同一页面可连续再次点击运行（结果一致，不重复 fetch）。
 
 原生动态库插件（Rust）与 SDK 的完整说明见仓库 `docs/plugins.md`。

@@ -208,12 +208,23 @@ test("Example 6.1：2D 实体简支梁，节点 5 / 23 位移", async ({ page })
   expect(st.view3d).toBe(false);
 });
 
-test("WASM 插件示例：运行时 fetch /plugins/my-damper/plugin.wasm、求解 ok、帧计数增长并截图", async ({ page }) => {
-  const requests = [];
-  page.on("request", (req) => requests.push(req.url()));
+test("WASM 插件示例：运行时 fetch /plugins/my-damper/plugin.wasm（200/fetch/点击后）、求解 ok、连续第二次 Run 仍 ok、帧计数增长并截图", async ({ page }) => {
+  // 记录请求/响应：页面 ready 后清空，只保留点击 Run 之后发生的请求。
+  const records = [];
+  page.on("response", (res) => {
+    const req = res.request();
+    records.push({
+      url: req.url(),
+      resourceType: req.resourceType(),
+      method: req.method(),
+      status: res.status(),
+      ok: res.ok(),
+    });
+  });
   await page.goto("/");
   await waitReady(page);
   await selectExample(page, "example_plugin");
+  records.length = 0;
   await runAndWait(page);
   await expect(page.getByTestId("status")).toHaveAttribute("data-state", "ok");
   await expect(page.getByTestId("error")).toBeHidden();
@@ -228,13 +239,40 @@ test("WASM 插件示例：运行时 fetch /plugins/my-damper/plugin.wasm、求�
   expect(st.lastRun.summaryText).toContain("MyDamper");
   expect(st.lastRun.summaryText).toContain("plugin");
   expect(st.view3d).toBe(false);
-  // 运行时 fetch 插件 wasm（Worker 内 loadWasmPlugin("/plugins/my-damper/plugin.wasm")）
-  expect(requests.some((u) => u.includes("/plugins/my-damper/plugin.wasm"))).toBe(true);
+  // 运行时 fetch 插件 wasm（Worker 内 loadWasmPlugin("/plugins/my-damper/plugin.wasm")）：
+  // 必须发生在清空记录（页面 ready + 选示例）之后，resourceType = fetch，HTTP 200。
+  const pluginReqs = records.filter((r) => r.url.includes("/plugins/my-damper/plugin.wasm"));
+  expect(pluginReqs.length).toBeGreaterThanOrEqual(1);
+  for (const r of pluginReqs) {
+    expect(r.resourceType).toBe("fetch");
+    expect(r.method).toBe("GET");
+    expect(r.status).toBe(200);
+    expect(r.ok).toBe(true);
+  }
+  const firstRunReqs = pluginReqs.length;
   const before = st.framesRendered;
   expect(before).toBeGreaterThan(0);
   await waitFramesGrow(page, before);
   const after = await state(page);
   expect(after.framesRendered).toBeGreaterThan(before);
+
+  // 同一常驻 Worker 内连续第二次 Run（不重建 Worker）：缓存/幂等生效，仍 ok 且结果一致，
+  // 不再触发新的插件 wasm fetch。
+  await runAndWait(page);
+  await expect(page.getByTestId("status")).toHaveAttribute("data-state", "ok");
+  await expect(page.getByTestId("error")).toBeHidden();
+  const st2 = await state(page);
+  expect(st2.lastRun.ok).toBe(true);
+  expect(st2.lastRun.title).toContain("WASM 插件");
+  expect(st2.lastRun.frameCount).toBe(11);
+  expect(st2.lastRun.summaryText).toContain("MyDamper");
+  // 结果一致（summary 含耗时 ms，数值行必须一致）
+  expect(st2.lastRun.summaryText).toContain("5.000000");
+  expect(st2.lastRun.summaryText).toContain("0.07499829");
+  expect(st2.workerReady).toBe(true);
+  const pluginReqsAfter = records.filter((r) => r.url.includes("/plugins/my-damper/plugin.wasm"));
+  expect(pluginReqsAfter.length).toBe(firstRunReqs);
+
   // 截图：默认 apps/web/test-results/m6-plugin.png（不入库）；FEAJS_DOCS_SCREENSHOT=1 时写 docs/images/m6-plugin.png
   const shotPath = WRITE_DOCS_SHOT ? PLUGIN_DOCS_SHOT_PATH : PLUGIN_SHOT_PATH;
   mkdirSync(path.dirname(shotPath), { recursive: true });

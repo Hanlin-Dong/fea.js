@@ -8,7 +8,8 @@
 //!   `setTrialStrain(strain, rate)` · `stress()` · `tangent()` · `commit()` · `revert()`；
 //!   可选 `getStrain()` · `initialTangent()` · `revertToStart()` · `clone()`。
 //! - 模型里使用材料规格 `{ kind: "<注册名>", ...参数 }`：创建材料时以 `Object.create(proto)`
-//!   生成实例，并把规格对象上除 `kind` 外的自有可枚举属性浅拷贝到实例（数组/对象按引用共享——
+//!   生成实例，并把规格对象上除 `kind` 外的自有可枚举属性浅拷贝到实例（**保留键 `__h` /
+//!   `__proto__` 始终跳过**，防止覆盖 WASM 插件内部句柄（`Symbol` 属性）或污染原型；数组/对象按引用共享——
 //!   需要深拷贝请实现 `clone()`）；所有方法以 `this = 实例` 调用，状态应存于实例自有属性
 //!   （不要放在共享的 proto 上）。
 //! - **Send 安全**：`UniaxialMaterial: Send` 而 `JsValue` 不是 `Send`。适配器本身只存
@@ -66,6 +67,18 @@ pub(crate) fn has_js_material(name: &str) -> bool {
     PROTOS.with(|m| m.borrow().contains_key(name))
 }
 
+/// 名称是否已被占用（内置单轴/ND 材料或已注册 JS 材料——含 wasm 插件注册的材料原型）。
+pub fn has_uniaxial_material(name: &str) -> bool {
+    with_builtin_registry(|r| r.contains_uniaxial(name) || r.contains_nd(name))
+        || has_js_material(name)
+}
+
+/// wasm 导出：`__feajsHasUniaxialMaterial(name)`（facade `loadWasmPlugin` 幂等注册用）。
+#[wasm_bindgen(js_name = "__feajsHasUniaxialMaterial")]
+pub fn has_uniaxial_material_js(name: &str) -> bool {
+    has_uniaxial_material(name)
+}
+
 fn get_function(obj: &JsValue, name: &str) -> Option<js_sys::Function> {
     let v = js_sys::Reflect::get(obj, &JsValue::from_str(name)).ok()?;
     v.dyn_ref::<js_sys::Function>().cloned()
@@ -121,6 +134,11 @@ fn create_with_proto(
     Ok(dst)
 }
 
+/// 规格对象中的内部保留键（始终跳过：`__h` 为插件句柄旧式键/防注入，`__proto__` 防原型污染）。
+fn is_reserved_spec_key(key: &str) -> bool {
+    matches!(key, "__h" | "__proto__")
+}
+
 fn copy_own_props(src: &JsValue, dst: &JsValue, skip: Option<&str>) -> Result<(), FeaError> {
     let src_obj: &js_sys::Object = src.dyn_ref().ok_or_else(|| {
         FeaError::bad_args("material: JS material spec must be a plain object (e.g. { kind, ... })")
@@ -129,7 +147,7 @@ fn copy_own_props(src: &JsValue, dst: &JsValue, skip: Option<&str>) -> Result<()
         let Some(key) = k.as_string() else {
             continue;
         };
-        if skip.is_some_and(|s| s == key) {
+        if skip.is_some_and(|s| s == key) || is_reserved_spec_key(&key) {
             continue;
         }
         let key_js = JsValue::from_str(&key);

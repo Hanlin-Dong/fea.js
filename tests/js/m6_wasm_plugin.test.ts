@@ -4,6 +4,7 @@
 // tests/assets/plugins/bad-abi.wasm（pnpm build:plugins 生成并入库）。
 import { beforeAll, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -157,12 +158,137 @@ describe("M6-03 · WASM 插件运行时（my-damper uniaxial）", () => {
     await expectAsyncFeaError(loadWasmPlugin(readFileSync(MY_DAMPER_WASM), { kind: "truss" } as any), "badArgs");
     await expectAsyncFeaError(loadWasmPlugin(42 as any), "badArgs");
 
-    // 同进程重复加载同名材料（registerUniaxialMaterial 重名）→ badArgs
-    const dup = await expectAsyncFeaError(
-      loadWasmPlugin(readFileSync(MY_DAMPER_WASM), { manifest: MY_DAMPER_MANIFEST }),
-      "badArgs",
+    // 同进程重复加载同名材料（registerUniaxialMaterial 原重名 badArgs）：现为幂等——
+    // 缓存命中返回同一 info（仍成功、不重复注册/不抛错）。
+    const dup = await loadWasmPlugin(readFileSync(MY_DAMPER_WASM), { manifest: MY_DAMPER_MANIFEST });
+    expect(dup).toBe(uniaxialInfo);
+    expect(dup).toEqual({
+      name: "MyDamper",
+      kind: "uniaxial",
+      materials: ["MyDamper"],
+      abiVersion: 1,
+    });
+  });
+
+  it("恶意规格注入 __h（0/4/8/1053072）不能覆盖内部句柄：与无 __h 结果逐位一致", () => {
+    const run = (spec: any) => {
+      const m = new Model({ ndm: 2, ndf: 2 });
+      const n1 = m.addNode(1, 0, 0);
+      const n2 = m.addNode(2, 1, 0);
+      n1.fix("all");
+      n2.fix("uy");
+      const el = m.addElement(new Truss({ i: n1, j: n2, A: 1, material: spec }));
+      m.plainPattern().nodalLoad(n2, { fx: 1 });
+      const k0 = denseFromSystemMatrix(m.systemMatrix());
+      const an = m.analysis("static", {
+        solver: "bandGeneral",
+        integrator: new DisplacementControl({ node: n2, dof: "ux", step: 0.01 }),
+        algorithm: new NewtonRaphson({ tol: 1e-12, maxIter: 30 }),
+      });
+      const res: any = an.run(1);
+      expect(res.ok).toBe(true);
+      return {
+        k00: k0[0][0],
+        k02: k0[0][2],
+        k11: k0[1][1],
+        axial: el.axialForce(),
+        force: Array.from(el.force()),
+      };
+    };
+    const base = run({ kind: "MyDamper" });
+    expect(base.k00).toBeCloseTo(100, 12);
+    expect(base.k02).toBeCloseTo(-100, 12);
+    expect(base.k11).toBeCloseTo(0, 12);
+    expect(base.axial).toBeCloseTo(0.9952736318407962, 14);
+    for (const h of [0, 4, 8, 1053072]) {
+      const got = run({ kind: "MyDamper", __h: h });
+      expect(got.k00, `__h=${h}`).toBeCloseTo(base.k00, 12);
+      expect(got.k02, `__h=${h}`).toBeCloseTo(base.k02, 12);
+      expect(got.k11, `__h=${h}`).toBeCloseTo(base.k11, 12);
+      expect(got.axial, `__h=${h}`).toBeCloseTo(base.axial, 14);
+      expect(got.force, `__h=${h}`).toEqual(base.force);
+    }
+  });
+});
+
+describe("M6-03 · loadWasmPlugin 幂等/缓存（bytes / URL / 重名策略）", () => {
+  const oneStepAxial = () => {
+    const m = new Model({ ndm: 2, ndf: 2 });
+    const n1 = m.addNode(1, 0, 0);
+    const n2 = m.addNode(2, 1, 0);
+    n1.fix("all");
+    n2.fix("uy");
+    const el = m.addElement(new Truss({ i: n1, j: n2, A: 1, material: { kind: "MyDamper" } as any }));
+    m.plainPattern().nodalLoad(n2, { fx: 1 });
+    const an = m.analysis("static", {
+      solver: "bandGeneral",
+      integrator: new DisplacementControl({ node: n2, dof: "ux", step: 0.01 }),
+      algorithm: new NewtonRaphson({ tol: 1e-12, maxIter: 30 }),
+    });
+    const res: any = an.run(1);
+    expect(res.ok).toBe(true);
+    return Array.from(el.force());
+  };
+
+  it("同一 bytes 连续两次调用：均成功、返回同一 info、数值一致；同 wasm 不同 name → abiMismatch", async () => {
+    const bytes = new Uint8Array(readFileSync(MY_DAMPER_WASM));
+    const before = oneStepAxial();
+    const a = await loadWasmPlugin(bytes, { manifest: MY_DAMPER_MANIFEST });
+    expect(a).toBe(uniaxialInfo);
+    const b = await loadWasmPlugin(bytes, { manifest: MY_DAMPER_MANIFEST });
+    expect(b).toBe(a);
+    expect(b).toBe(uniaxialInfo);
+    expect(oneStepAxial()).toEqual(before);
+    // 无 manifest 名（仅按导出名）：仍命中/幂等，不重复注册、不抛错
+    const c = await loadWasmPlugin(bytes, { kind: "uniaxial" });
+    expect(c).toEqual({ name: "MyDamper", kind: "uniaxial", materials: ["MyDamper"], abiVersion: 1 });
+    // 同一 wasm 但 manifest 要求不同 name：导出名不一致 → abiMismatch（不会注册/覆盖）
+    const err = await expectAsyncFeaError(
+      loadWasmPlugin(bytes, {
+        manifest: { ...MY_DAMPER_MANIFEST, materials: [{ name: "Other", kind: "uniaxial" }] },
+      }),
+      "abiMismatch",
     );
-    expect(String(dup.message)).toContain("already registered");
+    expect(String(err.message)).toContain("MyDamper");
+    expect(String(err.message)).toContain("Other");
+  });
+
+  it("同一 URL 连续两次调用：只 fetch 一次、返回同一 info、数值一致", async () => {
+    const body = readFileSync(MY_DAMPER_WASM);
+    let hits = 0;
+    const server = createServer((_req: any, res: any) => {
+      hits++;
+      res.writeHead(200, { "content-type": "application/wasm", "content-length": body.length });
+      res.end(body);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const url = `http://127.0.0.1:${port}/plugin.wasm`;
+    try {
+      const before = oneStepAxial();
+      const a = await loadWasmPlugin(url, { manifest: MY_DAMPER_MANIFEST });
+      const b = await loadWasmPlugin(url, { manifest: MY_DAMPER_MANIFEST });
+      expect(b).toBe(a);
+      expect(b).toEqual({ name: "MyDamper", kind: "uniaxial", materials: ["MyDamper"], abiVersion: 1 });
+      expect(hits).toBe(1);
+      expect(oneStepAxial()).toEqual(before);
+      // 不同 name（同一 URL）：未命中缓存键 → 重新取 wasm 后发现导出名不匹配 → abiMismatch
+      const err = await expectAsyncFeaError(
+        loadWasmPlugin(url, {
+          manifest: { ...MY_DAMPER_MANIFEST, materials: [{ name: "Other", kind: "uniaxial" }] },
+        }),
+        "abiMismatch",
+      );
+      expect(String(err.message)).toContain("Other");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("重复加载 truss2（同一 bytes）：返回同一 info，不重复注册", async () => {
+    const again = await loadWasmPlugin(readFileSync(TRUSS2_WASM), { manifest: TRUSS2_MANIFEST });
+    expect(again).toBe(elementInfo);
   });
 });
 

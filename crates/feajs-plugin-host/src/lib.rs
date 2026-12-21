@@ -32,7 +32,8 @@
 //! | vtable 缺必需函数指针 | `Other("plugin <name>: material <name>: vtable field \"<field>\" is null")` |
 //! | 材料名非法（空/非 UTF-8）或重名 | `BadArgs` |
 //! | `type_name()` 返回非法 UTF-8 或空名 | `Other` |
-//! | `init` 返回非 0（且回调未记录具体错误） | `Other("plugin <name> init failed with status <rc>")` |
+//! | `init` 返回非 0（且回调未记录具体错误） | `Other("plugin <name> init failed with status <rc>")`（失败路径先调用插件 `shutdown`（若提供）） |
+//! | `init` 期间回调登记失败（`ctx.error`） | 保留回调记录的错误（`BadArgs`/`AbiMismatch`/`Other`）；失败路径先调用插件 `shutdown`（若提供） |
 //! | 未知材料名 | `BadArgs`（消息含 `unknown material` 与已注册名单） |
 //! | 插件材料收到非空 `Params`（M6-02 无参插件材料） | `BadArgs` |
 //! | `create()`/`clone()` 返回空句柄 | `Other`（clone 的 `clone_box` 无 `Result`，按 ABI 违约 panic） |
@@ -47,15 +48,15 @@
 //! - 线程安全：同一句柄不得并发调用；不同句柄可并发（宿主把材料包装为 `Send`，见
 //!   `unsafe impl Send for PluginUniaxialMaterial` 的安全理由）。插件须自行保证跨线程安全。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::c_void;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use feajs_core::{FeaError, Params, Registry, UniaxialFactory, UniaxialMaterial};
 use feajs_plugin_abi::{
-    FeajsHostApi, FeajsPluginV1, FeajsStr, FeajsUniaxialVtable, FEAJS_OK, FEAJS_PLUGIN_ABI_VERSION,
-    FEAJS_PLUGIN_ENTRY_SYMBOL,
+    check_header, AbiHeaderError, FeajsHostApi, FeajsPluginV1, FeajsStr, FeajsUniaxialVtable,
+    FEAJS_OK, FEAJS_PLUGIN_ABI_VERSION, FEAJS_PLUGIN_ENTRY_SYMBOL,
 };
 use libloading::Library;
 
@@ -92,13 +93,32 @@ fn missing_vtable_function(vt: &FeajsUniaxialVtable) -> Option<&'static str> {
     }
 }
 
-/// 已登记材料的只读描述：vtable 副本（函数指针表）+ 泄漏缓存的名称（`&'static str`）。
+/// 进程级名称驻留表：同一字符串只 `Box::leak` 一次（重复加载/卸载插件不累积字符串泄漏）。
+///
+/// `UniaxialMaterial::type_name` / `UniaxialMaterial` 描述要求 `&'static str`，故名称必须
+/// 驻留到进程结束；驻留表按**唯一字符串**去重（上限 = 进程内出现过的不同材料名/类型名数量，
+/// 与 load/unload 次数无关）。
+fn intern_str(s: &str) -> &'static str {
+    static INTERN: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let mut guard = INTERN
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(&existing) = guard.get(s) {
+        return existing;
+    }
+    let leaked: &'static str = Box::leak(s.to_owned().into_boxed_str());
+    guard.insert(leaked);
+    leaked
+}
+
+/// 已登记材料的只读描述：vtable 副本（函数指针表）+ 驻留缓存的名称（`&'static str`）。
 #[derive(Clone, Copy)]
 struct MaterialDef {
     vtable: FeajsUniaxialVtable,
-    /// 注册名（`Registry` 键；`Box::leak` 缓存，生命周期 = 进程）。
+    /// 注册名（`Registry` 键；进程内驻留，同名只泄漏一次）。
     name: &'static str,
-    /// `vtable.type_name()` 返回的类型名（`Box::leak` 缓存）。
+    /// `vtable.type_name()` 返回的类型名（进程内驻留）。
     type_name: &'static str,
 }
 
@@ -215,20 +235,24 @@ unsafe fn register_uniaxial_impl(
             want: FEAJS_PLUGIN_ABI_VERSION,
         });
     }
-    // SAFETY: vtable 非空，按 C ABI 指向 FeajsUniaxialVtable（只读复制）。
-    let vt = unsafe { *vtable };
-    if vt.abi_version != FEAJS_PLUGIN_ABI_VERSION {
-        return Err(FeaError::AbiMismatch {
-            got: vt.abi_version,
-            want: FEAJS_PLUGIN_ABI_VERSION,
-        });
+    // 先只读取公共前缀（abi_version/size）校验，通过后才复制完整 vtable（防短表越界）。
+    match unsafe { check_header::<FeajsUniaxialVtable>(vtable) } {
+        Ok(_) => {}
+        Err(AbiHeaderError::VersionMismatch { got }) => {
+            return Err(FeaError::AbiMismatch {
+                got,
+                want: FEAJS_PLUGIN_ABI_VERSION,
+            });
+        }
+        Err(AbiHeaderError::SizeTooSmall { .. } | AbiHeaderError::Null) => {
+            return Err(FeaError::AbiMismatch {
+                got: 0,
+                want: FEAJS_PLUGIN_ABI_VERSION,
+            });
+        }
     }
-    if vt.size < core::mem::size_of::<FeajsUniaxialVtable>() {
-        return Err(FeaError::AbiMismatch {
-            got: 0,
-            want: FEAJS_PLUGIN_ABI_VERSION,
-        });
-    }
+    // SAFETY: 前缀校验通过（version==1 且 size >= size_of），按 C ABI 只读复制完整 vtable。
+    let vt = unsafe { core::ptr::read_unaligned(vtable) };
     if let Some(field) = missing_vtable_function(&vt) {
         return Err(FeaError::Other(format!(
             "plugin {}: material {name:?}: vtable field {field:?} is null",
@@ -263,10 +287,10 @@ unsafe fn register_uniaxial_impl(
         )));
     }
 
-    // 泄漏名称缓存：`UniaxialMaterial::type_name` 要求 `&'static str`，插件材料在进程内
-    // 数量有限（每个插件每种材料一次），泄漏开销可忽略。
-    let leaked_name: &'static str = Box::leak(name.clone().into_boxed_str());
-    let leaked_type_name: &'static str = Box::leak(type_name.into_boxed_str());
+    // 进程内驻留：`UniaxialMaterial::type_name` 要求 `&'static str`；同名只泄漏一次
+    //（重复加载/卸载不增长；见 `intern_str` 说明）。
+    let leaked_name: &'static str = intern_str(&name);
+    let leaked_type_name: &'static str = intern_str(&type_name);
     ctx.materials.insert(
         name,
         MaterialDef {
@@ -339,22 +363,26 @@ impl LoadedPlugin {
                 want: FEAJS_PLUGIN_ABI_VERSION,
             });
         }
-        // SAFETY: 指针非空且指向插件静态 FeajsPluginV1（只读复制）。
-        let entry: FeajsPluginV1 = unsafe { *entry_ptr };
+        // 1) 先只读取公共前缀（abi_version/size）校验，通过后才复制完整描述表（防短表越界）。
+        match unsafe { check_header::<FeajsPluginV1>(entry_ptr) } {
+            Ok(_) => {}
+            Err(AbiHeaderError::VersionMismatch { got }) => {
+                return Err(FeaError::AbiMismatch {
+                    got,
+                    want: FEAJS_PLUGIN_ABI_VERSION,
+                });
+            }
+            Err(AbiHeaderError::SizeTooSmall { .. } | AbiHeaderError::Null) => {
+                return Err(FeaError::AbiMismatch {
+                    got: 0,
+                    want: FEAJS_PLUGIN_ABI_VERSION,
+                });
+            }
+        }
+        // SAFETY: 指针非空、前缀校验通过（version==1 且 size >= size_of），按 C ABI 只读复制。
+        let entry: FeajsPluginV1 = unsafe { core::ptr::read_unaligned(entry_ptr) };
 
-        // 2) 版本 / 尺寸 / 必需字段校验
-        if entry.abi_version != FEAJS_PLUGIN_ABI_VERSION {
-            return Err(FeaError::AbiMismatch {
-                got: entry.abi_version,
-                want: FEAJS_PLUGIN_ABI_VERSION,
-            });
-        }
-        if entry.size < core::mem::size_of::<FeajsPluginV1>() {
-            return Err(FeaError::AbiMismatch {
-                got: 0,
-                want: FEAJS_PLUGIN_ABI_VERSION,
-            });
-        }
+        // 2) 必需字段校验
         let Some(init) = entry.init else {
             return Err(FeaError::AbiMismatch {
                 got: 0,
@@ -390,13 +418,22 @@ impl LoadedPlugin {
         };
         // SAFETY: host 在本次调用期间有效；插件只在 init 内使用它。
         let rc = unsafe { init(&host as *const FeajsHostApi) };
+        // init 已进入：任何失败路径都先调用 shutdown（若提供）再返回错误，避免插件在 init 中
+        // 部分初始化后漏清理（`FeajsPluginV1::shutdown` 契约：卸载/失败清理）。
+        let with_shutdown = |err: FeaError| -> FeaError {
+            if let Some(shutdown) = shutdown {
+                // SAFETY: 插件静态 `shutdown` 函数指针；此时无材料句柄/工厂存活，库仍驻留。
+                unsafe { shutdown() };
+            }
+            err
+        };
         if let Some(e) = ctx.error.take() {
-            return Err(e);
+            return Err(with_shutdown(e));
         }
         if rc != FEAJS_OK {
-            return Err(FeaError::Other(format!(
+            return Err(with_shutdown(FeaError::Other(format!(
                 "plugin {plugin_name:?} init failed with status {rc}"
-            )));
+            ))));
         }
 
         let HostCtx {
@@ -728,5 +765,56 @@ mod tests {
     fn format_names_handles_empty_and_multiple() {
         assert_eq!(format_names(&[]), "(none)");
         assert_eq!(format_names(&["A".into(), "B".into()]), "A, B");
+    }
+
+    #[test]
+    fn intern_str_dedupes_same_text_across_calls_and_threads() {
+        let a = intern_str("FeajsInternTest::Material");
+        let b = intern_str("FeajsInternTest::Material");
+        assert!(core::ptr::eq(a, b), "same text must return same pointer");
+        let c = std::thread::spawn(|| intern_str("FeajsInternTest::Material"))
+            .join()
+            .unwrap();
+        assert!(
+            core::ptr::eq(a, c),
+            "intern must be thread-safe and deduped"
+        );
+        let other = intern_str("FeajsInternTest::Other");
+        assert_ne!(a, other);
+    }
+
+    #[test]
+    fn short_vtable_is_rejected_before_full_read() {
+        // 只有公共前缀 16 B 的“短表”：声明 size = 8（小于完整 vtable 尺寸）→ 必须在复制
+        // 完整 vtable 前返回 AbiMismatch{0,1}。
+        #[repr(C)]
+        struct ShortVtable {
+            abi_version: u32,
+            size: usize,
+        }
+        static SHORT: ShortVtable = ShortVtable {
+            abi_version: FEAJS_PLUGIN_ABI_VERSION,
+            size: 8,
+        };
+        let mut ctx = HostCtx {
+            plugin_name: "short-test".to_string(),
+            materials: BTreeMap::new(),
+            error: None,
+            logs: Vec::new(),
+        };
+        // SAFETY: SHORT 至少 16 B 可读；register_uniaxial_impl 先读前缀并拒绝，不读越界。
+        let err = unsafe {
+            register_uniaxial_impl(
+                &mut ctx,
+                FeajsStr::from_str("Short"),
+                (&raw const SHORT).cast::<FeajsUniaxialVtable>(),
+            )
+        }
+        .unwrap_err();
+        assert!(
+            matches!(err, FeaError::AbiMismatch { got: 0, want: 1 }),
+            "unexpected: {err:?}"
+        );
+        assert!(ctx.materials.is_empty());
     }
 }

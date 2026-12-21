@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! M6-02 · 原生动态库插件加载器集成测试（`feajs-plugin-host`）。
 //!
-//! 前置：先执行 `cargo build -p my-damper -p bad-abi` 生成动态库（**测试内不嵌套调用 cargo**）。
-//! 缺失动态库时测试 panic 并提示该命令。
+//! 前置：先执行 `cargo build -p my-damper -p bad-abi -p bad-short-abi -p bad-clone`
+//! 生成动态库（**测试内不嵌套调用 cargo**）。缺失动态库时测试 panic 并提示该命令。
 
 use std::path::{Path, PathBuf};
 
@@ -50,7 +50,7 @@ fn plugin_path(stem: &str) -> PathBuf {
         }
     }
     panic!(
-        "未找到插件动态库 {file}（已查 {:?} 与 {:?}）。请先在仓库根执行 `cargo build -p my-damper -p bad-abi`（测试内不嵌套调用 cargo）。",
+        "未找到插件动态库 {file}（已查 {:?} 与 {:?}）。请先在仓库根执行 `cargo build -p my-damper -p bad-abi -p bad-short-abi -p bad-clone`（测试内不嵌套调用 cargo）。",
         base.join("debug"),
         base.join("release")
     );
@@ -62,6 +62,14 @@ fn my_damper_path() -> PathBuf {
 
 fn bad_abi_path() -> PathBuf {
     plugin_path("bad_abi")
+}
+
+fn bad_short_abi_path() -> PathBuf {
+    plugin_path("bad_short_abi")
+}
+
+fn bad_clone_path() -> PathBuf {
+    plugin_path("bad_clone")
 }
 
 /// 与 `PluginUniaxial` 参考实现完全同序的公式（测试内手算用）。
@@ -316,6 +324,47 @@ fn bad_abi_plugin_reports_version_mismatch() {
     assert!(msg.contains("999"), "{msg}");
     assert!(msg.contains("1"), "{msg}");
     assert!(msg.contains("ABI mismatch"), "{msg}");
+}
+
+#[test]
+fn bad_short_abi_plugin_is_rejected_before_full_table_read() {
+    // bad-short-abi 返回只有公共前缀（16 B）且 size = 8 的短表：宿主必须在前缀校验阶段
+    // 拒绝（AbiMismatch { got: 0, want: 1 }），不得按完整 FeajsPluginV1（48 B）越界读取。
+    let err = LoadedPlugin::load(&bad_short_abi_path())
+        .err()
+        .expect("bad-short-abi must be rejected");
+    assert!(
+        matches!(err, FeaError::AbiMismatch { got: 0, want: 1 }),
+        "expected AbiMismatch {{ got: 0, want: 1 }}, got {err:?}"
+    );
+    assert_eq!(err.code(), "abiMismatch");
+    let msg = err.to_string();
+    assert!(msg.contains("ABI mismatch"), "{msg}");
+}
+
+#[test]
+fn bad_clone_plugin_loads_but_clone_box_panics_on_null_clone() {
+    // 外形合法（全部必需函数指针非空、clone 存在）但 clone() 返回 null：加载成功，
+    // 运行 clone_box 时按 ABI 契约违约 panic（消息含 clone）。用 catch_unwind 显式捕获以
+    // 避免仅依赖 should_panic 且可同时验证加载/创建阶段正常。
+    let plugin = LoadedPlugin::load(&bad_clone_path()).expect("bad-clone loads");
+    assert_eq!(plugin.plugin_name(), "bad-clone");
+    assert_eq!(plugin.material_names(), vec!["BadClone".to_string()]);
+    let mat = plugin.create_uniaxial("BadClone").expect("create BadClone");
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = mat.clone_box();
+    }));
+    let payload = result.expect_err("clone_box must panic on null clone");
+    let msg = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("");
+    assert!(
+        msg.contains("clone"),
+        "panic message must mention clone: {msg:?}"
+    );
+    assert!(msg.contains("ABI violation"), "{msg:?}");
 }
 
 #[test]

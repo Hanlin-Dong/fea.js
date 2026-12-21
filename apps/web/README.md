@@ -11,7 +11,7 @@
   - `Example 3.1` · 2D 两层两跨钢框架 pushover（`Steel01` 纤维截面 + `DispBeamColumn2D` + `DisplacementControl`，20 步非线性）
   - `Example 3.3` · 3D 两层两跨空间框架（`ElasticBeamColumn3D` + `Linear3D`，27 节点 / 42 单元，4 步 LoadControl）
   - `Example 6.1` · 2D 实体简支梁（`FourNodeQuad` 8×2 + `ElasticIsotropic`，`PlaneStrain`）
-  - `WASM 插件 · MyDamper 悬臂梁`（`example_plugin.js`）· Worker 运行时 `await fea.loadWasmPlugin("/plugins/my-damper/plugin.wasm", { manifest })`，把 `MyDamper` 单轴材料放进 `FiberSection` + `DispBeamColumn2D` 悬臂梁（10 步位移控制，11 帧动画，结果同四形态 Gate）
+  - `WASM 插件 · MyDamper 悬臂梁`（`example_plugin.js`）· Worker 运行时 `await fea.loadWasmPlugin("/plugins/my-damper/plugin.wasm", { manifest })`，把 `MyDamper` 单轴材料放进 `FiberSection` + `DispBeamColumn2D` 悬臂梁（10 步位移控制，11 帧动画，结果同四形态 Gate）；同一常驻 Worker 连续再次点击 Run 仍 `ok`（缓存命中、不重复注册/不重复 fetch）
 - **Monaco 编辑器**：JS 语法高亮、`Ctrl/⌘ + Enter` 运行、主题与界面一致的暗色配色。
 - **Worker 求解**：module worker 导入 `fea.js` 的浏览器入口并 `await init()`；脚本按 `AsyncFunction("fea", code)` 执行且可 `await`（可 `fetch` 静态插件 `.wasm`）。
 - **Three.js 视图**：节点、单元（梁柱圆柱 / 桁架细杆 / 连续体与壳线框）、支座锥形记号、荷载箭头、参考网格与坐标轴；`OrbitControls` 旋转缩放；`ResizeObserver` 自适应。
@@ -59,7 +59,7 @@ return {
 ```bash
 # 在仓库根目录（D:/OpenSeesRust）
 pnpm install
-# 必须先有 release 版 wasm（dist 里的 wasm 是 release 1,056,182 B；dev 构建会到 ~8.9 MB）
+# 必须先有 release 版 wasm（dist 里的 wasm 是 release 1,056,805 B；dev 构建会到 ~8.9 MB）
 pnpm build:js:release                # = pnpm --filter fea.js build:release（需要 Rust + wasm-pack）
 pnpm build:plugins                   # 构建 WASM 插件并复制到 apps/web/public/plugins（需要 wasm32 target）
 
@@ -86,8 +86,8 @@ pnpm check:budget        # = pnpm --filter feajs-web check:budget
 
 | 指标 | 门限 | 当前 release 实测 |
 |---|---|---|
-| wasm raw | ≤ 1,572,864 B（1.5 MiB） | **1,056,182 B**（1.01 MiB） |
-| wasm gzip -9 | ≤ 512,000 B（≈500 KB） | **371,973 B**（363.3 KiB，Node zlib） |
+| wasm raw | ≤ 1,572,864 B（1.5 MiB） | **1,056,805 B**（1.01 MiB） |
+| wasm gzip -9 | ≤ 512,000 B（≈500 KB） | **372,565 B**（363.8 KiB，Node zlib） |
 
 若当前 `dist` 是 dev 构建（raw 超限），脚本会提示先运行 `env -u NODE_OPTIONS pnpm --filter fea.js build:release`。
 
@@ -105,7 +105,7 @@ env -u NODE_OPTIONS pnpm --filter feajs-web test:e2e
 - **环境前置**：默认 Windows + 系统 Edge（`channel: "msedge"`，本机 `C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe`，**不下载**浏览器）；其他 OS 可用 `PLAYWRIGHT_CHANNEL=chromium`（先 `pnpm --filter feajs-web exec playwright install chromium`）或指定已安装 channel（如 `chrome`）；未做跨 OS 实测。
 - **WebGL**：headless Edge 通过 `--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist` 走软件 WebGL（Three.js 场景可渲染）。
 - **静态服务器**：`webServer` 跑 `node node_modules/vite/bin/vite.js preview --port 4173 --strictPort --host 127.0.0.1`（`--host 127.0.0.1` 是必需的：默认只在 `localhost`（可能仅 IPv6 `::1`）监听，Playwright 轮询 `127.0.0.1` 会超时）。
-- **测试文件**：`e2e/simulator.spec.js`，共 **11 个 test**：页面加载（5 个示例、含 375 px 窄屏控制条不溢出）、Example 1.1、Example 3.3（Gate + 3D 渲染 + 暂停冻结/恢复 + 截图）、Example 3.1、Example 6.1、**WASM 插件示例**（`example_plugin`：`page.on("request")` 捕获 `/plugins/my-damper/plugin.wasm` 运行时请求、求解 ok、summary 含 `MyDamper` / `plugin.wasm` / `WASM 插件`、11 帧、`framesRendered` 增长、截图 `m6-plugin.png`）、错误处理（`FeaError`/`badArgs`/场景校验/普通 `Error` + 恢复）、无 WebGL 降级（数值结果仍显示、状态 ok、降级提示可见）、Worker 超时（`__feajsTimeoutMs=1200` 死循环 → `timeout` + 重建后仍可求解）、编辑器改脚本重跑、`Ctrl+Enter` + 缩放滑杆。
+- **测试文件**：`e2e/simulator.spec.js`，共 **11 个 test**：页面加载（5 个示例、含 375 px 窄屏控制条不溢出）、Example 1.1、Example 3.3（Gate + 3D 渲染 + 暂停冻结/恢复 + 截图）、Example 3.1、Example 6.1、**WASM 插件示例**（`example_plugin`：页面 ready 后清空 `page.on("response")` 记录，断言点击 Run 后 `/plugins/my-damper/plugin.wasm` 为 `resourceType=fetch` / `GET` / HTTP 200 / `ok`；求解 ok、summary 含 `MyDamper` / `plugin.wasm` / `WASM 插件`、11 帧、`framesRendered` 增长；**同一常驻 Worker 连续第二次 Run 仍 ok、数值行一致、无新增插件 fetch**；截图 `m6-plugin.png`）、错误处理（`FeaError`/`badArgs`/场景校验/普通 `Error` + 恢复）、无 WebGL 降级（数值结果仍显示、状态 ok、降级提示可见）、Worker 超时（`__feajsTimeoutMs=1200` 死循环 → `timeout` + 重建后仍可求解）、编辑器改脚本重跑、`Ctrl+Enter` + 缩放滑杆。
 - **截图路径**：默认写 `apps/web/test-results/m5-simulator.png`（Example 3.3）与 `apps/web/test-results/m6-plugin.png`（WASM 插件示例），已 gitignore，不会弄脏受跟踪文件；只有显式设置 `FEAJS_DOCS_SCREENSHOT=1` 才写 `docs/images/m5-simulator.png` / `docs/images/m6-plugin.png`：
 
 ```bash

@@ -9,9 +9,13 @@
 //!
 //! - 插件（`crate-type = ["cdylib"]`）导出符号 [`FEAJS_PLUGIN_ENTRY_NAME`]：
 //!   `const FeajsPluginV1 *feajs_plugin_entry(void)`，返回指向插件内**静态只读**描述表的指针。
-//! - 宿主校验 `abi_version == FEAJS_PLUGIN_ABI_VERSION` 且 `size >= sizeof(FeajsPluginV1)`，
-//!   然后调用 `init(&host_api)`；插件在 `init` 内通过 `host_api.register_uniaxial` 登记材料
-//!   （vtable 静态、内容不可变，必需函数指针全部非空）。
+//! - 三种表（`FeajsPluginV1` / `FeajsUniaxialVtable` / `FeajsHostApi`）以 [`FeajsAbiHeader`]
+//!   （`abi_version: u32`, `size: usize`）为公共前缀。宿主与 SDK 宏必须先调用 [`check_header`]
+//!   只读取该前缀，校验 `abi_version == FEAJS_PLUGIN_ABI_VERSION` 且 `size >= size_of::<完整类型>()`，
+//!   通过后才复制/借用完整结构（短表/旧版表只读前缀即拒绝，避免越界读取的 ABI UB）。
+//! - 校验通过后宿主调用 `init(&host_api)`；插件在 `init` 内通过 `host_api.register_uniaxial` 登记材料
+//!   （vtable 静态、内容不可变，必需函数指针全部非空）。`init` 失败（返回非 0 或登记回调报错）时
+//!   宿主会先调用 `shutdown`（若提供）再卸载/返回错误。
 //! - 材料对象是**不透明句柄**（`*mut c_void`）：由插件 `create` 创建、插件 `destroy` 销毁、
 //!   `clone` 复制（新句柄独立）。宿主绝不解释句柄内容。
 //! - 字符串用 [`FeajsStr`]（UTF-8 字节 + 长度；不要求 nul 终止）。插件返回的字符串指针须在
@@ -85,6 +89,69 @@ pub const FEAJS_WASM_OP_REVERT_TO_START: u32 = 8;
 /// WASM `feajs_call` op：clone（保留编号；`feajs_call` 收到该 op 返回 `FEAJS_ERR`，
 /// 请调用独立导出 `feajs_clone`）。
 pub const FEAJS_WASM_OP_CLONE: u32 = 9;
+
+/// 任意 ABI 表（`FeajsUniaxialVtable` / `FeajsHostApi` / `FeajsPluginV1`）的公共前缀头。
+///
+/// 三种表的前两个字段布局相同（`abi_version: u32` + 对齐填充 + `size: usize`，64 位共 16 B）。
+/// 宿主与 SDK 宏在读取/借用完整表之前，必须先用 [`check_header`] 只读取该前缀并校验
+/// `abi_version` 与 `size >= size_of::<完整类型>()`；通过后才复制完整结构。这样旧版/截断的
+/// 短表会在拒绝前只被读取前缀，不会被按完整结构越界读取（ABI UB）。
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct FeajsAbiHeader {
+    /// 必须 == [`FEAJS_PLUGIN_ABI_VERSION`]。
+    pub abi_version: u32,
+    /// 表声明的字节数；必须 >= 完整结构尺寸 `size_of::<T>()`。
+    pub size: usize,
+}
+
+/// ABI 表前缀校验失败原因（宿主映射为 `AbiMismatch`，插件 `init` 映射为 [`FEAJS_ERR`]）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AbiHeaderError {
+    /// 表指针为 null。
+    Null,
+    /// `abi_version` 不是当前 ABI 版本（`got` 为表声明版本）。
+    VersionMismatch {
+        /// 表声明的 `abi_version`。
+        got: u32,
+    },
+    /// `size` 小于完整表尺寸（短表/旧版表）。
+    SizeTooSmall {
+        /// 表声明的 `size`。
+        got: usize,
+        /// 当前完整表尺寸 `size_of::<T>()`。
+        want: usize,
+    },
+}
+
+/// 先读取并校验 ABI 表公共前缀（只读 `size_of::<FeajsAbiHeader>()` 字节，不读取完整表）。
+///
+/// 返回 `Ok(header)` 后，调用方可安全地按完整 `T` 复制/借用（建议用 `ptr::read_unaligned`；
+/// 指针有效性与 `T` 的对齐仍由调用方按 ABI 契约保证）。短表 → `SizeTooSmall`，
+/// 版本不符 → `VersionMismatch`，空指针 → `Null`。
+///
+/// # Safety
+/// `ptr` 为 null，或指向至少 `size_of::<FeajsAbiHeader>()` 字节可读内存（ABI 表前缀）。
+pub unsafe fn check_header<T>(ptr: *const T) -> Result<FeajsAbiHeader, AbiHeaderError> {
+    if ptr.is_null() {
+        return Err(AbiHeaderError::Null);
+    }
+    // SAFETY: 由调用方保证指针指向至少前缀大小的可读内存；read_unaligned 不要求对齐。
+    let header = unsafe { core::ptr::read_unaligned(ptr.cast::<FeajsAbiHeader>()) };
+    if header.abi_version != FEAJS_PLUGIN_ABI_VERSION {
+        return Err(AbiHeaderError::VersionMismatch {
+            got: header.abi_version,
+        });
+    }
+    let want = core::mem::size_of::<T>();
+    if header.size < want {
+        return Err(AbiHeaderError::SizeTooSmall {
+            got: header.size,
+            want,
+        });
+    }
+    Ok(header)
+}
 
 /// 跨 ABI 字符串视图：UTF-8 字节指针 + 长度（不要求 nul 终止；`len == 0` 时 `ptr` 可为 null）。
 #[repr(C)]
@@ -321,5 +388,73 @@ mod tests {
             size_of::<Option<unsafe extern "C" fn()>>(),
             size_of::<*const c_void>()
         );
+
+        // 公共前缀头：abi_version(4) + pad(4) + size(8) = 16，与三种表前两字段布局一致。
+        assert_eq!(size_of::<FeajsAbiHeader>(), 16);
+        assert_eq!(offset_of!(FeajsAbiHeader, abi_version), 0);
+        assert_eq!(offset_of!(FeajsAbiHeader, size), 8);
+        for (off_v, off_s) in [
+            (
+                offset_of!(FeajsUniaxialVtable, abi_version),
+                offset_of!(FeajsUniaxialVtable, size),
+            ),
+            (
+                offset_of!(FeajsHostApi, abi_version),
+                offset_of!(FeajsHostApi, size),
+            ),
+            (
+                offset_of!(FeajsPluginV1, abi_version),
+                offset_of!(FeajsPluginV1, size),
+            ),
+        ] {
+            assert_eq!(off_v, offset_of!(FeajsAbiHeader, abi_version));
+            assert_eq!(off_s, offset_of!(FeajsAbiHeader, size));
+        }
+    }
+
+    #[test]
+    fn check_header_reads_only_prefix_and_rejects_short_or_bad_version() {
+        let ok = FeajsAbiHeader {
+            abi_version: FEAJS_PLUGIN_ABI_VERSION,
+            size: size_of::<FeajsPluginV1>(),
+        };
+        // SAFETY: `ok` 是至少前缀大小的有效对象；声明尺寸足够，完整表未被读取。
+        let h = unsafe { check_header::<FeajsPluginV1>((&raw const ok).cast::<FeajsPluginV1>()) }
+            .expect("valid header");
+        assert_eq!(h.abi_version, 1);
+        assert_eq!(h.size, size_of::<FeajsPluginV1>());
+
+        // 短表：只有 16 B 前缀，声明 size = 8 → 必须在读取完整表前拒绝。
+        let short = FeajsAbiHeader {
+            abi_version: FEAJS_PLUGIN_ABI_VERSION,
+            size: 8,
+        };
+        // SAFETY: `short` 是 16 B 的有效对象；check_header 只读前缀，不越界。
+        let err = unsafe {
+            check_header::<FeajsUniaxialVtable>((&raw const short).cast::<FeajsUniaxialVtable>())
+        }
+        .unwrap_err();
+        assert_eq!(
+            err,
+            AbiHeaderError::SizeTooSmall {
+                got: 8,
+                want: size_of::<FeajsUniaxialVtable>(),
+            }
+        );
+
+        let bad_ver = FeajsAbiHeader {
+            abi_version: 999,
+            size: size_of::<FeajsPluginV1>(),
+        };
+        // SAFETY: 同上（前缀可读）。
+        let err =
+            unsafe { check_header::<FeajsPluginV1>((&raw const bad_ver).cast::<FeajsPluginV1>()) }
+                .unwrap_err();
+        assert_eq!(err, AbiHeaderError::VersionMismatch { got: 999 });
+
+        // SAFETY: 空指针由 check_header 先行判断，不解引用。
+        let err = unsafe { check_header::<FeajsPluginV1>(core::ptr::null::<FeajsPluginV1>()) }
+            .unwrap_err();
+        assert_eq!(err, AbiHeaderError::Null);
     }
 }

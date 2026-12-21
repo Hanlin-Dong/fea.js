@@ -1,6 +1,10 @@
 # M6-02 · 插件 C ABI v1 + 原生动态库宿主加载器 + `feajs-plugin-sdk` + 测试插件 `my-damper`
 
-> 状态：已实现（原生半切片；提交「父代理验收后提交」）。
+> 状态：已实现 + 独立审查修订（M6-02 提交 `0014e0a`；M6-01+02+03 整体独立审查结论
+> 「0 Blocker / 4 Major / 5 Minor / 3 Nit，修订 4 Major 后可通过」→ 本切片相关修订已落地：
+> ABI 公共前缀 `FeajsAbiHeader` + `check_header` 前置校验（短表不越界读、`plugins/bad-short-abi`）、
+> `init` 失败先调 `shutdown`、坏 `clone` 前置校验 + `plugins/bad-clone` 测试、名称进程内 intern、
+> CLI 模板独立 `[workspace]` + `cargo build --manifest-path` 真实构建冒烟；审查修订随后的提交）。
 > 范围：`crates/feajs-plugin-abi`（C ABI v1 + C 头 + WASM ABI 常量）·
 > `crates/feajs-plugin-sdk` + `crates/feajs-plugin-sdk-macros`（`#[feajs_plugin]`）·
 > `plugins/my-damper`（`MyDamper`）· `plugins/bad-abi` · `crates/feajs-plugin-host`（`libloading` 加载器）·
@@ -12,19 +16,22 @@
 **目标**
 
 1. `feajs-plugin-abi`：真实 C ABI v1（不依赖 `feajs-core`，插件侧独立可用）：
-   `FeajsStr` · `FeajsUniaxialVtable` · `FeajsHostApi` · `FeajsPluginV1` · 状态码 ·
+   `FeajsStr` · `FeajsAbiHeader`（公共前缀 `{ abi_version: u32, size: usize }` + `check_header::<T>`）·
+   `FeajsUniaxialVtable` · `FeajsHostApi` · `FeajsPluginV1` · 状态码 ·
    入口符号名 · WASM 插件 ABI 预留常量与导出名约定 · C 头
    `crates/feajs-plugin-abi/include/feajs_plugin.h`（与 Rust 定义逐字段一致）。
 2. `feajs-plugin-sdk`：插件作者用的 `PluginUniaxial` trait（不依赖 `feajs-core`）+ 过程宏
    `#[feajs_plugin(name = "...", plugin = "...")]`：native 生成 `feajs_plugin_entry` +
    静态 vtable；`cfg(target_arch = "wasm32")` 生成 7 个 WASM 导出（供 M6-03 运行时）。
 3. 示例插件 `plugins/my-damper`（cdylib，BoucWen-like `MyDamper`）与测试插件
-   `plugins/bad-abi`（`abi_version = 999`）；`manifest.json` + README。
+   `plugins/bad-abi`（`abi_version = 999`）、`plugins/bad-short-abi`（`abi_version = 1, size = 8`
+   的 16 B 短表）、`plugins/bad-clone`（`clone` 返回 null）；`manifest.json` + README。
 4. `feajs-plugin-host`（native）：`LoadedPlugin::load(path)` 用 `libloading` 打开动态库、
    校验 ABI、调用 `init` 收集材料 vtable；`plugin_name/material_names/create_uniaxial/install`；
    `PluginUniaxialMaterial` 实现 `UniaxialMaterial`（`Arc<PluginInner>` 保活动态库）。
-5. `feajs plugin new <dir> [--name <name>] [--material <StructName>]` 生成可直接构建的
-   插件模板（`Cargo.toml` / `src/lib.rs` / `manifest.json` / `README.md`）。
+5. `feajs plugin new <dir> [--name <name>] [--material <StructName>]` 生成可独立构建的
+   插件模板（`Cargo.toml` 自带 `[workspace]` / `src/lib.rs` / `manifest.json` / `README.md`；
+   生成到仓库 `plugins/<name>/` 后用 `cargo build --manifest-path plugins/<name>/Cargo.toml`）。
 6. Rust Gate：同一 `MyDamper` 以「Rust 内置」与「dylib 插件」两形态进入同一
    `FiberSection2D` + `DispBeamColumn2D` 悬臂梁，`DisplacementControl` 10 步，结果差 ≤ 1e-14
    （实测 **0** / 位级一致）；生成 `tests/golden/M6_four_forms.json`。
@@ -54,6 +61,22 @@ crate 无任何依赖（`std` 以外）；`#![allow(clippy::missing_safety_doc)]
 | `FEAJS_PLUGIN_ENTRY_NAME` | `"feajs_plugin_entry"` | 入口符号名（不含 nul） |
 
 ### 2.2 结构体（`#[repr(C)]`，64 位布局由 abi 单测逐字段锁定）
+
+```rust
+#[repr(C)] pub struct FeajsAbiHeader {            // 16 B（公共前缀）
+    pub abi_version: u32,                         // offset 0
+    pub size: usize,                              // offset 8
+}
+#[repr(C)] pub enum AbiHeaderError { Null, VersionMismatch { got: u32 }, SizeTooSmall { got: usize, want: usize } }
+/// `unsafe fn check_header<T>(ptr: *const T) -> Result<FeajsAbiHeader, AbiHeaderError>`
+/// 只读取 `size_of::<FeajsAbiHeader>()` 字节（`ptr::read_unaligned`），校验 `abi_version == 1`
+/// 且 `size >= size_of::<T>()`；通过后调用方才可按完整 T 复制（建议 `read_unaligned`）。
+```
+
+- **前置校验契约（防短表越界 UB）**：`FeajsUniaxialVtable` / `FeajsHostApi` / `FeajsPluginV1` 的
+  前两字段布局与 `FeajsAbiHeader` 相同。宿主加载器（entry / vtable）与 SDK 宏 `init`（host）都必须
+  **先** `check_header` 只读前缀，通过后才读取完整结构；短表（如 `size = 8` 的 16 B 前缀对象）在拒绝前
+  只被读 16 B：宿主返回 `AbiMismatch { got: 0, want: 1 }`，插件 `init` 返回 `FEAJS_ERR`。
 
 ```rust
 #[repr(C)] pub struct FeajsStr { pub ptr: *const u8, pub len: usize }                 // 16 B
@@ -345,54 +368,66 @@ impl LoadedPlugin {
 1. `libloading::Library::new(path)`；失败 → `FeaError::Io("plugin load failed: <path>: <e>")`。
 2. `lib.get::<unsafe extern "C" fn() -> *const FeajsPluginV1>(FEAJS_PLUGIN_ENTRY_SYMBOL)`；
    缺符号/返回 null → `AbiMismatch { got: 0, want: 1 }`。
-3. 复制 `FeajsPluginV1`；`abi_version != 1` → `AbiMismatch { got, want: 1 }`；
-   `size < size_of::<FeajsPluginV1>()` / `init` 缺失 / `name` 非法 UTF-8 或空 →
+3. **先** `check_header::<FeajsPluginV1>(entry_ptr)` 只读公共前缀：版本错 →
+   `AbiMismatch { got, want: 1 }`；短表（`size < 48`）→ `AbiMismatch { got: 0, want: 1 }`；
+   通过后才 `ptr::read_unaligned` 复制完整 `FeajsPluginV1`；`init` 缺失 / `name` 非法 UTF-8 或空 →
    `AbiMismatch { got: 0, want: 1 }`（`got = 0` 表示无法建立 v1 调用约定）。
 4. 构造 `FeajsHostApi { abi_version: 1, size: size_of, host_ctx: &mut HostCtx, register_uniaxial:
    Some(cb), log: Some(cb) }`，调用 `init(&host)`。
 5. 回调收集每个 `(name, vtable, user)`（`user` 保留忽略）：
    - `name` 非法 UTF-8 / 空 → `BadArgs`；重名 → `BadArgs`；
-   - vtable null / `size` 不足 → `AbiMismatch { got: 0, want: 1 }`；`vtable.abi_version != 1` →
-     `AbiMismatch { got, want: 1 }`；
-   - 缺必需函数指针（12 个字段全部必需）→ `Other("plugin <p>: material <m>: vtable field
-     \"<field>\" is null")`；
+   - vtable null → `AbiMismatch { got: 0, want: 1 }`；**先** `check_header::<FeajsUniaxialVtable>`：
+     版本错 → `AbiMismatch { got, want: 1 }`，短表（`size < 112`）→ `AbiMismatch { got: 0, want: 1 }`；
+     通过后才 `read_unaligned` 复制完整 vtable；
+   - 缺必需函数指针（12 个字段全部必需，**含 `clone`**）→ `Other("plugin <p>: material <m>: vtable field
+     \"<field>\" is null")`（加载期强制校验，缺失即加载失败而非 clone 时 panic）；
    - 调用 `type_name()`：非法 UTF-8 / 空 → `Other`；
-   - 成功登记（名称与类型名 `Box::leak` 成 `&'static str`，每插件每材料一次）。
+   - 成功登记：名称与类型名经进程级 **intern**（`OnceLock<Mutex<HashSet<&'static str>>>`）去重后
+     再 `Box::leak` 成 `&'static str`——同一字符串只泄漏一次，重复 load/unload 不增长；泄漏上限 =
+     进程内出现过的不同名称数量。
 6. 回调返回 `FEAJS_ERR` 时记录首个错误；`init` 返回后：若记录了错误 → 返回该错误；否则
-   `rc != FEAJS_OK` → `Other("plugin <name> init failed with status <rc>")`。
-7. 构造 `PluginInner { _lib: lib, name, materials, logs, shutdown }` 包入 `Arc`。
+   `rc != FEAJS_OK` → `Other("plugin <name> init failed with status <rc>")`。**失败路径统一先调用
+   插件 `shutdown`（若提供）再返回错误**（`init` 可能已部分初始化；`shutdown` 契约 = 失败清理 /
+   卸载前清理）。
+7. 构造 `PluginInner { _lib: lib, name, materials, logs, shutdown }` 包入 `Arc`（正常路径在
+   `PluginInner::drop` 调 `shutdown` 后卸载）。
 
 ### 5.3 错误映射（完整）
 
 | 情形 | 错误（`FeaError`） |
 |---|---|
 | 动态库打不开（路径不存在/非动态库） | `Io("plugin load failed: <path>: <e>")` |
-| 缺入口符号 / 入口返回 null / `size` 不足 / `init` 缺失 / 插件名非法 | `AbiMismatch { got: 0, want: 1 }` |
-| 描述表 `abi_version != 1`（`bad-abi` → 999） | `AbiMismatch { got: <实际>, want: 1 }` |
-| vtable null / `size` 不足 | `AbiMismatch { got: 0, want: 1 }` |
+| 缺入口符号 / 入口返回 null / `size` 不足（含 16 B 短表 `bad-short-abi`）/ `init` 缺失 / 插件名非法 | `AbiMismatch { got: 0, want: 1 }` |
+| 描述表 `abi_version != 1`（`bad-abi` → 999） | `AbiMismatch { got: <实际>, want: 1 }`（在前缀校验阶段读取，不复制完整表） |
+| vtable null / `size` 不足 | `AbiMismatch { got: 0, want: 1 }`（短表只读前缀即拒绝） |
 | vtable `abi_version != 1` | `AbiMismatch { got: <实际>, want: 1 }` |
-| vtable 缺必需函数指针 | `Other("plugin <p>: material <m>: vtable field \"<field>\" is null")` |
+| vtable 缺必需函数指针（含 `clone`） | `Other("plugin <p>: material <m>: vtable field \"<field>\" is null")`（加载时报错） |
 | 材料名非法 UTF-8 / 空 / 重名 | `BadArgs` |
 | `type_name()` 返回非法 UTF-8 / 空 | `Other` |
-| `init` 返回非 0（回调未记录具体错误） | `Other("plugin <name> init failed with status <rc>")` |
+| `init` 返回非 0（回调未记录具体错误） | `Other("plugin <name> init failed with status <rc>")`；**返回前调用 `shutdown`（若提供）** |
+| `init` 期间回调登记失败 | 保留回调记录的错误（`BadArgs`/`AbiMismatch`/`Other`）；**返回前调用 `shutdown`（若提供）** |
 | 未知材料名（`create_uniaxial`） | `BadArgs`（消息含 `unknown material` 与已注册名单） |
 | 插件材料收到非空 `Params` | `BadArgs`（消息含 `no parameters`） |
 | `create()` 返回 null | `Other` |
 | 材料方法返回非 0 状态码 | `Other("plugin <plugin>: material <name>: <method> failed (status <rc>)")` |
 | `set_trial_strain` 的 strain/rate 非有限 | `NonFinite`（调用插件前拦截，状态不变） |
-| `clone()` 返回 null / vtable 缺 clone | `panic!`（`clone_box` 无 `Result`；加载时已校验 clone 非空，视为 ABI 违约） |
+| `clone()` 返回 null | `panic!`（`clone_box` 无 `Result`；加载时已校验 clone 非空，视为 ABI 违约；`plugins/bad-clone` 测试锁定消息含 `clone` 与 `ABI violation`） |
 
-### 5.4 测试（`crates/feajs-plugin-host/tests/loader.rs`，10 个）
+### 5.4 测试（`crates/feajs-plugin-host/tests/loader.rs`，12 个 + 库内 4 个）
 
 定位动态库：`CARGO_TARGET_DIR` 优先，否则 `<repo>/target`；按 `debug` → `release` 查
-`my_damper.dll|libmy_damper.so|libmy_damper.dylib`（bad-abi 同理）；缺失时 panic 并提示先
-`cargo build -p my-damper -p bad-abi`（**测试内绝不嵌套 cargo build**）。
+`my_damper.dll|libmy_damper.so|libmy_damper.dylib`（`bad_abi` / `bad_short_abi` / `bad_clone` 同理）；
+缺失时 panic 并提示先
+`cargo build -p my-damper -p bad-abi -p bad-short-abi -p bad-clone`（**测试内绝不嵌套 cargo build**）。
 
 覆盖：load 成功/名称/材料清单/未知材料；不存在路径 → `Io`；单步公式与手算数值（±0.01、-0.02、
 提交后再反向）、`revert_to_last_commit`/`revert_to_start`；clone 复制完整状态且独立演化；
 `install` + `registry.create_uniaxial` 等价、非空参数 `BadArgs`、重复安装 `BadArgs`；drop 插件
 后注册表仍可用（库保活）；材料 `Send` 跨线程；`bad-abi` → `AbiMismatch { got: 999, want: 1 }`；
-非有限应变/速率 → `NonFinite`。库内单测 2 个（vtable 必需字段检测、`format_names`）。
+`bad-short-abi` → `AbiMismatch { got: 0, want: 1 }`（短表前缀拒绝）；`bad-clone` 加载成功、
+`create` 成功后 `clone_box` panic（`catch_unwind` 断言消息含 `clone` / `ABI violation`）；
+非有限应变/速率 → `NonFinite`。库内单测 4 个（vtable 必需字段检测、`format_names`、`intern_str`
+去重跨线程同指针、短 vtable 前缀拒绝）。
 
 ## 6. `feajs plugin new`（`feajs-cli`）
 
@@ -411,22 +446,28 @@ feajs plugin --help
 - 生成 4 个文件：
   - `Cargo.toml`：`crate-type = ["cdylib"]`，依赖
     `feajs-plugin-abi = { path = "../../crates/feajs-plugin-abi" }`、
-    `feajs-plugin-sdk = { path = "../../crates/feajs-plugin-sdk" }`（在仓库 `plugins/<name>/`
-    下可直接构建；仓库外请按 README 改 path）；
+    `feajs-plugin-sdk = { path = "../../crates/feajs-plugin-sdk" }`，**自带 `[workspace]`**
+    （独立 workspace，避免被根 workspace 显式 `members` 列表拒绝）；生成到仓库 `plugins/<name>/`
+    后用 `cargo build --manifest-path plugins/<name>/Cargo.toml`（仓库外请按 README 改 path）；
   - `src/lib.rs`：`#[feajs_plugin(name = "<Material>", plugin = "<name>")] #[derive(Clone)]
     pub struct <Material>` + 线性弹性骨架（`stress = 100.0 * strain`，实现全部 `PluginUniaxial`）；
   - `manifest.json`：`name` / `version: "0.1.0"` / `abi_version: 1` / `materials: [{name, kind:
     "uniaxial"}]`；
-  - `README.md`：构建（native/wasm）、文件说明、宿主加载示例、无参/线程限制说明。
+  - `README.md`：构建（`cargo build --manifest-path ...` native/wasm）、文件说明、宿主加载示例、
+    无参/线程限制说明。
+- CLI 输出提示下一步 `cargo build --manifest-path <dir>/Cargo.toml`。
 - 错误参数（缺目录、未知选项、多余位置参数、非法 name/material、未知命令/子命令）→ 非 0 退出
   + 中文错误消息；`--help` 退出 0。
 
-测试：CLI 集成测试 `crates/feajs-cli/tests/cli.rs` 8 个（用 `env!("CARGO_BIN_EXE_feajs")`，
-生成目录在 `<repo>/target/tmp/` 下，不跑 cargo 编译）；CLI 单测 2 个（名称校验/推导）。
+测试：CLI 集成测试 `crates/feajs-cli/tests/cli.rs` 8 个常规（用 `env!("CARGO_BIN_EXE_feajs")`，
+生成目录在 `<repo>/target/tmp/` 下，不跑 cargo 编译；含 `[workspace]` / README 命令断言）+
+1 个 `#[ignore]` 真实构建冒烟 `plugin_new_template_builds_in_repo_plugins_dir`（生成到
+`plugins/_cli_smoke_tmp_<pid>` → `cargo build --manifest-path ...` → RAII 守卫始终删除临时目录）；
+CLI 单测 2 个（名称校验/推导）。
 
-实测：`feajs plugin new plugins/example-cli-check` 生成后（临时加 `[workspace]` 表使其独立于
-主 workspace）`cargo check --manifest-path plugins/example-cli-check/Cargo.toml` **通过**
-（随后删除临时目录）。
+实测：`cargo test -p feajs-cli --test cli -- --ignored` **1 passed**（18.0 s，生成 `cdylib` 成功，
+`plugins/` 无残留临时目录）；手动 `feajs plugin new plugins/example-cli-check` 后
+`cargo build --manifest-path plugins/example-cli-check/Cargo.toml` 无需任何临时 `[workspace]` 修改。
 
 ## 7. Rust 侧四形态 Gate（builtin vs dylib）与 golden
 
@@ -482,11 +523,12 @@ export PATH="$HOME/.cargo/bin:$PATH"
 cd /d/OpenSeesRust
 
 # 原生插件前置（feajs-plugin-host 集成测试定位动态库；测试内不嵌套 cargo）
-cargo build -p my-damper -p bad-abi
+cargo build -p my-damper -p bad-abi -p bad-short-abi -p bad-clone
 
-cargo test --workspace                                   # 324 passed / 0 failed（含新增 28）
+cargo test --workspace                                   # 334 passed / 0 failed / 2 ignored（M6 全量）
+cargo test -p feajs-cli --test cli -- --ignored          # CLI 模板真实构建冒烟（1 passed）
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings     # 含 plugins/my-damper、bad-abi（干净）
+cargo clippy --workspace --all-targets -- -D warnings     # 含 plugins/{my-damper,bad-abi,bad-short-abi,bad-clone}
 
 # 重新生成 golden（可选）
 FEAJS_DUMP_M6_GOLDEN=1 cargo test -p feajs-plugin-host --test four_forms -- --nocapture
@@ -494,12 +536,12 @@ FEAJS_DUMP_M6_GOLDEN=1 cargo test -p feajs-plugin-host --test four_forms -- --no
 # WASM 插件构建（M6-03 运行时；本机已装 wasm32-unknown-unknown）
 cargo build -p my-damper --target wasm32-unknown-unknown --release
 
-# CLI 模板实测（生成到仓库 plugins/<name>/ 下可直接构建；生成后临时加 [workspace] 独立检查）
+# CLI 模板实测（模板自带 [workspace]；生成到仓库 plugins/<name>/ 后直接构建）
 cargo run -p feajs-cli -- plugin new plugins/example-cli-check
-cargo check --manifest-path plugins/example-cli-check/Cargo.toml
+cargo build --manifest-path plugins/example-cli-check/Cargo.toml
 
-# 回归（未改 JS / wasm / site，仍全量复验）
-env -u NODE_OPTIONS pnpm test          # 26 files / 162 tests
+# 回归（全量）
+env -u NODE_OPTIONS pnpm test          # 28 files / 176 tests
 node examples/*.js                     # 26/26
 env -u NODE_OPTIONS pnpm docs:build
 ```
@@ -508,18 +550,20 @@ env -u NODE_OPTIONS pnpm docs:build
 > CreateProcess` 失败）；`feajs-plugin-sdk-macros` 设 `[lib] test = false`（proc-macro crate 的
 > 测试目标同样触发 raw-dylib 链接失败；该 crate 无单测）。
 
-## 9. 新增测试清单（28 个）
+## 9. 新增测试清单（M6-02 原 28 个；审查修订再 +5（+1 ignored））
 
 | crate / 文件 | 数量 | 内容 |
 |---|---|---|
-| `feajs-plugin-abi` 单测 | 4 | 版本/状态码常量；WASM op/导出常量；`FeajsStr::from_str`；64 位 `repr(C)` 布局逐字段 |
-| `feajs-plugin-host` 单测 | 2 | vtable 必需字段检测；`format_names` |
-| `feajs-plugin-host/tests/loader.rs` | 10 | 加载/名称/未知材料/缺文件/公式单步/负向与提交/克隆/install/库保活/Send/`bad-abi`/非有限 |
-| `feajs-plugin-host/tests/four_forms.rs` | 1 | builtin vs dylib ≤1e-14（实测 0）+ golden 比对 |
+| `feajs-plugin-abi` 单测 | 5 | 版本/状态码常量；WASM op/导出常量；`FeajsStr::from_str`；64 位 `repr(C)` 布局逐字段 + `FeajsAbiHeader` 前缀偏移；`check_header` 版本错/短表/空指针 |
+| `feajs-plugin-host` 单测 | 4 | vtable 必需字段检测；`format_names`；`intern_str` 去重（跨线程）；短 vtable 前缀拒绝 |
+| `feajs-plugin-host/tests/loader.rs` | 12 | 加载/名称/未知材料/缺文件/公式单步/负向与提交/克隆/install/库保活/Send/`bad-abi`/非有限 + `bad-short-abi` 短表拒绝 + `bad-clone` panic |
+| `feajs-plugin-host/tests/four_forms.rs` | 1 | builtin vs dylib ≤1e-14（实测 0）+ golden 比对（容差口径注释） |
 | `feajs-cli` 单测 | 2 | 插件名校验；材料名推导/校验 |
-| `feajs-cli/tests/cli.rs` | 8 | `--version/-V`；help；显式 flags 生成内容；目录名推导；空目录允许；非空目录拒绝；错误参数；路径为文件 |
+| `feajs-cli/tests/cli.rs` | 8（+1 ignored） | `--version/-V`；help；显式 flags 生成内容（含 `[workspace]` / `cargo build --manifest-path`）；目录名推导；空目录允许；非空目录拒绝；错误参数；路径为文件；**ignored**：真实模板 cargo build 冒烟 |
 | `plugins/bad-abi` 单测 | 1 | 入口返回 `abi_version = 999` |
-| 合计 | 28 | 296 → **324** |
+| `plugins/bad-short-abi` 单测 | 1 | 16 B 短表 `abi_version=1,size=8` 且 `size < sizeof(FeajsPluginV1)` |
+| `plugins/bad-clone` 单测 | 0 | 无单测（行为由 host loader 集成测试锁定） |
+| 合计 | M6-02 原 28；修订新增 6（+1 ignored） | 296 → 324 → M6-03 328 → **334**（全 workspace） |
 
 ## 10. 已知限制与偏差
 
@@ -527,8 +571,10 @@ env -u NODE_OPTIONS pnpm docs:build
   使用插件默认常量；`Registry` 工厂对非空 `Params` 返回 `BadArgs`。带参数插件材料留后续 ABI。
 - **native 线程安全假设**：同一句柄不得并发；不同句柄可并发；宿主用 `unsafe impl Send` 包装，
   依赖插件作者遵守契约（SDK 宏生成的包装无共享可变状态）。
-- **Windows 前置构建**：`cargo test --workspace` 前需 `cargo build -p my-damper -p bad-abi`；
-  缺失时测试以明确提示 panic。
+- **Windows 前置构建**：`cargo test --workspace` 前需
+  `cargo build -p my-damper -p bad-abi -p bad-short-abi -p bad-clone`；缺失时测试以明确提示 panic。
+- **名称驻留**：进程级 intern 表按字符串去重（同名只 `Box::leak` 一次）；泄漏上限 = 进程内出现过的
+  不同材料名/类型名数量，与 load/unload 次数无关。
 - **libloading 版本**：固定 `=0.8.5`（原因见 §5 / §8）；不采用 0.8.9 的 raw-dylib 路径。
 - **proc-macro crate 无单测目标**：`test = false, doctest = false`（无测试代码；Windows-gnu
   链接限制）。
@@ -538,5 +584,6 @@ env -u NODE_OPTIONS pnpm docs:build
 - **无 `plugins/truss2`**（自定义单元插件）与元素/截面注册表；`docs/plugins.md` 为初版。
 - **C 头文件**：手写维护，与 Rust 定义一致性由 abi crate 的 64 位布局单测 + 字段顺序评审保证
   （未引入 cbingen/自动生成）；C 头含 `_Static_assert` 未加，布局断言在 Rust 单测。
-- **未改 `site/`**（`site/` 无 `codex|审查|M[0-9]-` 约束保持）；未 commit/push（工作树改动
-  留给父代理验收）。
+- **未改 `site/`**（`site/` 无 `codex|审查|M[0-9]-` 约束保持）；M6 整体独立审查结论「0 Blocker /
+  4 Major / 5 Minor / 3 Nit，修订 4 Major 后可通过」，M6-02 相关修订见头部状态；审查修订在工作树
+  （留待父代理验收后提交，无 `git add/commit/push/reset`）。

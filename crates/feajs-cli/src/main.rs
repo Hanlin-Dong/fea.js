@@ -10,7 +10,9 @@
 //! - `--name` 缺省从目录名推导，须匹配 `[a-z][a-z0-9_-]*`；
 //! - `--material` 缺省由 `--name` 转 PascalCase（如 `my-x` → `MyX`），须为合法 Rust 标识符；
 //! - `Cargo.toml` 的依赖 path 默认写 `../../crates/feajs-plugin-{sdk,abi}`，
-//!   因此生成到本仓库 `plugins/<name>/` 下可直接构建；生成在仓库外时请按 README 改 path；
+//!   因此生成到本仓库 `plugins/<name>/` 下可直接构建（模板自带独立 `[workspace]`，
+//!   不受本仓库根 `Cargo.toml` 显式 `members` 影响）：在仓库根用
+//!   `cargo build --manifest-path plugins/<name>/Cargo.toml`；生成在仓库外时请按 README 改 path；
 //! - 目标路径已存在且非空 → 报错退出（不覆盖）。
 
 #![forbid(unsafe_code)]
@@ -43,14 +45,17 @@ const PLUGIN_NEW_USAGE: &str = "\
 用法: feajs plugin new <dir> [--name <name>] [--material <StructName>]
 
 在 <dir> 生成 fea.js 插件模板（Cargo.toml / src/lib.rs / manifest.json / README.md）。
-模板的依赖 path 指向 ../../crates/feajs-plugin-{sdk,abi}，生成到仓库 plugins/<name>/ 下可直接构建。
+模板自带独立 [workspace] 与指向 ../../crates/feajs-plugin-{sdk,abi} 的依赖 path，
+生成到仓库 plugins/<name>/ 后可直接构建：
+  cargo build --manifest-path <dir>/Cargo.toml
 目标目录已存在且非空时拒绝覆盖。";
 
 const LIB_RS_TEMPLATE: &str = r#"// SPDX-License-Identifier: MIT OR Apache-2.0
 //! @@MATERIAL@@ — 由 `feajs plugin new` 生成的单轴材料插件骨架（fea.js 插件 C ABI v1）。
 //!
-//! 构建（在 fea.js 仓库根）：`cargo build -p @@NAME@@`
-//! WASM：`cargo build -p @@NAME@@ --target wasm32-unknown-unknown --release`
+//! 构建（生成到仓库 plugins/<name>/ 时，在仓库根）：
+//! `cargo build --manifest-path plugins/@@NAME@@/Cargo.toml`
+//! WASM：`cargo build --manifest-path plugins/@@NAME@@/Cargo.toml --target wasm32-unknown-unknown --release`
 
 use feajs_plugin_sdk::{feajs_plugin, PluginUniaxial};
 
@@ -135,6 +140,10 @@ crate-type = ["cdylib"]
 [dependencies]
 feajs-plugin-abi = { path = "../../crates/feajs-plugin-abi" }
 feajs-plugin-sdk = { path = "../../crates/feajs-plugin-sdk" }
+
+# 独立 workspace：模板生成在 fea.js 仓库 plugins/<name>/ 下时不会被根 workspace 的显式
+# members 列表拒绝；在仓库根用 `cargo build --manifest-path plugins/@@NAME@@/Cargo.toml`。
+[workspace]
 "#;
 
 const MANIFEST_JSON_TEMPLATE: &str = r#"{
@@ -155,21 +164,23 @@ const README_TEMPLATE: &str = r#"# @@NAME@@ — fea.js 单轴材料插件
 ## 构建
 
 本模板的 `Cargo.toml` 用相对路径 `../../crates/feajs-plugin-sdk` 与 `../../crates/feajs-plugin-abi`
-指向 fea.js 仓库内的 crate，因此默认生成在仓库 `plugins/@@NAME@@/` 下构建：
+指向 fea.js 仓库内的 crate，并自带独立 `[workspace]`，因此默认生成在仓库 `plugins/@@NAME@@/`
+下即可直接在仓库根构建（不需要修改根 `Cargo.toml` 的 members）：
 
 ```bash
-# 在 fea.js 仓库根
-cargo build -p @@NAME@@
-# 原生动态库：target/debug/@@NAME@@ 对应的 cdylib
+# 在 fea.js 仓库根（生成到 plugins/@@NAME@@/ 时）
+cargo build --manifest-path plugins/@@NAME@@/Cargo.toml
+# 原生动态库：<本目录>/target/debug/@@NAME@@ 对应的 cdylib
 #（Windows: @@LIB@@.dll；Linux: lib@@LIB@@.so；macOS: lib@@LIB@@.dylib）
 
 # WASM 插件（M6-03 运行时）
-cargo build -p @@NAME@@ --target wasm32-unknown-unknown --release
+cargo build --manifest-path plugins/@@NAME@@/Cargo.toml --target wasm32-unknown-unknown --release
 ```
 
 若生成在 fea.js 仓库之外，请把 `Cargo.toml` 中的 `path = "../../crates/..."` 改为你本地
-fea.js clone 的 crates 路径；或把本目录加入仓库 `Cargo.toml` 的 `workspace.members` / 用
-workspace 依赖。
+fea.js clone 的 crates 路径；命令同理用 `cargo build --manifest-path <本目录>/Cargo.toml`
+（`[workspace]` 已使本目录独立于任何上层 workspace）。若希望在仓库根用 `cargo build -p @@NAME@@`，
+可自行把本目录加入根 `Cargo.toml` 的 `workspace.members` 并移除 `[workspace]`。
 
 ## 文件
 
@@ -374,8 +385,11 @@ fn plugin_new(args: &[String]) -> Result<(), String> {
     for rel in written {
         println!("  - {rel}");
     }
-    println!("下一步（在 fea.js 仓库根）: cargo build -p {name}");
-    println!("生成位置不在仓库 plugins/ 下时，请按 README 修改 Cargo.toml 的依赖 path。");
+    println!(
+        "下一步: cargo build --manifest-path {}/Cargo.toml",
+        dir.display()
+    );
+    println!("（模板自带独立 [workspace]；生成位置不在仓库 plugins/ 下时，请按 README 修改 Cargo.toml 的依赖 path。）");
     Ok(())
 }
 

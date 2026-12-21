@@ -15,20 +15,25 @@
 //!
 //! `spec` 是 JS 侧 `m.addElement({ kind, nodes: [Node, Node], ... })` 传入的规格对象；
 //! Rust 解析 `kind` / `nodes`（两个节点句柄）/ `ka` / `kt`（有限数）后，在**不持有 RefCell 借用**
-//! 时调用 `factory(spec)`，把 bridge 对象与 spec 存入线程局部表。
+//! 时调用 `factory(spec)`，把 bridge 对象与 spec 存入线程局部表。factory 返回非对象 / 缺少
+//! 必需方法 `stiffness` / `force` → `FeaError("badArgs")`（前置校验，在 `addElement` 时报错）。
 //!
 //! ## Send 安全
 //!
 //! `Element: Send` 而 `JsValue` 不是 `Send`：`JsElement` 只存 `kind: &'static str`（一个 kind
 //! 字符串只泄漏一次，缓存在线程局部表）、`tag` / `i` / `j` / `id: u32`（全部天然 `Send`），
 //! 实际 JS 对象放在线程局部 `BRIDGES: RefCell<HashMap<u32, Bridge>>`（wasm 单线程下等价句柄）。
-//! `Drop` 移除表项；`clone_box` 重新调用注册的 factory（用保存的 spec）得到新 bridge id。
+//! `Drop` 移除表项。
+//!
+//! `clone_box` 协议：优先调用 bridge 可选 `clone()` 并把返回对象（须为非 null/非数组对象且带
+//! `stiffness`/`force`）登记为新 bridge id（保留同一 spec）；bridge 无 `clone`、抛异常或返回
+//! 非法值时回退「用保存的 spec 重新调用注册 factory」；两者均失败视为 ABI 契约违约 panic。
 //!
 //! ## 错误映射
 //!
 //! bridge 方法抛出的 JS 异常若带 `code === "badArgs"` / `"nonFinite"` → 映射为对应
-//! `FeaError`（保留消息前缀）；其他 → `FeaError::Other`。返回值长度不符 / 缺失必需方法 →
-//! `FeaError::Other`；返回非有限数值 → `FeaError::NonFinite`。JS 层不是安全边界（文档写明）。
+//! `FeaError`（保留消息前缀）；其他 → `FeaError::Other`。返回值长度不符 → `FeaError::Other`；
+//! 返回非有限数值 → `FeaError::NonFinite`。JS 层不是安全边界（文档写明）。
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -204,33 +209,32 @@ impl JsElement {
             .call1(&JsValue::UNDEFINED, spec)
             .map_err(|e| map_js_error(kind, "factory", &e))?;
         if bridge.is_null() || !bridge.is_object() || js_sys::Array::is_array(&bridge) {
-            return Err(FeaError::Other(format!(
+            return Err(FeaError::bad_args(format!(
                 "plugin element {kind:?}: factory must return a bridge object"
             )));
         }
         if get_function(&bridge, "stiffness").is_none() || get_function(&bridge, "force").is_none()
         {
-            return Err(FeaError::Other(format!(
+            return Err(FeaError::bad_args(format!(
                 "plugin element {kind:?}: bridge must provide stiffness(coords) and force(coords, disp)"
             )));
         }
+        Ok(Self::from_bridge(kind, tag, i, j, bridge, spec.clone()))
+    }
+
+    /// 登记一个已校验的 bridge 对象（新 id）并构造 `JsElement`。
+    fn from_bridge(kind: &str, tag: Tag, i: Tag, j: Tag, bridge: JsValue, spec: JsValue) -> Self {
         let id = next_id();
         BRIDGES.with(|m| {
-            m.borrow_mut().insert(
-                id,
-                Bridge {
-                    bridge,
-                    spec: spec.clone(),
-                },
-            );
+            m.borrow_mut().insert(id, Bridge { bridge, spec });
         });
-        Ok(Self {
+        Self {
             kind: static_kind(kind),
             tag,
             i,
             j,
             id,
-        })
+        }
     }
 
     fn bridge(&self) -> Result<JsValue, FeaError> {
@@ -456,17 +460,36 @@ impl Element for JsElement {
     }
 
     fn clone_box(&self) -> Box<dyn Element> {
-        // 重新走注册的 factory（用保存的 spec）得到独立 bridge；失败视为 ABI 契约违约（panic）。
-        let spec = BRIDGES
-            .try_with(|m| m.borrow().get(&self.id).map(|b| b.spec.clone()))
+        let Some((bridge, spec)) = BRIDGES
+            .try_with(|m| {
+                m.borrow()
+                    .get(&self.id)
+                    .map(|b| (b.bridge.clone(), b.spec.clone()))
+            })
             .ok()
-            .flatten();
-        let Some(spec) = spec else {
+            .flatten()
+        else {
             panic!(
                 "plugin element {:?}: bridge handle {} is no longer valid (clone_box)",
                 self.kind, self.id
             );
         };
+        // 1) 优先 bridge 可选 clone()：返回对象须为非 null/非数组对象且带必需方法；
+        //    成功则登记为新 bridge id（状态由 bridge 自己复制）。
+        if let Some(f) = get_function(&bridge, "clone") {
+            if let Ok(cloned) = f.call0(&bridge) {
+                if !cloned.is_null()
+                    && cloned.is_object()
+                    && !js_sys::Array::is_array(&cloned)
+                    && get_function(&cloned, "stiffness").is_some()
+                    && get_function(&cloned, "force").is_some()
+                {
+                    let el = Self::from_bridge(self.kind, self.tag, self.i, self.j, cloned, spec);
+                    return Box::new(el);
+                }
+            }
+        }
+        // 2) 回退：重新调用注册的 factory（用保存的 spec）得到独立 bridge；失败视为 ABI 契约违约（panic）。
         match JsElement::create(self.kind, self.tag, self.i, self.j, &spec) {
             Ok(el) => Box::new(el),
             Err(e) => panic!("plugin element {:?}: clone_box failed: {e}", self.kind),

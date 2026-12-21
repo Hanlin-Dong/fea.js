@@ -315,14 +315,14 @@ fn expand(metas: Punctuated<Meta, Token![,]>, item: ItemStruct) -> syn::Result<T
             if host.is_null() {
                 return ::feajs_plugin_abi::FEAJS_ERR;
             }
-            // SAFETY: host 非空且由宿主在本次调用期间保证有效。
-            let host = unsafe { &*host };
-            if host.abi_version != ::feajs_plugin_abi::FEAJS_PLUGIN_ABI_VERSION {
+            // 先只读取公共前缀校验 abi_version/size，通过后才复制完整 host 表
+            // （避免旧版/短表在拒绝前被按完整结构越界读取）。
+            if ::feajs_plugin_abi::check_header::<::feajs_plugin_abi::FeajsHostApi>(host).is_err()
+            {
                 return ::feajs_plugin_abi::FEAJS_ERR;
             }
-            if host.size < ::core::mem::size_of::<::feajs_plugin_abi::FeajsHostApi>() {
-                return ::feajs_plugin_abi::FEAJS_ERR;
-            }
+            // SAFETY: host 非空、前缀校验通过且由宿主在本次调用期间保证有效。
+            let host = unsafe { ::core::ptr::read_unaligned(host) };
             let ::core::option::Option::Some(register) = host.register_uniaxial else {
                 return ::feajs_plugin_abi::FEAJS_ERR;
             };
