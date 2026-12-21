@@ -1,6 +1,6 @@
 # M7-09 · `equalDOF` 与 `rigidLink`（`bar` / `beam`）约束
 
-> 里程碑：`docs/02-feajs-开发计划.md` §M7 优先级 8 第一批 · 状态：**完成**（clean-room，无新外部依赖；提交占位「父代理验收后提交」）· 日期：2026-12-22
+> 里程碑：`docs/02-feajs-开发计划.md` §M7 优先级 8 第一批 · 状态：**完成**（clean-room，无新外部依赖；提交 `31bc3be`（独立审查：不通过 0 Blocker / 1 Major / 3 Minor / 1 Nit → 审查修订完成；报告 `docs/reviews/codex-independent-review-M7-09-2026-12-22.md`））· 日期：2026-12-22
 > 代码：`crates/feajs-core/src/domain.rs`（`EqualDof` / `RigidLink` / `RigidLinkKind` / `has_constraints` / `add_equal_dof` / `add_rigid_link`）· `crates/feajs-analysis/src/diaphragm.rs`（`build_transform` 追加 equalDOF / rigidLink 行）· `crates/feajs-analysis/src/{static_analysis,transient,eigen,modal_damping}.rs`（`has_constraints` 路由 / 不支持路径）· `crates/feajs-api/src/session.rs`（`equal_dof` / `rigid_link` / 计数）· `crates/feajs-api/src/model_io.rs`（快照）· `crates/feajs-wasm/src/classes.rs`（`equalDOF` / `rigidLink`）· `packages/fea.js/scripts/build.mjs`（d.ts）
 > 测试：`crates/feajs-api/tests/m7_constraints.rs`（24）· `feajs-core` 单测 +1 · `tests/js/m7_constraints.test.ts`（14）· 示例 `examples/constraints_equal_dof_rigid_link.js`（35/35 checks）
 
@@ -154,7 +154,7 @@ rx_s = rx_m,  ry_s = ry_m,  rz_s = rz_m
 | `LoadControl` + `NewtonRaphson` / `ModifiedNewton`（`run_newton_step`） | ✓ | ✓（`run_newton_step_with_constraints`，收敛判据 `‖Δu‖₂`） |
 | `LoadControl` + `NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton`（M7-04） | ✓ | ✓（`AlgoSpace::Retained`，判据 `‖T αΔu_r‖₂`） |
 | `MinUnbalDispNorm`（六种非线性算法） | ✓ | ✓（`run_min_unbal_step` → `run_newton_step`） |
-| `DisplacementControl` | ✓ | `unimplemented`（`DisplacementControl with rigidDiaphragm/equalDOF/rigidLink constraints is not supported (use LoadControl)`） |
+| `DisplacementControl` | ✓ | `unimplemented`（`DisplacementControl with rigidDiaphragm/equalDOF/rigidLink constraints is not supported (use LoadControl)`；M7-09 审查修订后 `run(0)` 也前置拒绝） |
 | `ArcLength` | ✓ | `unimplemented`（`ArcLength with rigidDiaphragm/equalDOF/rigidLink constraints is not supported (use LoadControl or DisplacementControl)`；`run(0)` 也校验） |
 
 - 5 处 `if !domain.diaphragms.is_empty()` 路由（`static_analysis.rs` 线性 / Newton / 新算法 + DC / ArcLength；`session.rs` 时程入口与 ArcLength 入口）改为 `domain.has_constraints()`；
@@ -257,3 +257,13 @@ m.rigidLink(type: "bar" | "beam", masterNode: Node, slaveNode: Node): void
 
 - 公式依据：小转动刚体运动学（`u = u_m + θ × r`）、Euler–Bernoulli 梁柱刚度（与 `docs/specs/M2-01-elastic-beam-2d.md` 同源）与既有的隔板主从变换公式；`equalDOF` / `rigidLink` 的语义仅取 OpenSees 公开文档的行为描述；
 - 代码为独立实现：复用本库 `diaphragm.rs::ConstraintTransform` / `resolve` / `project_*` / `expand_vector`，未引入上游源码、文件名或函数名；无新依赖。
+
+## 10. 独立审查与修订（2026-12-22）
+
+- 独立 codex 审查（基线 `31bc3be`，`PRE/POST 31bc3be dirty=0`）：**不通过 0 Blocker / 1 Major / 3 Minor / 1 Nit**；报告 `docs/reviews/codex-independent-review-M7-09-2026-12-22.md`。
+- **Major（wasm32 截断）**：`StateValue::to_usize` 原为 `i as usize`，wasm32 上 `2^32 → 0` 会伪装成合法 0-based dof，畸形快照 `equalDofs[].dofs=[4294967296]` 被静默接受并变异为 `[0]`。修订：`usize::try_from(i)`，溢出返回 `badArgs`（`snapshot: … out of usize range`）；JS 回归覆盖 `2^32 / 2^33 / 2^32+1`（`tests/js/m7_constraints.test.ts`）。
+- **Minor 1（公开 `Domain` 字段绕过校验）**：`build_transform` 增加防御性校验（`equalDOF` 空 dofs / 自约束、`rigidLink` 自约束、`beam` 维度与坐标长度、`bar` 坐标长度）→ `badArgs` 而非 panic/静默忽略；Rust 回归 `direct_domain_injection_is_rejected_as_bad_args_not_panic`。
+- **Minor 2（`DisplacementControl.run(0)` 语义）**：`Session::run_displacement_control_into` 入口对 `domain.has_constraints()` 前置拒绝 → `run(0)` 与 `run(1)` 一致 `unimplemented`；Rust 回归 `displacement_control_run0_with_constraints_is_unimplemented`（含无约束对照）。
+- **Minor 3（文档状态）**：回填 `31bc3be`、审查结论与修订记录；`README.md` 头行旧计数/backlog 统一为当前状态（Rust 527 / 38·285 / examples 36 / wasm raw 1,350,109 B / gzip 464,128 B）。
+- **Nit（`NaN`/`±Infinity` 错误码）**：维持 `nonFinite`（与既有 `fix`/`nodalLoad` 的 `single_dof` 约定一致）；本 spec 与 guide 已写明。
+- 修订后复验（父代理实测）：`cargo fmt --all -- --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓ · `cargo test --workspace` **527 passed / 0 failed / 2 ignored**（`m7_constraints.rs` 26 tests）· `pnpm test` **38 files / 285 tests** · examples **36/36**（`constraints_equal_dof_rigid_link.js` 35/35）· wasm raw **1,350,109 B** / gzip-9 **464,128 B**（预算 1,572,864 / 512,000 B；gzip 余量 47,872 B ≈9.4%）· E2E **11 passed** · `pnpm docs:build` ✓ · `site/` 无内部词。

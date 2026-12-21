@@ -124,6 +124,19 @@ pub(crate) fn build_transform(
     for ed in &domain.equal_dofs {
         let m_pos = constraint_pos(pos, ed.master, "equalDOF")?;
         let s_pos = constraint_pos(pos, ed.slave, "equalDOF")?;
+        // M7-09 审查修订：防御公开字段直接注入（绕过 Session 校验）的空/自约束条目。
+        if ed.dofs.is_empty() {
+            return Err(FeaError::bad_args(format!(
+                "equalDOF: dofs list for master {} -> slave {} must not be empty",
+                ed.master, ed.slave
+            )));
+        }
+        if ed.master == ed.slave {
+            return Err(FeaError::bad_args(format!(
+                "equalDOF: master and slave must differ (node {})",
+                ed.master
+            )));
+        }
         for &d in &ed.dofs {
             if d >= ndf {
                 return Err(FeaError::bad_args(format!(
@@ -156,9 +169,46 @@ pub(crate) fn build_transform(
         let s_pos = constraint_pos(pos, rl.slave, what)?;
         let m = domain.node(rl.master)?;
         let s = domain.node(rl.slave)?;
+        if rl.master == rl.slave {
+            return Err(FeaError::bad_args(format!(
+                "{what}: master and slave must differ (node {})",
+                rl.master
+            )));
+        }
         let md = |d: usize| m_pos * ndf + d;
         let sd = |d: usize| s_pos * ndf + d;
         let mut exprs: Vec<(usize, Vec<(usize, f64)>)> = Vec::new();
+        // M7-09 审查修订：公开字段 `Domain.rigid_links` 可直接注入（绕过 Session 校验），
+        // 这里做防御性校验，畸形条目返回 `badArgs` 而不是在坐标索引处 panic。
+        match rl.kind {
+            RigidLinkKind::Beam => {
+                let need_dims = (ndf == 3 && domain.ndm == 2) || (ndf == 6 && domain.ndm == 3);
+                if !need_dims {
+                    return Err(FeaError::bad_args(format!(
+                        "rigidLink(\"beam\") requires ndm=2, ndf=3 (2D) or ndm=3, ndf=6 (3D); model has ndm={}, ndf={}",
+                        domain.ndm, ndf
+                    )));
+                }
+                if m.coords.len() < domain.ndm || s.coords.len() < domain.ndm {
+                    return Err(FeaError::bad_args(format!(
+                        "rigidLink: node {} or {} has too few coordinates (ndm={})",
+                        rl.master, rl.slave, domain.ndm
+                    )));
+                }
+            }
+            RigidLinkKind::Bar => {
+                if ndf < 1
+                    || domain.ndm < 1
+                    || m.coords.len() < domain.ndm
+                    || s.coords.len() < domain.ndm
+                {
+                    return Err(FeaError::bad_args(format!(
+                        "rigidLink: invalid node coordinates or dof layout (ndm={}, ndf={ndf})",
+                        domain.ndm
+                    )));
+                }
+            }
+        }
         match rl.kind {
             RigidLinkKind::Bar => {
                 for d in rigid_link_slave_dofs(RigidLinkKind::Bar, domain.ndm, ndf) {

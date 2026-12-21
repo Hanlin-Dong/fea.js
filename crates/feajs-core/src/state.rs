@@ -185,7 +185,10 @@ impl StateValue {
                 "snapshot: {what} must be >= 0, got {i}"
             )));
         }
-        Ok(i as usize)
+        // M7-09 审查修订：wasm32 的 usize 为 32 位，`i as usize` 会把 2^32 截断为 0
+        // （合法的 0-based dof）而绕过严格校验 → 用 try_from 显式拒绝溢出。
+        usize::try_from(i)
+            .map_err(|_| FeaError::bad_args(format!("snapshot: {what} out of usize range: {i}")))
     }
 
     pub fn to_i32(&self, what: &str) -> Result<i32, FeaError> {

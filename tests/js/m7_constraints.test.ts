@@ -615,6 +615,13 @@ describe("M7-09 · 校验 / 不支持路径 / 快照", () => {
       (v) => (v.equalDofs = [{ master: 1, slave: 3, dofs: [1] }]),
       ["already constrained"],
     );
+    // M7-09 审查修订：wasm32 usize 截断（2^32 → 0 会伪装成合法 dof）必须拒绝，不能静默接受
+    for (const huge of [4294967296, 8589934592, 4294967297]) {
+      bad(
+        (v) => (v.equalDofs = [{ master: 2, slave: 3, dofs: [huge] }]),
+        ["equalDofs[0]", "usize range"],
+      );
+    }
   });
 
   it("d.ts：Model.equalDOF / Model.rigidLink 声明存在（1-based dofs / bar|beam）", () => {

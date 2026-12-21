@@ -2291,6 +2291,14 @@ impl Session {
         // 切换积分器：清除 ArcLength 方向延续 / MinUnbalDispNorm 自适应状态（M7-01）
         self.arc_length_prev_du = None;
         self.min_unbal_state = None;
+        // M7-09 审查修订：约束模型上 DisplacementControl 整体不支持——入口前置拒绝，
+        // 使 `run(0)` 与 `run(1)` 一致返回 `unimplemented`（不再零步空操作）。
+        if self.domain.has_constraints() {
+            return Err(FeaError::Unimplemented(
+                "DisplacementControl with rigidDiaphragm/equalDOF/rigidLink constraints is not supported (use LoadControl)"
+                    .to_string(),
+            ));
+        }
         // M7-04：新算法的参数校验（steps == 0 也执行；既有 Newton/ModifiedNewton 行为不变）
         if matches!(
             algorithm,

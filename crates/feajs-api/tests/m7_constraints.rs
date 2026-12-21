@@ -19,7 +19,7 @@ use feajs_api::{
     Integrator, Newmark, ResponseSpectrumOptions, RigidLinkKind, Session, TransientIntegrator,
     Trbdf2,
 };
-use feajs_core::FeaError;
+use feajs_core::{EqualDof, FeaError, RigidLink};
 use feajs_materials::Elastic;
 use feajs_numerics::SolverKind;
 use serde_json::Value;
@@ -1792,4 +1792,108 @@ fn constraints_snapshot_malformed_binary_is_rejected() {
         assert_eq!(back.equal_dof_count(), 0);
         assert_eq!(back.rigid_link_count(), 0);
     }
+}
+
+// M7-09 审查修订（Minor）：约束模型上 `DisplacementControl` 在入口前置拒绝，`run(0)` 与 `run(1)` 一致。
+#[test]
+fn displacement_control_run0_with_constraints_is_unimplemented() {
+    let mut d = build_tied_truss_2d();
+    let p = d.plain_pattern();
+    d.nodal_load(p, 3, vec![1.0, 0.0]).unwrap();
+    for steps in [0usize, 1] {
+        let e = d
+            .run_with(
+                BG,
+                steps,
+                Integrator::DisplacementControl {
+                    node: 3,
+                    dof: 0,
+                    step: 0.01,
+                },
+                newton(),
+            )
+            .unwrap_err();
+        assert_eq!(e.code(), "unimplemented", "steps={steps}: {e}");
+        assert!(
+            e.to_string().contains("DisplacementControl"),
+            "steps={steps}: {e}"
+        );
+    }
+    assert_eq!(d.time, 0.0, "rejected run must not advance state");
+    // 无约束同模型可正常 DisplacementControl（对照，证明不是模型错误）
+    let mut free = Session::new(2, 2).unwrap();
+    free.add_node(1, &[0.0, 0.0]).unwrap();
+    free.add_node(2, &[4.0, 0.0]).unwrap();
+    free.add_node(3, &[2.0, 3.0]).unwrap();
+    free.fix_node(1, &[0, 1]).unwrap();
+    free.fix_node(2, &[0, 1]).unwrap();
+    for (i, j) in [(1, 3), (2, 3)] {
+        free.add_truss(i, j, 1.0, Box::new(Elastic::new(1000.0).unwrap()))
+            .unwrap();
+    }
+    let p = free.plain_pattern();
+    free.nodal_load(p, 3, vec![0.0, 1.0]).unwrap();
+    free.run_with(
+        BG,
+        1,
+        Integrator::DisplacementControl {
+            node: 3,
+            dof: 1,
+            step: 0.01,
+        },
+        newton(),
+    )
+    .unwrap();
+}
+
+// M7-09 审查修订（Minor）：直接改公开 `Domain` 字段（绕过 Session 校验）→ 求解前防御性 `badArgs`，不 panic/不静默忽略。
+#[test]
+fn direct_domain_injection_is_rejected_as_bad_args_not_panic() {
+    // 空 dofs 的 EqualDof
+    let mut m = cantilever_2d();
+    m.domain.equal_dofs.push(EqualDof {
+        master: 1,
+        slave: 2,
+        dofs: Vec::new(),
+    });
+    let e = m.run_static(BG, 1, 1.0).unwrap_err();
+    assert_eq!(e.code(), "badArgs", "{e}");
+    assert!(e.to_string().contains("must not be empty"), "{e}");
+
+    // 自约束 EqualDof
+    let mut m = cantilever_2d();
+    m.domain.equal_dofs.push(EqualDof {
+        master: 2,
+        slave: 2,
+        dofs: vec![0],
+    });
+    let e = m.run_static(BG, 1, 1.0).unwrap_err();
+    assert_eq!(e.code(), "badArgs", "{e}");
+    assert!(e.to_string().contains("must differ"), "{e}");
+
+    // Beam 链接但节点坐标被清空 → badArgs 而非坐标索引 panic
+    let mut m = cantilever_2d();
+    m.domain.nodes.get_mut(&2).unwrap().coords.clear();
+    m.domain.rigid_links.push(RigidLink {
+        kind: RigidLinkKind::Beam,
+        master: 1,
+        slave: 2,
+    });
+    let e = m.run_static(BG, 1, 1.0).unwrap_err();
+    assert_eq!(e.code(), "badArgs", "{e}");
+    assert!(e.to_string().contains("too few coordinates"), "{e}");
+
+    // Beam 链接在 ndf=2 模型上直接注入 → badArgs（Session API 已拒绝，这里防御直接字段）
+    let mut t = build_tied_truss_2d();
+    t.domain.rigid_links.push(RigidLink {
+        kind: RigidLinkKind::Beam,
+        master: 3,
+        slave: 4,
+    });
+    t.domain.equal_dofs.clear();
+    let p = t.plain_pattern();
+    t.nodal_load(p, 3, vec![1.0, 0.0]).unwrap();
+    let e = t.run_static(BG, 1, 1.0).unwrap_err();
+    assert_eq!(e.code(), "badArgs", "{e}");
+    assert!(e.to_string().contains("ndf=3"), "{e}");
 }
