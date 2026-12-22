@@ -1,6 +1,6 @@
 # M7-10 · `imposedMotion`（规定节点位移时程 / 支座位移，静力）
 
-> 里程碑：`docs/02-feajs-开发计划.md` §M7 优先级 8 第二批 · 状态：**完成**（clean-room，无新外部依赖；提交 `0b5d2ce`（独立审查：不通过 0 Blocker / 1 Major / 4 Minor / 3 Nit → 审查修订完成；报告 `docs/reviews/codex-independent-review-M7-10-2026-12-22.md`））· 日期：2026-12-22
+> 里程碑：`docs/02-feajs-开发计划.md` §M7 优先级 8 第二批 · 状态：**完成**（clean-room，无新外部依赖；提交 `0b5d2ce`（独立审查：不通过 0 Blocker / 1 Major / 4 Minor / 3 Nit → 审查修订完成，修订提交 ``；报告 `docs/reviews/codex-independent-review-M7-10-2026-12-22.md`））· 日期：2026-12-22
 > 代码：`crates/feajs-analysis/src/static_analysis.rs`（`free_dof_map_prescribed` / `write_prescribed` / `run_static_step_prescribed` / `run_newton_step_prescribed`）· `crates/feajs-api/src/session.rs`（`ImposedMotion` / `imposed_motion` / `restore_imposed_motion` / `imposed_motion_count` / 约束互斥与路径拒绝 / `run_static_with_into` 规定位移注入）· `crates/feajs-api/src/model_io.rs`（快照）· `crates/feajs-wasm/src/classes.rs`（`Model.imposedMotion`）· `packages/fea.js/scripts/build.mjs`（d.ts）
 > 测试：`crates/feajs-api/tests/m7_imposed_motion.rs`（20）· `tests/js/m7_imposed_motion.test.ts`（16）· 示例 `examples/imposed_motion.js`（34/34 checks）
 
