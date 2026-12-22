@@ -97,6 +97,7 @@ s.setTrialStrain(0.002); s.stress(); s.tangent();
 | `DispBeamColumn2D` / `3D` | 同上 |
 | `ZeroLength` | `{ i, j, materials: [{ material, dir }] }` |
 | `ZeroLengthSection` | `{ i, j, section }` |
+| `CorotationalBeam2D` | `{ i, j, A, E, I, rho?, consistent? }`（M7-14：2D 共旋弹性梁、有限转动几何非线性；`ndm=2, ndf=3`；`k_b` 长度取初始 `L0`；`basicForce`/`basicDeformation` `[N, M1, M2]` / `[Ln − L0, θ1 − φ, θ2 − φ]`；`axialForce` = N；`stress/strain/section*` 不支持；质量基于初始构型；`m.addCorotBeam2d(i, j, A, E, I, rho?, consistent?)` 便捷方法；快照 `state` 6 向量；OpenSees `Corotational` 3.8 golden 对拍） |
 | `TwoNodeLink` | `{ i, j, materials: Array<UniaxialMaterial \| null>, orientation?: number[], vecxz?: number[] }`（M7-11：2D 槽 0/1/2 = 轴向/剪切/转动、3D 槽 0..5 = x/y/z/rx/ry/rz；`null` 不耦合、`basicForce` 空槽恒 0、`basicDeformation` 全槽保留几何投影；`orientation` 缺省节点 `j−i`；3D `vecxz` 为 z 参考、缺省 `[0,0,1]`（OpenSees `-orient` y 参考映射 `y_ops = normalize(vecxz × x)`）；2D 拒绝 `vecxz`；3D 缺省方向+缺省 `vecxz` 平行 → 创建/快照恢复 `badArgs`；零长度语义等价 OpenSees `-shearDist 1.0`，非重合节点不引入刚体臂） |
 | `FourNodeQuad` / `Tri31` / `SSPquad` | `{ nodes: [n1..], material, thickness?, … }` |
 | `Brick` / `SSPbrick` | `{ nodes: [n1..n8], material }` |

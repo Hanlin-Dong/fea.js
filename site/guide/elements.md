@@ -11,6 +11,7 @@
 | `ElasticBeamColumn3D` | `ndm=3, ndf=6` | 3D 线弹性梁柱（`Linear3D` 变换） |
 | `ZeroLengthSection` | `ndm=2, ndf=3` | 零长度截面单元（纤维截面本构） |
 | `TwoNodeLink` | `ndm=2, ndf=2\|3` · `ndm=3, ndf=6` | 两节点连接单元（零长度连接，按局部方向配单轴材料，槽位可 `null`） |
+| `CorotationalBeam2D` | `ndm=2, ndf=3` | 2D 共旋弹性梁（有限转动几何非线性，`A/E/I` + 可选质量） |
 | `DispBeamColumn2D` | `ndm=2, ndf=3` | 位移法纤维梁柱（沿杆长数值积分） |
 | `ForceBeamColumn2D` | `ndm=2, ndf=3` | 力法纤维梁柱（基于柔度的状态确定） |
 | `FourNodeQuad` | `ndm=2, ndf ≥ 2` | 2D 4 节点等参连续体（平面应力 / 平面应变） |
@@ -325,6 +326,36 @@ const link = m.addElement(new TwoNodeLink({
 - 查询：`force()` = `[f_i, f_j]`；`basicForce()` 长度 = 槽位数（空槽恒 0）；`basicDeformation()` 长度 = 槽位数（所有槽位保留几何投影，含空槽）；`axialForce()` 仅槽 0 有材料时可用；`stress()` / `strain()` / `sectionForce()` / `sectionDeformation()` 不支持（`unimplemented`）。
 - 单元零质量、无几何非线性；支持静力各积分器、时程、`eigen`、recorder 与 `toJSON()/fromJSON()` / `saveBinary()/loadBinary()` 快照。
 - 错误：`i === j`、空/全 `null`/超槽位、`orientation` 零/长度错、2D `vecxz`、`vecxz` 零/平行（含 3D 缺省方向沿 z + 缺省 `vecxz`）、未知键、非法材料 → `badArgs`；`orientation`/`vecxz` 含 `NaN`/±Infinity → `nonFinite`；失败不改状态。
+
+## `CorotationalBeam2D` — 2D 共旋弹性梁（有限转动几何非线性）
+
+```js
+import { Model, CorotationalBeam2D } from "fea.js";
+
+const m = new Model({ ndm: 2, ndf: 3 });
+const n1 = m.addNode(1, 0, 0), n2 = m.addNode(2, 100, 0);
+n1.fix("all");
+const el = m.addElement(new CorotationalBeam2D({
+  i: n1, j: n2, A: 10, E: 30000, I: 100,
+  rho: 0.01, consistent: true,      // 可选：质量（缺省 rho=0、consistent=false 集中）
+}));
+// 便捷方法：m.addCorotBeam2d(n1, n2, 10, 30000, 100, 0.01, true)
+```
+
+| 选项 | 说明 |
+|---|---|
+| `i`, `j` | 两端 `Node` 句柄（`i !== j`，节点坐标不能重合；非 `Node` 句柄 → `badArgs`） |
+| `A`, `E`, `I` | 面积 / 弹性模量 / 惯性矩，有限且 `> 0`（`NaN`/±Infinity → `nonFinite`） |
+| `rho` | 可选，质量密度（缺省 `0` 无质量），有限且 `≥ 0`；`m = rho·A·L0` |
+| `consistent` | 可选，`true` = 一致质量、`false`（缺省）= 集中质量；基于初始构型 |
+
+- 模型维度：`ndm=2, ndf=3`；其它 → `badArgs`。
+- 共旋公式：初始弦 `L0, φ0`；当前弦 `Δ = Δ0 + (u2 − u1)`、`Ln = |Δ|`、`φ = atan2(Δy,Δx) − φ0`；基本变形 `v = [Ln − L0, θ1 − φ, θ2 − φ]`；基本刚度 `k_b` 用**初始** `L0`（`EA/L0`、`[4EI/L0, 2EI/L0; 2EI/L0, 4EI/L0]`）；`q = k_b v = [N, M1, M2]`（受拉为正）；`f = Bᵀ q`；精确一致切线 `K = Bᵀ k_b B + G`（几何项由 `q0`、`q1+q2` 与 `A2 = ∂²Ln/∂Δ²`、`B2 = ∂²φ/∂Δ²` 组成），与 `∂f/∂u` 中心差分一致。
+- 查询：`force()` 6 元；`basicForce()` = `[N, M1, M2]`；`basicDeformation()` = `[Ln − L0, θ1 − φ, θ2 − φ]`；`axialForce()` = `N`；`stress()` / `strain()` / `sectionForce()` / `sectionDeformation()` 不支持（`unimplemented`）。
+- 分析：静力 `LoadControl` 7 算法（`Linear` 一步切线解）、`DisplacementControl` 6 非线性算法、`ArcLength`（`NewtonRaphson`/`ModifiedNewton`）、`MinUnbalDispNorm`；时程 `Newmark` / `HHT` / `TRBDF2` / `GeneralizedAlpha` / `ExplicitDifference`（显式需集中质量）；`eigen`、`modalDamping`、`responseSpectrum`；recorder `basicForce` / `basicDeformation` / `axialForce` + `component` + `envelopeRecorder`。大变形需 Newton 类算法。
+- 错误：未知键、`A/E/I ≤ 0`、`rho < 0`、`consistent` 非布尔、`i === j`、节点重合、维度不符 → `badArgs`；`NaN`/±Infinity → `nonFinite`；失败不改状态。
+- 快照：`toJSON()` / `saveBinary()` 保存 `{type:"CorotationalBeam2D", i, j, A, E, I, rho, consistent, state:{basicDeformation, basicForce, forceGlobal, cBasicDeformation, cBasicForce, cForceGlobal}}`；大变形中途恢复续算逐字节一致；旧快照兼容；畸形 → `badArgs`。
+- 限制：仅 2D、线弹性、小应变；无塑性/纤维截面/分布荷载；弦角主值差（`|θ̃| < π` 内有效）。
 
 ## `ElementRef` — 单元查询
 

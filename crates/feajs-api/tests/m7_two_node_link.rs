@@ -1382,7 +1382,8 @@ fn snapshot_roundtrip_and_resume_steel01_cycle() {
 #[test]
 fn snapshot_legacy_and_orientation_preservation() {
     assert!(ELEMENT_TYPE_NAMES.contains(&"TwoNodeLink"));
-    assert_eq!(ELEMENT_TYPE_NAMES.len(), 13);
+    // M7-14 新增 CorotationalBeam2D 后内置单元类型数 13 → 14（旧类型全部保留）
+    assert_eq!(ELEMENT_TYPE_NAMES.len(), 14);
     let mut t = Session::new(2, 2).unwrap();
     t.add_node(1, &[0.0, 0.0]).unwrap();
     t.add_node(2, &[1.0, 0.0]).unwrap();

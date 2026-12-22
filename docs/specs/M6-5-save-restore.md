@@ -2,7 +2,7 @@
 
 > 状态：**完成**（2026-12-21）—— 已入库 `25c9c0e`（M6.5 save / restore）；独立审查报告 `docs/reviews/codex-independent-review-M6.5-2026-12-21.md`（结论：1 Blocker / 1 Major / 4 Minor / 1 Nit，修订后可通过）；**历史记录**：该轮审查修订当时列在工作树（未 `git add/commit`，待父代理提交），随后已提交入库 **`9898532`**（docs 回填 `a696016`），内容：B1 快照恢复阶段精确长度/索引校验（`fromJSON`/`loadBinary` 即报 `badArgs`）、M1 多积分点截面参数与 `sections[0]` 严格一致校验、m1 `Steel02.dir ∈ {-1,0,1}`、m2 `loadBinary` 归一化 `Uint8Array`/`ArrayBuffer`/`ArrayBufferView`、m3 未知 JSON 字段路径化拒绝、m4 文档回填、n1 多步续算测试加深。
 > 代码归属：`feajs-core`（`StateValue` + trait 默认 `snapshot/restore_state`）· `feajs-materials`（材料/截面状态）·
-> `feajs-elements`（13 单元状态）· `feajs-io`（自写 JSON 编解码 + 二进制帧）· `feajs-api::model_io`（registry 路由与 `Session` API）·
+> `feajs-elements`（14 单元状态）· `feajs-io`（自写 JSON 编解码 + 二进制帧）· `feajs-api::model_io`（registry 路由与 `Session` API）·
 > `feajs-wasm`（`Model.toJSON/fromJSON/saveBinary/loadBinary/node/element`）· `packages/fea.js`（facade + d.ts）。
 >
 > **M7-07 更新（2026-12-22）**：`recorders` / `envelopes` 从「明确不支持」移入**支持**——JSON 顶层与二进制 `Session` 记录保存
@@ -37,6 +37,13 @@
 > 奇/偶中断续算（静力 + transient `every=2`）与连续运行逐字节一致。详见 §4.8 与
 > [`docs/specs/M7-13-vector-recorder.md`](M7-13-vector-recorder.md)。
 >
+> **M7-14 更新（2026-12-22）**：内置单元由 13 种增至 **14 种**——新增 `CorotationalBeam2D`（共旋弹性梁，2D 有限转动几何非线性）：
+> JSON 元素条目 `{type:"CorotationalBeam2D", tag, i, j, A, E, I, rho, consistent, state:{basicDeformation:[3], basicForce:[3], forceGlobal:[6], cBasicDeformation:[3], cBasicForce:[3], cForceGlobal:[6]}}`；
+> 二进制记录类型 `CorotationalBeam2D`（payload 同构）；旧快照不含该类型不受影响（`ELEMENT_TYPE_NAMES` 13→14，旧类型全部保留）；恢复走 `CorotationalBeam2D::new` 校验 +
+> `with_mass` + 节点坐标零长度校验 + `restore_state`（键白名单、数组长度精确 3/3/6/3/3/6、全有限；`rho`/`consistent` 必填；`A/E/I>0`、`rho>=0`；
+> 未知键/畸形 → `badArgs`）。无额外历史状态（共旋几何完全由节点坐标 + 位移决定），大变形中途恢复续算与连续运行逐字节一致。详见 §4.12 与
+> [`docs/specs/M7-14-corot-beam2d.md`](M7-14-corot-beam2d.md)。
+
 > **M7-08 更新（2026-12-22）**：会话启用 `modalDamping`（模态阻尼，`C = M Φ diag(2 ζ_i ω_i) Φᵀ M`）期间，`toJSON()` / `toBinary()` / `saveBinary()` 明确拒绝 → `unimplemented`（消息含 `modal damping`）；`clearModalDamping()` 后恢复；模态基（`Φ`/`ω`）不序列化、不新增快照字段（version 1 schema 不变）。
 > [`docs/specs/M7-07-recorders-snapshot.md`](M7-07-recorders-snapshot.md)。
 
@@ -174,7 +181,7 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 | 校验和不匹配（先于记录解析校验） | `io` | `binary snapshot: checksum mismatch …` |
 | 记录计数与实际不符 / 尾随字节 | `io`/`badArgs` | 记录截断或 `record_count`/末尾多余字节 |
 | 负载不是合法 JSON 或含非有限数 | `io` | `binary snapshot: record …` |
-| 未知 `type_name`（不在 `Node`/13 单元/`Diaphragm`/`EqualDof`/`RigidLink`/`ImposedMotion`/`PlainPattern`/`Session`） | `badArgs` | `unknown type_name "Xruss" … (supported: …)` |
+| 未知 `type_name`（不在 `Node`/14 单元/`Diaphragm`/`EqualDof`/`RigidLink`/`ImposedMotion`/`PlainPattern`/`Session`） | `badArgs` | `unknown type_name "Xruss" … (supported: …)` |
 | 缺 `Session` 记录 / 重复 `Session` / `Session.tag != 0` | `badArgs` | 明确消息 |
 | 重复节点/单元 tag、payload `type`/`tag` 与记录头不一致、`Diaphragm`/`EqualDof`/`RigidLink`/`ImposedMotion`/`PlainPattern` tag != 序号 | `badArgs` | 明确消息 |
 | 元素引用不存在的节点 / 荷载引用不存在节点 | `notFound` | `kind: "node"`, `tag` |
@@ -214,7 +221,7 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 
 `FiberSection2D` 的纤维数量/顺序/每根材料 `type` 必须与重建截面一致（来自元素参数里的 `patches`/`layers` 定义）；不一致 → `badArgs`。
 
-### 4.4 单元（13 种内置；`type` = `Element::type_name()`）
+### 4.4 单元（14 种内置；`type` = `Element::type_name()`）
 
 | `type` | 几何/参数键 | `state` 字段（trial；`c*` 为 committed） |
 |---|---|---|
@@ -225,6 +232,7 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 | `ForceBeamColumn2D` | `tag`, `i`, `j`, `pdelta`, `rho`, `consistent`, `integration: {type, points}`, `sections: [FiberSection2D …]` | 与 `DispBeamColumn2D` 同套 `points`, `weights`, `basicDeformation`, `basicForce`, `forceGlobal`, `tangentGlobal`, `sectionDeformations`, `sectionForces` + `kB`, `cKb`（力法基本切线/收敛缓存）及同名 `c*` 副本 |
 | `ZeroLengthSection` | `tag`, `i`, `j`, `section: FiberSection2D`（或兼容截面） | `deformation`, `force`, `tangent`, `cDeformation`, `cForce`, `cTangent` |
 | `TwoNodeLink`（M7-11） | `tag`, `i`, `j`, `materials: [单轴材料快照 \| null]`（长度 = 槽位数 1..=ndf）, `orientation: [f64] \| null`, `vecxz: [f64;3] \| null` | `deformation`, `force`, `tangent`, `cDeformation`, `cForce`, `cTangent`（各长度 = 槽位数） |
+| `CorotationalBeam2D`（M7-14） | `tag`, `i`, `j`, `A`, `E`, `I`, `rho`, `consistent` | `basicDeformation` [3], `basicForce` [3], `forceGlobal` [6], `cBasicDeformation` [3], `cBasicForce` [3], `cForceGlobal` [6]（均有限） |
 | `FourNodeQuad` | `tag`, `nodes: [4]`, `thickness`, `form`, `materials: [ND × 4]` | `strain`, `stress`, `resisting` + `c*` |
 | `Tri31` | `tag`, `nodes: [3]`, `thickness`, `form`, `material: ND` | `strain`, `stress`, `resisting` + `c*` |
 | `SSPquad` | `tag`, `nodes: [4]`, `thickness`, `form`, `material: ND` | `strain`, `stress`, `resisting` + `c*` |
@@ -313,6 +321,19 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 - **续算**：Steel01 12 步循环第 4 步快照 → JSON / 二进制恢复 → 续 8 步与连续运行逐字节一致（`toJSON()` / `saveBinary()` / `basicForce()`）；`fromJSON(m.toJSON()).toJSON() === m.toJSON()`、`loadBinary(m.saveBinary()).toJSON() === m.toJSON()`、`loadBinary` 后 `saveBinary()` 字节一致。
 - **畸形**：`i == j`、`i = 99`（缺失节点）、`orientation` 零/长度错/非数、2D 带 `vecxz`、`vecxz` 零/平行/长度错（含 `orientation=null` 缺省方向与 `vecxz` 均 `null`）、`materials` 缺失/空/全 `null`/槽位过多/非数组/非法材料类型、`state` 缺失/长度错/非数/未知键、空槽 `state.force/tangent/cForce/cTangent` 非零 → `badArgs`（JSON 与二进制均覆盖，二进制变异后重算 FNV 校验和）。
 - 详见 `docs/specs/M7-11-two-node-link.md` §4。
+
+### 4.12 `CorotationalBeam2D` 共旋弹性梁单元（M7-14 新增支持）
+
+| 对象 | 字段 | 说明 |
+|---|---|---|
+| `elements[k]`（JSON，`type:"CorotationalBeam2D"`）/ `CorotationalBeam2D` 记录（二进制） | `tag`, `i`, `j`, `A`, `E`, `I`, `rho`, `consistent`, `state` | 2D 共旋弹性梁（`ndm=2, ndf=3`）；`A`/`E`/`I` 有限且 `> 0`；`rho` 有限且 `>= 0`（`0` 无质量）；`consistent` 布尔；`state` 含 `basicDeformation`（3）、`basicForce`（3）、`forceGlobal`（6）、`cBasicDeformation`（3）、`cBasicForce`（3）、`cForceGlobal`（6），均有限（committed + trial 缓存；无额外历史状态） |
+
+- **恢复校验**：元素键白名单 `type`/`tag`/`i`/`j`/`A`/`E`/`I`/`rho`/`consistent`/`state`（未知键 → `badArgs`）；`(ndm, ndf)` 须为 `(2, 3)`（否则 `badArgs`）；`rho`/`consistent` 必填（缺失 → `badArgs`）；`A`/`E`/`I`/`rho` 有限且 `A,E,I > 0`、`rho >= 0`（`NaN`/±Infinity → `nonFinite`，非正 → `badArgs`）；`i != j`；节点存在（引用缺失节点 → `badArgs`，恢复路径统一包装；模式荷载引用缺失节点沿用既有 `notFound`）；节点坐标零长度（`L0 = 0`）→ `badArgs`；`state` 键白名单与精确长度（3/3/6/3/3/6），状态数组元素必须为有限数（字符串标签/非数/长度错/未知键 → `badArgs`）；最后 `restore_state` 写入 6 个状态向量。
+- **二进制记录**：`CorotationalBeam2D`（`tag` = 单元 tag；payload 与 JSON 条目同构）；按单元 tag 升序与其他内置单元混排。
+- **旧快照兼容**：旧 JSON / 二进制快照无 `CorotationalBeam2D` 记录时不受影响（`ELEMENT_TYPE_NAMES` 13→14，旧类型名全部保留）；既有模型 `toJSON()` / `saveBinary()` 逐位不变。
+- **续算**：大变形悬臂（`Fy = −400`，8 × 0.125）第 4 步快照 → JSON / 二进制恢复 → 续 4 步与连续 8 步逐字节一致（`toJSON()` / `saveBinary()` / `basicForce()` / `force()` / `axialForce()`）；`fromJSON(m.toJSON()).toJSON() === m.toJSON()`、`loadBinary(m.saveBinary()).toJSON() === m.toJSON()`、`loadBinary` 后 `saveBinary()` 字节一致。
+- **畸形**：未知 `type`、缺 `A`/`E`/`I`/`rho`/`consistent`/`i`/`j`/`state`、`A/E/I <= 0`、`rho < 0`、`consistent` 非布尔、`i == j`、`i = 99`（缺失节点）、节点坐标零长度、`state` 缺键/未知键/长度错/非数（`"NaN"` 字符串）→ `badArgs`（JSON 与二进制均覆盖，二进制变异后重算 FNV 校验和）。
+- 详见 `docs/specs/M7-14-corot-beam2d.md` §6。
 
 ## 5. API 签名
 
@@ -408,6 +429,7 @@ interface Model {
 
 - **二进制负载**采用紧凑 JSON 而非独立二进制布局：帧仍是二进制（魔数/版本/头/记录/校验和/LE），便于与 JSON 路由共享同一套 `StateValue` 校验与恢复代码，并保持 `loadBinary(bin).toJSON() === json` 与 `fromJSON(json).saveBinary() === bin` 逐字节一致；体积仍显著小于 pretty JSON（约 0.47×）。若未来需进一步压缩，可在 `version = 2` 换二进制 payload 而不改帧头语义。
 - **`recorders` 快照（M7-07 修订；M7-12 采样定时器；M7-13 向量 nodeSet）**：原「`recorders`/`envelopes` 非空直接拒绝」已改为支持序列化/恢复（规格 + 历史/包络；非有限样本字符串标签；旧快照缺字段按空列表兼容）；M7-12 起每个对象增 `every`（采样间隔，缺省 1）与 `stepsSinceRecord`（采样相位，缺省 0），旧快照缺字段按 1/0 兼容，非整/越界/类型错 → `badArgs`；M7-13 起 `spec.kind:"nodeSet"` 表示 `nodes × dofs` 向量 recorder（`nodes`/`dofs` 0-based 非空整数数组、重复允许），`values` 扁平且长度必须等于 `times.len()*width`（`width = nodes.len()*dofs.len()`；标量 `width=1` 等价旧等长），`envelopes` 不接受 `nodeSet`；含相位续算（奇/偶中途恢复与连续运行逐字节一致，静力 + transient）。`uniformExcitation` 仍直接拒绝（未提供静默丢弃路径）。详见 `docs/specs/M7-07-recorders-snapshot.md`、`docs/specs/M7-12-recorder-sampling.md` 与 `docs/specs/M7-13-vector-recorder.md`。
+- **M7-14 第 14 种单元**：`CorotationalBeam2D` 快照只保存配置（`A,E,I,rho,consistent`）与 6 个状态向量缓存；共旋几何由节点坐标 + 位移唯一决定，无材料历史/积分点，故恢复续算与连续运行逐字节一致；`rho`/`consistent` 必填（不提供缺省兼容，与 `ElasticBeamColumn2D` 一致）；新快照（含该类型）不能被旧解析器读取（version 仍 1）。
 - **未提供 Node-only `saveBinary(path)`**：任务书列为可选；bytes API 已实现并覆盖 Node 与浏览器，`Session::save_binary/load_binary` 在原生 Rust 可用。
 - **`Model.node/element` 为 M6.5 新增便利方法**：便于恢复后的模型取句柄；d.ts 已声明，wasm 缺失时 `notFound`。
 - **独立审查与修订（历史记录）**：`25c9c0e` 已入库；独立审查报告归档于 `docs/reviews/codex-independent-review-M6.5-2026-12-21.md`（结论：1 Blocker / 1 Major / 4 Minor / 1 Nit，修复 B1 与 M1 后可通过）。该轮修订当时在工作树完成 B1/M1/m1–m4/n1：B1 恢复入口精确长度/索引/参数校验（`badArgs`，含上下文）、M1 逐积分点截面参数严格核验、m1 `Steel02.dir`、m2 `loadBinary` 视图归一化与 d.ts、m3 未知字段严格拒绝、m4 文档回填、n1 多步测试；随后已提交入库 **`9898532`**（docs 回填 `a696016`），当前工作树不再含该未提交修订。

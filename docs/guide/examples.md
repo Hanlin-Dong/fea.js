@@ -36,6 +36,7 @@ node examples/modal_analysis.js
 node examples/two_node_link.js
 node examples/recorder_sampling.js
 node examples/vector_recorder.js
+node examples/corotational_beam.js
 ```
 
 | 示例 | 内容 | 测试（读同一个 golden） | golden |
@@ -377,6 +378,15 @@ a.run(1);
 - **快照**：`spec = {kind:"nodeSet", nodes:[2,3], dofs:[0,1], response:"disp"}`；连续 6 步 vs cut=1..5（奇/偶）静态 `every=2` 与连续 6 步 transient `every=2`（disp/accel）→ `toJSON`/`saveBinary` 往返逐字节、恢复续算与连续运行逐字节一致、相位 `cut % 2`；畸形 JSON（空 nodes / 缺 dofs / 越界 / 非整数 / 未知 response / 长度不符 / 未知键 / envelope nodeSet）→ `badArgs`；旧标量快照（删 `every`/`stepsSinceRecord`）默认 1/0 重发逐字节。
 - **校验 / toCSV**：缺/空/非数组/非 Node 句柄/越界/0/小数/字符串/`NaN`/`Infinity`/混用键/未知键/非法 `every` → `badArgs`/`nonFinite` 且不追加；`envelopeRecorder({nodes,dofs})` → `badArgs`（含 `envelopeRecorder`/`nodeSet`）；`toCSV()` `width=4` → 表头 `time,c0,c1,c2,c3` + 每样本 5 列，`width=1` 保持 `time,value`。
 - 验证：`tests/js/m7_recorder_vector.test.ts` 16 tests + Rust `m7_recorder_vector.rs` 13；示例 `34/34 checks`；完整语义/布局/校验见 [`../specs/M7-13-vector-recorder.md`](../specs/M7-13-vector-recorder.md)。
+
+## 16h. `corotational_beam.js` · `CorotationalBeam2D` 共旋弹性梁（M7-14）
+
+- **小变形极限 / Linear**：4 工况（端力/端弯矩/斜梁组合/轴向）vs `ElasticBeamColumn2D` `max rel ≤ 1e-9`；`Linear` 一步 = `uy = −PL³/(3EI) = −1.111110`；`m.addCorotBeam2d(i,j,A,E,I,rho,consistent)` 与 `new CorotationalBeam2D + addElement` 等价。
+- **大变形 / 对拍**：端力 `Fy=−50`（4 步）`u2=[−0.15288741,−5.54426877,−0.08320593]`、`bf=[2.77210877,4992.35562934,0]`；`Fy=−400`（8 步）`u_tip/L=0.3971`、`N=158.765`；端弯矩 90° 弯卷（20 步）`θ=π/2`、`u2=[−29.28932188,70.71067812]`；斜梁组合荷载 8 步；加载→卸载可逆（残余 `<1e-10`）；两单元链 8 步；竖柱 `P=−300, H=40`：Corot `ux=6.628240` vs PΔ `6.666667`（+0.58%）/ Linear `4.444444`，几何轴压缩短 `uy=−0.319`。
+- **刚体 / 切线**：刚体 30°/90°/150° + 大平移 `max |force| < 1e-8`；切线 FD `max rel ≤ 1e-6`、对称 `< 1e-8`。
+- **静力 / 质量时程**：LoadControl 7 算法 / DC 6 算法 / ArcLength / MinUnbalDispNorm；一致质量 `λ₁=3.744057646126`；时程 5 积分器（Newmark/HHT/TRBDF2/GeneralizedAlpha + ExplicitDifference 集中质量）、大变形 Newmark（`u0=−20`）、modalDamping（包络 `< 0.5×` 无阻尼）、responseSpectrum（2 模态 SRSS）。
+- **recorder / 校验 / 快照**：`basicForce[1]`/`basicDeformation[1]`/`axialForce` 逐位、envelope、`m.element(1)` 查询；校验错误（未知键/`A=0`/NaN/`i==j`/重合/`rho<0`/ndm 不符）失败不改状态；JSON/binary 往返逐字节、大变形第 4 步恢复续算 4 步 == 连续 8 步、旧快照兼容、畸形快照 → `badArgs`。
+- 验证：`tests/js/m7_corot_beam2d.test.ts` 9 tests + Rust `m7_corot_beam2d.rs` 16（+ 单元 3；golden 7 协议 / 65 步 `max|diff|=8.527e-11`）；示例 `31/31 checks`；完整公式/约定/支持矩阵/限制见 [`../specs/M7-14-corot-beam2d.md`](../specs/M7-14-corot-beam2d.md)。
 
 ## 17. 这些数字怎么来的
 

@@ -214,6 +214,20 @@ impl Model {
         })
     }
 
+    /// `m.addCorotBeam2D(new CorotationalBeam2D({...})) → ElementRef`（M7-14；facade `addElement` 分派）
+    #[wasm_bindgen(js_name = addCorotBeam2D)]
+    pub fn add_corot_beam2d_el(&self, el: &CorotationalBeam2D) -> Result<ElementRef, JsValue> {
+        let tag = self
+            .inner
+            .borrow_mut()
+            .add_corot_beam2d_with_mass(el.i, el.j, el.a, el.e, el.iz, el.rho, el.consistent)
+            .map_err(to_js_err)?;
+        Ok(ElementRef {
+            model: Rc::clone(&self.inner),
+            tag,
+        })
+    }
+
     /// `m.addBeam3D(new ElasticBeamColumn3D({...})) → ElementRef`（M2-06；facade `addElement` 分派）
     #[wasm_bindgen(js_name = addBeam3D)]
     pub fn add_beam3d_el(&self, el: &ElasticBeamColumn3D) -> Result<ElementRef, JsValue> {
@@ -3491,6 +3505,91 @@ impl ElasticBeamColumn2D {
     }
 
     /// 质量密度（M3-02；0 = 无质量）。
+    #[wasm_bindgen(getter)]
+    pub fn rho(&self) -> f64 {
+        self.rho
+    }
+
+    /// 是否一致质量（false = 集中，默认）。
+    #[wasm_bindgen(getter)]
+    pub fn consistent(&self) -> bool {
+        self.consistent
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CorotationalBeam2D（M7-14）
+// ---------------------------------------------------------------------------
+
+/// `new CorotationalBeam2D({ i, j, A, E, I, rho?, consistent? })` — 2D 共旋弹性梁单元规格对象。
+#[wasm_bindgen]
+pub struct CorotationalBeam2D {
+    i: i32,
+    j: i32,
+    a: f64,
+    e: f64,
+    iz: f64,
+    rho: f64,
+    consistent: bool,
+}
+
+#[wasm_bindgen]
+impl CorotationalBeam2D {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opts: JsValue) -> Result<CorotationalBeam2D, JsValue> {
+        check_opts_keys(
+            &opts,
+            "CorotationalBeam2D",
+            &["i", "j", "A", "E", "I", "rho", "consistent"],
+        )
+        .map_err(to_js_err)?;
+        let i_js = get_prop(&opts, "i").ok_or_else(|| {
+            to_js_err(FeaError::bad_args(
+                "CorotationalBeam2D: option \"i\" is required",
+            ))
+        })?;
+        let j_js = get_prop(&opts, "j").ok_or_else(|| {
+            to_js_err(FeaError::bad_args(
+                "CorotationalBeam2D: option \"j\" is required",
+            ))
+        })?;
+        let i = node_tag_from(&i_js, "CorotationalBeam2D: i").map_err(to_js_err)?;
+        let j = node_tag_from(&j_js, "CorotationalBeam2D: j").map_err(to_js_err)?;
+        let mut vals = [0.0f64; 3];
+        for (idx, name) in ["A", "E", "I"].into_iter().enumerate() {
+            let v = get_f64(&opts, name).map_err(to_js_err)?;
+            if !v.is_finite() {
+                return Err(to_js_err(FeaError::NonFinite(format!(
+                    "CorotationalBeam2D: {name} = {v}"
+                ))));
+            }
+            if v <= 0.0 {
+                return Err(to_js_err(FeaError::bad_args(format!(
+                    "CorotationalBeam2D: {name} must be > 0, got {v}"
+                ))));
+            }
+            vals[idx] = v;
+        }
+        let rho = opt_rho(&opts, "CorotationalBeam2D").map_err(to_js_err)?;
+        let consistent =
+            opt_bool(&opts, "CorotationalBeam2D", "consistent", false).map_err(to_js_err)?;
+        Ok(CorotationalBeam2D {
+            i,
+            j,
+            a: vals[0],
+            e: vals[1],
+            iz: vals[2],
+            rho,
+            consistent,
+        })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn kind(&self) -> String {
+        "CorotationalBeam2D".to_string()
+    }
+
+    /// 质量密度（0 = 无质量）。
     #[wasm_bindgen(getter)]
     pub fn rho(&self) -> f64 {
         self.rho

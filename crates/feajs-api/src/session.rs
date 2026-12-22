@@ -18,9 +18,10 @@ use feajs_core::{
 };
 use feajs_elements::{
     check_brick_geometry, check_quad_geometry, check_shell_geometry, check_ssp_brick_geometry,
-    check_tri_geometry, Brick, DispBeamColumn2D, ElasticBeamColumn2D, ElasticBeamColumn3D,
-    ElasticMembranePlateSection, ForceBeamColumn2D, FourNodeQuad, IntegrationRule, Linear3D,
-    ShellMitc4, SspBrick, SspQuad, Tri31, Truss, TwoNodeLink, ZeroLengthSection,
+    check_tri_geometry, Brick, CorotationalBeam2D, DispBeamColumn2D, ElasticBeamColumn2D,
+    ElasticBeamColumn3D, ElasticMembranePlateSection, ForceBeamColumn2D, FourNodeQuad,
+    IntegrationRule, Linear3D, ShellMitc4, SspBrick, SspQuad, Tri31, Truss, TwoNodeLink,
+    ZeroLengthSection,
 };
 use feajs_numerics::SolverKind;
 
@@ -669,6 +670,57 @@ impl Session {
         if dx * dx + dy * dy <= 0.0 {
             return Err(FeaError::bad_args(format!(
                 "ElasticBeamColumn2D {tag}: zero length (nodes {i} and {j} at the same point)"
+            )));
+        }
+        self.domain.add_element(Box::new(beam))?;
+        self.next_elem_tag += 1;
+        Ok(tag)
+    }
+
+    /// 添加 `CorotationalBeam2D` 共旋弹性梁单元（M7-14；2D 有限转动几何非线性；自动分配 tag）。
+    ///
+    /// 要求模型 `ndm = 2, ndf = 3`；`i != j`、`A/E/I` 有限且 `> 0`；节点存在且初始长度 `> 0`；
+    /// 节点重合 / 零长度 → `badArgs`；失败不改状态。
+    pub fn add_corot_beam2d(
+        &mut self,
+        i: Tag,
+        j: Tag,
+        a: f64,
+        e: f64,
+        iz: f64,
+    ) -> Result<Tag, FeaError> {
+        self.add_corot_beam2d_with_mass(i, j, a, e, iz, 0.0, false)
+    }
+
+    /// 带质量的 `CorotationalBeam2D`（M7-14）：`rho` = 质量密度（`m = rho·A·L_0`），
+    /// `consistent` = 一致质量（`false` = 集中，默认）；质量矩阵基于初始构型（参考构型）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_corot_beam2d_with_mass(
+        &mut self,
+        i: Tag,
+        j: Tag,
+        a: f64,
+        e: f64,
+        iz: f64,
+        rho: f64,
+        consistent: bool,
+    ) -> Result<Tag, FeaError> {
+        if self.domain.ndm != 2 || self.domain.ndf != 3 {
+            return Err(FeaError::bad_args(format!(
+                "CorotationalBeam2D requires ndm=2, ndf=3 (model has ndm={}, ndf={})",
+                self.domain.ndm, self.domain.ndf
+            )));
+        }
+        let tag = self.next_elem_tag;
+        let beam = CorotationalBeam2D::new(tag, i, j, a, e, iz)?.with_mass(rho, consistent)?;
+        // 提前校验：节点存在 + 非零初始长度
+        let ci = self.domain.node(i)?.coords.clone();
+        let cj = self.domain.node(j)?.coords.clone();
+        let (dx, dy) = (cj[0] - ci[0], cj[1] - ci[1]);
+        let l2 = dx * dx + dy * dy;
+        if !l2.is_finite() || l2 <= 0.0 {
+            return Err(FeaError::bad_args(format!(
+                "CorotationalBeam2D {tag}: zero length (nodes {i} and {j} at the same point)"
             )));
         }
         self.domain.add_element(Box::new(beam))?;

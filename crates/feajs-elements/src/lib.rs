@@ -8,6 +8,7 @@
 pub mod beam2d;
 pub mod beam3d;
 pub mod brick;
+pub mod corot_beam2d;
 pub mod disp_beam2d;
 pub mod force_beam2d;
 pub mod four_node_quad;
@@ -28,6 +29,7 @@ pub mod shell_section;
 pub use beam2d::ElasticBeamColumn2D;
 pub use beam3d::{ElasticBeamColumn3D, Linear3D};
 pub use brick::{check_brick_geometry, check_ssp_brick_geometry, Brick};
+pub use corot_beam2d::CorotationalBeam2D;
 pub use disp_beam2d::DispBeamColumn2D;
 pub use force_beam2d::ForceBeamColumn2D;
 pub use four_node_quad::{check_quad_geometry, FourNodeQuad};

@@ -45,8 +45,9 @@
 //!   `Concrete04` `BoucWen`（参数 + committed + trial 全部内部字段）；
 //! - 连续体材料：`ElasticIsotropic`；截面：`FiberSection2D`（相对形心纤维 + 全部材料状态 +
 //!   trial/commit 变形/力/切线）、`ElasticMembranePlateSection`（壳单元内嵌）；
-//! - 单元 12 种：`Truss` `ElasticBeamColumn2D` `ElasticBeamColumn3D` `DispBeamColumn2D`
-//!   `ForceBeamColumn2D` `ZeroLengthSection` `FourNodeQuad` `Tri31` `SSPquad` `Brick` `SSPbrick` `ShellMITC4`；
+//! - 单元 14 种：`Truss` `ElasticBeamColumn2D` `ElasticBeamColumn3D` `DispBeamColumn2D`
+//!   `ForceBeamColumn2D` `ZeroLengthSection` `FourNodeQuad` `Tri31` `SSPquad` `Brick` `SSPbrick`
+//!   `ShellMITC4` `TwoNodeLink` `CorotationalBeam2D`；
 //! - 模式：`PlainPattern`（`Linear`/`Constant`/`Path`/`Trig` 时间序列、全部节点荷载条目、`frozen`）；
 //! - 隔板 `Domain.diaphragms`、`equalDOF`（`equalDofs`：`{master, slave, dofs}`，`dofs` 为 0-based 内部
 //!   dof 索引数组）与 `rigidLink`（`rigidLinks`：`{type: "bar"|"beam", master, slave}`）（M7-09；旧快照缺这
@@ -81,9 +82,9 @@ use feajs_core::{
     RigidLinkKind, Section2D, StateValue, StressForm, Tag, TimeSeries, Trig, UniaxialMaterial,
 };
 use feajs_elements::{
-    Brick, DispBeamColumn2D, ElasticBeamColumn2D, ElasticBeamColumn3D, ElasticMembranePlateSection,
-    ForceBeamColumn2D, FourNodeQuad, IntegrationRule, Linear3D, ShellMitc4, SspBrick, SspQuad,
-    Tri31, Truss, TwoNodeLink, ZeroLengthSection,
+    Brick, CorotationalBeam2D, DispBeamColumn2D, ElasticBeamColumn2D, ElasticBeamColumn3D,
+    ElasticMembranePlateSection, ForceBeamColumn2D, FourNodeQuad, IntegrationRule, Linear3D,
+    ShellMitc4, SspBrick, SspQuad, Tri31, Truss, TwoNodeLink, ZeroLengthSection,
 };
 use feajs_io::{
     decode_snapshot, encode_snapshot, parse_json, to_json_pretty, SnapshotHeader, SnapshotRecord,
@@ -132,6 +133,7 @@ pub const ELEMENT_TYPE_NAMES: &[&str] = &[
     "SSPbrick",
     "ShellMITC4",
     "TwoNodeLink",
+    "CorotationalBeam2D",
 ];
 /// 内置时间序列类型名。
 pub const SERIES_TYPE_NAMES: &[&str] = &["Linear", "Constant", "Path", "Trig"];
@@ -916,7 +918,7 @@ fn integration_from_state(v: &StateValue) -> Result<IntegrationRule, FeaError> {
 }
 
 // ---------------------------------------------------------------------------
-// 单元（13 种内置；type_name 路由）
+// 单元（14 种内置；type_name 路由）
 // ---------------------------------------------------------------------------
 
 /// 由快照构造内置单元（`type_name` 路由：`ELEMENT_TYPE_NAMES`，含子材料/截面）并回填状态。
@@ -970,6 +972,33 @@ fn element_from_state_impl(
             )?
             .with_pdelta(v.req_bool("pdelta")?)
             .with_mass(v.req_f64("rho")?, v.req_bool("consistent")?)?;
+            el.restore_state(v).map_err(|e| add_ctx(e, &ctx))?;
+            Box::new(el)
+        }
+        "CorotationalBeam2D" => {
+            require_model(ndm == 2 && ndf == 3, ty, "ndm=2, ndf=3")?;
+            let i_node = v.req_i32("i")?;
+            let j_node = v.req_i32("j")?;
+            let mut el = CorotationalBeam2D::new(
+                tag,
+                i_node,
+                j_node,
+                v.req_f64("A")?,
+                v.req_f64("E")?,
+                v.req_f64("I")?,
+            )?
+            .with_mass(v.req_f64("rho")?, v.req_bool("consistent")?)?;
+            if let Some(nodes) = nodes {
+                if let (Some(ni), Some(nj)) = (nodes.get(&i_node), nodes.get(&j_node)) {
+                    let (dx, dy) = (nj.coords[0] - ni.coords[0], nj.coords[1] - ni.coords[1]);
+                    let l2 = dx * dx + dy * dy;
+                    if !l2.is_finite() || l2 <= 0.0 {
+                        return Err(FeaError::bad_args(format!(
+                            "CorotationalBeam2D {tag}: zero length (nodes {i_node} and {j_node} at the same point)"
+                        )));
+                    }
+                }
+            }
             el.restore_state(v).map_err(|e| add_ctx(e, &ctx))?;
             Box::new(el)
         }

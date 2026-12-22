@@ -18,6 +18,7 @@
 // M7-11: `TwoNodeLink` 两节点连接单元（2D/3D，按局部方向配单轴材料；materials 槽位可 null）。
 // M7-12: recorder/envelopeRecorder 采样间隔 `every`（每 k 个成功步采样，默认 1）、`Recorder.every`/`stepsSinceRecord`。
 // M7-13: 多节点/多自由面向量 recorder `m.recorder({ nodes, dofs, response?, every? })`（通道宽 nodes×dofs，values 扁平；`Recorder.width`；envelopeRecorder 不支持）。
+// M7-14: `CorotationalBeam2D` 共旋弹性梁单元（2D 有限转动几何非线性；`new CorotationalBeam2D({...})` + `m.addElement` 分派 + `m.addCorotBeam2d(i, j, A, E, I, rho?, consistent?)`）。
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -140,6 +141,7 @@ class TwoNodeLink {
 // facade: m.addElement(spec) → 按 spec.kind 分派到 wasm addTruss / addBeam2D / addZeroLengthSection
 const __addTruss = Model_.prototype.addTruss;
 const __addBeam2D = Model_.prototype.addBeam2D;
+const __addCorotBeam2D = Model_.prototype.addCorotBeam2D;
 const __addBeam3D = Model_.prototype.addBeam3D;
 const __addZLS = Model_.prototype.addZeroLengthSection;
 const __addDispBeam2D = Model_.prototype.addDispBeam2D;
@@ -156,6 +158,7 @@ Model_.prototype.addElement = function (el) {
   if (typeof kind === "string" && wasm.__feajsHasPluginElement(kind)) return this.__addPluginElement(el);
   if (kind === "Truss") return __addTruss.call(this, el);
   if (kind === "ElasticBeamColumn2D") return __addBeam2D.call(this, el);
+  if (kind === "CorotationalBeam2D") return __addCorotBeam2D.call(this, el);
   if (kind === "ElasticBeamColumn3D") return __addBeam3D.call(this, el);
   if (kind === "FourNodeQuad") return __addFourNodeQuad.call(this, el);
   if (kind === "Tri31") return __addTri31.call(this, el);
@@ -236,6 +239,13 @@ Model_.prototype.addElement = function (el) {
   err.name = "FeaError";
   err.code = "badArgs";
   throw err;
+};
+// facade: M7-14 便捷方法 m.addCorotBeam2d(iNode, jNode, A, E, I, rho?, consistent?) → ElementRef
+Model_.prototype.addCorotBeam2d = function (i, j, A, E, I, rho, consistent) {
+  const o = { i, j, A, E, I };
+  if (rho !== undefined) o.rho = rho;
+  if (consistent !== undefined) o.consistent = consistent;
+  return __addCorotBeam2D.call(this, new wasm.CorotationalBeam2D(o));
 };
 // facade: M4-03 向 wasm 登记 JS 类构造器（句柄 instanceof 校验；node 入口立即登记、web 入口在 init() 后登记）
 const __registerFacadeClasses = () => {
@@ -868,7 +878,7 @@ __registerFacadeClasses();
 export const init = async () => {};
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Concrete04, BoucWen, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, ArcLength, MinUnbalDispNorm, Newmark, HHT, TRBDF2, GeneralizedAlpha, ExplicitDifference, Linear, NewtonRaphson, ModifiedNewton, NewtonLineSearch, Broyden, BFGS, KrylovNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version, registerUniaxialMaterial } = wasm;
+export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Concrete04, BoucWen, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, CorotationalBeam2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, ArcLength, MinUnbalDispNorm, Newmark, HHT, TRBDF2, GeneralizedAlpha, ExplicitDifference, Linear, NewtonRaphson, ModifiedNewton, NewtonLineSearch, Broyden, BFGS, KrylovNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version, registerUniaxialMaterial } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D, TwoNodeLink };
 `,
 );
@@ -887,7 +897,7 @@ export async function init(...args) {
 }
 export const Node = Node_;
 export const Model = Model_;
-export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Concrete04, BoucWen, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, ArcLength, MinUnbalDispNorm, Newmark, HHT, TRBDF2, GeneralizedAlpha, ExplicitDifference, Linear, NewtonRaphson, ModifiedNewton, NewtonLineSearch, Broyden, BFGS, KrylovNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version, registerUniaxialMaterial } = wasm;
+export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Concrete04, BoucWen, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, CorotationalBeam2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, ArcLength, MinUnbalDispNorm, Newmark, HHT, TRBDF2, GeneralizedAlpha, ExplicitDifference, Linear, NewtonRaphson, ModifiedNewton, NewtonLineSearch, Broyden, BFGS, KrylovNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version, registerUniaxialMaterial } = wasm;
 export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D, TwoNodeLink };
 `,
 );
@@ -963,7 +973,9 @@ export interface PluginElement {
 export declare class Model {
   constructor(opts: { ndm: number; ndf: number });
   addNode(tag: number, ...coords: number[]): Node;
-  addElement(el: Truss | ElasticBeamColumn2D | ElasticBeamColumn3D | ZeroLengthSection | TwoNodeLink | DispBeamColumn2D | ForceBeamColumn2D | FourNodeQuad | Tri31 | SSPquad | Brick | SSPbrick | ShellMITC4 | PluginElement): ElementRef;
+  addElement(el: Truss | ElasticBeamColumn2D | CorotationalBeam2D | ElasticBeamColumn3D | ZeroLengthSection | TwoNodeLink | DispBeamColumn2D | ForceBeamColumn2D | FourNodeQuad | Tri31 | SSPquad | Brick | SSPbrick | ShellMITC4 | PluginElement): ElementRef;
+  /** 便捷方法（M7-14）：等价 m.addElement(new CorotationalBeam2D({ i, j, A, E, I, rho?, consistent? }))。 */
+  addCorotBeam2d(i: Node, j: Node, A: number, E: number, I: number, rho?: number, consistent?: boolean): ElementRef;
   addShellMITC4(el: ShellMITC4): ElementRef;
   rigidDiaphragm(opts: { direction: 1 | 2 | 3 | "x" | "y" | "z"; master: Node; nodes: Node[] }): void;
   /** 等自由度约束（M7-09）：从节点 slave 的 dofs（1-based 整数数组，非空、每项 1..=ndf）与主节点 master 的同号 dof 相等。静力（LoadControl 全算法 / MinUnbalDispNorm）可用；DisplacementControl / ArcLength / 时程 / eigen / modalDamping / responseSpectrum 遇约束 → FeaError("unimplemented")。错误：缺失/非 Node 句柄/非数组/空/非整数/越界 → FeaError("badArgs")；NaN/±Infinity → FeaError("nonFinite")；节点不存在/自约束/重复 dof/同一从 dof 重复约束 → FeaError("badArgs")。 */
@@ -1198,6 +1210,13 @@ export declare class ElasticBeamColumn2D {
   readonly rho: number;
   readonly consistent: boolean;
   readonly kind: "ElasticBeamColumn2D";
+}
+/** M7-14 共旋弹性梁单元（2D 有限转动几何非线性；初始构型直梁；L0 固定；质量按初始构型）。 */
+export declare class CorotationalBeam2D {
+  constructor(opts: { i: Node; j: Node; A: number; E: number; I: number; rho?: number; consistent?: boolean });
+  readonly rho: number;
+  readonly consistent: boolean;
+  readonly kind: "CorotationalBeam2D";
 }
 export declare class Linear3D {
   constructor(opts?: { vecxz?: number[] | Float64Array });
