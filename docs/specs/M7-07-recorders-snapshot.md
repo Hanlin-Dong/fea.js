@@ -26,8 +26,9 @@
      包络自洽、缺失引用）→ `badArgs`；非有限样本用字符串标签编码。
    - 中断（快照恢复）后续跑与连续运行逐字节一致；`uniformExcitation` / 插件 / JS 自定义对象仍 `unimplemented`。
 
-不在本片范围：多 dof / 多点记录、采样定时器、文件 sink、快照压缩、`uniformExcitation` 序列化、
+不在本片范围：多 dof / 多点记录、文件 sink、快照压缩、`uniformExcitation` 序列化、
 记录器在求解失败步上的部分记录（仍只在成功步记录）。
+（采样定时器 `every` 已于 M7-12 交付：见 `M7-12-recorder-sampling.md`；下面的 `RecorderOptions`/JSON 示例已同步纳入 `every` 默认值与 `stepsSinceRecord` 字段。）
 
 ## 2. Recorder 语义
 
@@ -128,8 +129,8 @@ export type ElementField =
   | "axialForce" | "basicForce" | "basicDeformation"
   | "sectionForce" | "sectionDeformation" | "stress" | "strain";
 export type RecorderOptions =
-  | { node: Node; dof: string | number; response?: "disp" | "vel" | "accel" | "reaction" }
-  | { element: ElementRef; field: ElementField; component?: number };
+  | { node: Node; dof: string | number; response?: "disp" | "vel" | "accel" | "reaction"; every?: number }
+  | { element: ElementRef; field: ElementField; component?: number; every?: number };
 ```
 
 `Model.recorder(opts: RecorderOptions): Recorder` 与 `Model.envelopeRecorder(opts: RecorderOptions): EnvelopeRecorder`
@@ -149,7 +150,7 @@ export type RecorderOptions =
 ```jsonc
 "recorders": [
   { "spec": { "kind": "node", "node": 2, "dof": 0, "response": "disp" },
-    "times": [1, 2, 3, 4], "values": [1.0, 2.0, 3.0, 4.0] },
+    "times": [1, 2, 3, 4], "values": [1.0, 2.0, 3.0, 4.0], "every": 1, "stepsSinceRecord": 0 },
   { "spec": { "kind": "element", "element": 1, "field": "axialForce", "component": 0 },
     "times": [1, 2], "values": [1.25, "NaN"] }
 ],

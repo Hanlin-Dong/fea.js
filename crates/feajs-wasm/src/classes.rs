@@ -1622,7 +1622,6 @@ impl Model {
             ],
         )
         .map_err(to_js_err)?;
-        let every = parse_every_option(opts, label).map_err(to_js_err)?;
         let node_js = get_prop(opts, "node");
         let el_js = get_prop(opts, "element");
         let spec = match (node_js, el_js) {
@@ -1703,6 +1702,8 @@ impl Model {
                 }
             }
         };
+        // M7-12 审查修订：先校验记录器规格再解析 `every`（与 Rust `add_recorder` 校验顺序一致）。
+        let every = parse_every_option(opts, label).map_err(to_js_err)?;
         Ok((spec, every))
     }
 }

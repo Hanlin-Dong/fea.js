@@ -227,8 +227,8 @@ export declare class EnvelopeRecorder {
   `toBinary()` 与连续运行逐字节一致。
 - 畸形：Rust JSON（2 条目 × (9+8+1) 变异）+ 2 类二进制变异、JS JSON（2 × 18 + 2）与 2 类二进制补丁全部 `badArgs`；
   旧快照（JSON/二进制缺字段）默认 1/0 并重发逐字节一致。
-- wasm release：raw **1,390,851 B** / Node zlib gzip-9 **476,761 B**（较 M7-11 1,388,308 / 475,823
-  +2,543 / +938 B；gzip 余量 **35,239 B ≈6.9%**；`check:budget` ✓）。
+- wasm release：raw **1,390,912 B** / Node zlib gzip-9 **476,743 B**（较 M7-11 1,388,308 / 475,823
+  +2,543 / +938 B；gzip 余量 **35,257 B ≈6.9%**；`check:budget` ✓）。
 
 ## 7. 限制与偏差
 
@@ -241,4 +241,14 @@ export declare class EnvelopeRecorder {
   （`version` 仍为 1，仅向前兼容方向保证）。
 - JS `every: null` 按既有 `get_prop` 风格视同缺省（1）；快照中的显式 `null` 属畸形 → `badArgs`。
 - 未改 `RecorderSpec` 枚举（避免破坏既有 Rust 字面量构造）；`every` 为 `Recorder`/`Envelope` 字段。
-- 无新 golden、无新依赖、无 version 升级；未参考/复制上游源码（clean-room）。
+- 无新 golden、无新依赖、无 version 升级；未参考/复制上游源码（clean-room）。"
+
+## 审查与修订（2026-12-22）
+
+- 独立 codex 审查（基线 `5b78850`，`PRE/POST 5b78850 dirty=0`）：**通过 0 Blocker / 0 Major / 3 Minor / 3 Nit**；报告 `docs/reviews/codex-independent-review-M7-12-2026-12-22.md`。
+- Minor 1：提交状态回填 `5b78850`（`README.md`、`docs/00` §3v/头部/进度、`docs/MILESTONE-M7.md`、`docs/02`）。
+- Minor 2：`README.md` M7 里程碑索引更新为 M7-12 数字（Rust 592 / 41·326 / examples 39 / wasm 1,390,912 B / gzip 476,743 B）并从 backlog 移出「采样定时器」。
+- Minor 3：`docs/specs/M7-07-recorders-snapshot.md` 的 `RecorderOptions`/JSON 示例同步 `every`/`stepsSinceRecord`，范围措辞更新。
+- Nit 1：JS `parse_recorder_spec` 调整为先校验规格再解析 `every`（与 Rust 校验顺序一致；`{node, dof:"bogus", every:0}` → `dof` 错误；`every:NaN` 单独触发 `nonFinite`）。
+- Nit 2：兼容性限制补充——`RecorderSpec`/`add_recorder`/`add_envelope_recorder`/`Envelope::new` 保持兼容；直接以结构体字面量构造 `Recorder`/`Envelope` 的 Rust 代码会因新增公开字段（`every`/`steps_since_record`）需显式填写。
+- Nit 3：其余积分器/transient 失败步/`toCSV()`/`component + every`/`run(0)` 已由独立探针覆盖；正式测试后续可补。
