@@ -37,4 +37,4 @@
 ### 修订后复验（父代理实测，2026-12-22）
 
 - 文档修订（无代码改动）：`pnpm docs:build` ✓；`site/` 无 `codex`/`审查`/`M[0-9]-`；代码/测试状态与 `dd57218` 相同（605 Rust / 42·342 / 40 examples / E2E 11 / wasm raw 1,398,087 B / Node zlib gzip-9 479,598 B 余量 32,402 B ≈6.3%）。
-- 审查报告入库 `docs/reviews/codex-independent-review-M7-13-2026-12-22.md`；审查修订提交紧随 `dd57218`（见 `git log`）。
+- 审查报告入库 `docs/reviews/codex-independent-review-M7-13-2026-12-22.md`；审查修订提交 ``（`M7-13 审查修订`，紧随 `dd57218`）。
