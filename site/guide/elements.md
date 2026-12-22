@@ -346,16 +346,16 @@ const el = m.addElement(new CorotationalBeam2D({
 |---|---|
 | `i`, `j` | 两端 `Node` 句柄（`i !== j`，节点坐标不能重合；非 `Node` 句柄 → `badArgs`） |
 | `A`, `E`, `I` | 面积 / 弹性模量 / 惯性矩，有限且 `> 0`（`NaN`/±Infinity → `nonFinite`） |
-| `rho` | 可选，质量密度（缺省 `0` 无质量），有限且 `≥ 0`；`m = rho·A·L0` |
-| `consistent` | 可选，`true` = 一致质量、`false`（缺省）= 集中质量；基于初始构型 |
+| `rho` | 可选，质量密度（缺省 `0` 无质量；`null`/`undefined` 视同缺省），有限且 `≥ 0`；`m = rho·A·L0` |
+| `consistent` | 可选，`true` = 一致质量、`false`（缺省）= 集中质量（`null`/`undefined` 视同缺省）；基于初始构型 |
 
 - 模型维度：`ndm=2, ndf=3`；其它 → `badArgs`。
-- 共旋公式：初始弦 `L0, φ0`；当前弦 `Δ = Δ0 + (u2 − u1)`、`Ln = |Δ|`、`φ = atan2(Δy,Δx) − φ0`；基本变形 `v = [Ln − L0, θ1 − φ, θ2 − φ]`；基本刚度 `k_b` 用**初始** `L0`（`EA/L0`、`[4EI/L0, 2EI/L0; 2EI/L0, 4EI/L0]`）；`q = k_b v = [N, M1, M2]`（受拉为正）；`f = Bᵀ q`；精确一致切线 `K = Bᵀ k_b B + G`（几何项由 `q0`、`q1+q2` 与 `A2 = ∂²Ln/∂Δ²`、`B2 = ∂²φ/∂Δ²` 组成），与 `∂f/∂u` 中心差分一致。
+- 共旋公式：初始弦 `L0, φ0`；当前弦 `Δ = Δ0 + (u2 − u1)`、`Ln = |Δ|`、`φ = atan2(Δ0x·Δy − Δ0y·Δx, Δ0x·Δx + Δ0y·Δy)`（相对弦转角主值，归一化到 `(−π, π]`）；基本变形 `v = [Ln − L0, θ1 − φ, θ2 − φ]`；基本刚度 `k_b` 用**初始** `L0`（`EA/L0`、`[4EI/L0, 2EI/L0; 2EI/L0, 4EI/L0]`）；`q = k_b v = [N, M1, M2]`（受拉为正）；`f = Bᵀ q`；精确一致切线 `K = Bᵀ k_b B + G`（几何项由 `q0`、`q1+q2` 与 `A2 = ∂²Ln/∂Δ²`、`B2 = ∂²φ/∂Δ²` 组成），与 `∂f/∂u` 中心差分一致。
 - 查询：`force()` 6 元；`basicForce()` = `[N, M1, M2]`；`basicDeformation()` = `[Ln − L0, θ1 − φ, θ2 − φ]`；`axialForce()` = `N`；`stress()` / `strain()` / `sectionForce()` / `sectionDeformation()` 不支持（`unimplemented`）。
 - 分析：静力 `LoadControl` 7 算法（`Linear` 一步切线解）、`DisplacementControl` 6 非线性算法、`ArcLength`（`NewtonRaphson`/`ModifiedNewton`）、`MinUnbalDispNorm`；时程 `Newmark` / `HHT` / `TRBDF2` / `GeneralizedAlpha` / `ExplicitDifference`（显式需集中质量）；`eigen`、`modalDamping`、`responseSpectrum`；recorder `basicForce` / `basicDeformation` / `axialForce` + `component` + `envelopeRecorder`。大变形需 Newton 类算法。
-- 错误：未知键、`A/E/I ≤ 0`、`rho < 0`、`consistent` 非布尔、`i === j`、节点重合、维度不符 → `badArgs`；`NaN`/±Infinity → `nonFinite`；失败不改状态。
+- 错误：未知键、`A/E/I ≤ 0`、`rho < 0`、`consistent` 非布尔、`i === j`、节点重合、维度不符 → `badArgs`；`NaN`/±Infinity → `nonFinite`；失败不改状态。节点句柄按 `tag` 解析（目标模型存在同 tag 节点即接受；缺该 tag → 创建 `notFound`）；可选 `rho`/`consistent` 传 `null` 视同缺省（非数字字符串、负 `rho`、非布尔等仍 `badArgs`）。
 - 快照：`toJSON()` / `saveBinary()` 保存 `{type:"CorotationalBeam2D", i, j, A, E, I, rho, consistent, state:{basicDeformation, basicForce, forceGlobal, cBasicDeformation, cBasicForce, cForceGlobal}}`；大变形中途恢复续算逐字节一致；旧快照兼容；畸形 → `badArgs`。
-- 限制：仅 2D、线弹性、小应变；无塑性/纤维截面/分布荷载；弦角主值差（`|θ̃| < π` 内有效）。
+- 限制：仅 2D、线弹性、小应变；无塑性/纤维截面/分布荷载；弦角 `φ` 取相对弦转角主值（归一化到 `(−π, π]`；初始弦靠近 ±π 的刚体小转动不产生 2π 伪变形）；相对弦转角跨度达到 π 的跨半周卷曲不支持。
 
 ## `ElementRef` — 单元查询
 

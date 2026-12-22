@@ -535,29 +535,29 @@ const el = m.addElement(new CorotationalBeam2D({
 |---|---|---|
 | `i`, `j` | `Node` | 两端节点（`i !== j`，节点坐标不能重合）；非 `Node` 句柄 → `badArgs`；创建时节点不存在 → `notFound` |
 | `A`, `E`, `I` | `number` | 截面面积 / 弹性模量 / 惯性矩；有限且 `> 0`（`≤ 0` → `badArgs`，`NaN`/±Inf → `nonFinite`） |
-| `rho` | `number` | 可选，质量密度（缺省 `0` = 无质量），有限且 `≥ 0`；总质量 `m = rho·A·L0` |
-| `consistent` | `boolean` | 可选，缺省 `false` = 集中质量；`true` = 一致质量（基于初始构型，与 `ElasticBeamColumn2D` 同构） |
+| `rho` | `number` | 可选，质量密度（缺省 `0` = 无质量；`null`/`undefined` 视同缺省），有限且 `≥ 0`；总质量 `m = rho·A·L0` |
+| `consistent` | `boolean` | 可选，缺省 `false` = 集中质量（`null`/`undefined` 视同缺省）；`true` = 一致质量（基于初始构型，与 `ElasticBeamColumn2D` 同构） |
 
 **模型维度**：`ndm = 2, ndf = 3`（每节点 `[ux, uy, rz]`）；其它 `(ndm, ndf)` → `badArgs`。
 
 **共旋公式（2D 有限转动）**：
 
 - 初始弦 `Δ0 = (X2−X1, Y2−Y1)`，`L0 = |Δ0| > 0`，`φ0 = atan2(Δ0y, Δ0x)`；
-- 当前弦 `Δ = Δ0 + (u2 − u1)`，`Ln = |Δ|`，`φ = atan2(Δy, Δx) − φ0`；
+- 当前弦 `Δ = Δ0 + (u2 − u1)`，`Ln = |Δ|`，`φ = atan2(Δ0x·Δy − Δ0y·Δx, Δ0x·Δx + Δ0y·Δy)`（相对弦转角主值，归一化到 `(−π, π]`；初始弦靠近 ±π 的小转动不产生 2π 伪变形）；
 - 基本变形 `v = [Ln − L0, θ1 − φ, θ2 − φ]`（轴向伸长 + 两端相对弦的转角；刚体平移/转动下恒为 0）；
 - 基本刚度 `k_b = [EA/L0; 4EI/L0, 2EI/L0; 2EI/L0, 4EI/L0]`（长度取**初始** `L0`，与 OpenSees `Corotational` 一致）；
-- 基本力 `q = k_b v = [N, M1, M2]`（`N` 受拉为正）；`B` 行 `[-c, -s, 0, c, s, 0]`、`[s/Ln, -c/Ln, 1, -s/Ln, c/Ln, 0]`、`[s/Ln, -c/Ln, 0, -s/Ln, c/Ln, 1]`（`c = Δx/Ln`、`s = Δy/Ln`）；
+- 基本力 `q = k_b v = [N, M1, M2]`（`N` 受拉为正）；`B` 行 `[-c, -s, 0, c, s, 0]`、`[-s/Ln, c/Ln, 1, s/Ln, -c/Ln, 0]`、`[-s/Ln, c/Ln, 0, s/Ln, -c/Ln, 1]`（`c = Δx/Ln`、`s = Δy/Ln`）；
 - 全 dof 力 `f = Bᵀ q = [f1x, f1y, M1, f2x, f2y, M2]`；切线 `K = Bᵀ k_b B + G`（`G` 由 `q0·A2 − (q1+q2)·B2` 按节点块 `(+H, −H; −H, +H)` 装配，`A2 = ∂²Ln/∂Δ²`、`B2 = ∂²φ/∂Δ²`；与 `∂f/∂u` 中心差分一致）。
 
 **查询**：`force()` 6 元；`basicForce()` = `[N, M1, M2]`；`basicDeformation()` = `[Ln − L0, θ1 − φ, θ2 − φ]`；`axialForce()` = `N`；`stress()` / `strain()` / `sectionForce()` / `sectionDeformation()` → `unimplemented`。
 
 **分析**：静力 `LoadControl` 7 算法（`Linear` 为一步切线线性解）、`DisplacementControl` 6 非线性算法、`ArcLength`（`NewtonRaphson`/`ModifiedNewton`）、`MinUnbalDispNorm`；时程 `Newmark` / `HHT` / `TRBDF2` / `GeneralizedAlpha` / `ExplicitDifference`（显式需集中质量）；`eigen`、`modalDamping`、`responseSpectrum`；recorder `basicForce` / `basicDeformation` / `axialForce` + `component` + `envelopeRecorder`。大变形需用 Newton 类算法。
 
-**错误**：未知选项键、非 `Node` 句柄、`A/E/I ≤ 0`、`rho < 0`、`consistent` 非布尔、`i === j`、两节点坐标重合、维度不符 → `badArgs`；`NaN`/±Infinity → `nonFinite`；失败不改模型状态。
+**错误**：未知选项键、非 `Node` 句柄、`A/E/I ≤ 0`、`rho < 0`、`consistent` 非布尔、`i === j`、两节点坐标重合、维度不符 → `badArgs`；`NaN`/±Infinity → `nonFinite`；失败不改模型状态。节点句柄按 `tag` 解析（既有 M4-03 约定：跨模型同 tag 句柄会被接受；目标模型缺该 tag → 创建 `notFound`）。可选 `rho` / `consistent` 传 `null` 视同缺省（与 `undefined` 相同）；非数字字符串 / 布尔 `rho`、负 `rho` 等仍 `badArgs`。
 
 **快照**：`toJSON()` / `saveBinary()` 保存 `{type:"CorotationalBeam2D", i, j, A, E, I, rho, consistent, state:{basicDeformation, basicForce, forceGlobal, cBasicDeformation, cBasicForce, cForceGlobal}}`（无额外历史状态；大变形中途恢复续算逐字节一致；旧快照兼容；畸形 → `badArgs`）。
 
-**限制**：仅 2D、线弹性、小应变；无塑性/纤维截面/分布荷载；弦角 `φ` 取 `atan2` 主值差（`|θ̃| < π` 内有效）；无 3D 共旋。示例 `examples/corotational_beam.js`；完整规格见 [`docs/specs/M7-14-corot-beam2d.md`](../specs/M7-14-corot-beam2d.md)。
+**限制**：仅 2D、线弹性、小应变；无塑性/纤维截面/分布荷载；弦角 `φ` 取相对弦转角主值（叉积/点积 `atan2`，归一化到 `(−π, π]`；初始弦靠近 ±π 的刚体小转动不产生 2π 伪变形；相对弦转角跨度达到 π 的跨半周卷曲不支持）；无 3D 共旋。示例 `examples/corotational_beam.js`；完整规格见 [`docs/specs/M7-14-corot-beam2d.md`](../specs/M7-14-corot-beam2d.md)。
 
 ## 公式 · Truss（线弹性、小变形）
 

@@ -2664,7 +2664,7 @@ fn check_opts_keys(opts: &JsValue, what: &str, allowed: &[&str]) -> Result<(), F
     Ok(())
 }
 
-/// 读可选布尔项（缺省/`undefined` → 默认值；非布尔 → `badArgs`）。
+/// 读可选布尔项（缺省/`undefined`/`null` → 默认值；非布尔 → `badArgs`）。
 fn opt_bool(opts: &JsValue, what: &str, key: &str, default: bool) -> Result<bool, FeaError> {
     match get_prop(opts, key) {
         None => Ok(default),
@@ -2675,7 +2675,7 @@ fn opt_bool(opts: &JsValue, what: &str, key: &str, default: bool) -> Result<bool
     }
 }
 
-/// 读可选质量密度 `rho`（缺省 → 0；有限、`≥ 0`）。
+/// 读可选质量密度 `rho`（缺省/`undefined`/`null` → 0；有限、`≥ 0`；非数字/负 → `badArgs`，`NaN`/±Inf → `nonFinite`）。
 fn opt_rho(opts: &JsValue, what: &str) -> Result<f64, FeaError> {
     let rho = opt_f64(opts, "rho")?.unwrap_or(0.0);
     if !rho.is_finite() {

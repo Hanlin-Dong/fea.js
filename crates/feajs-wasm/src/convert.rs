@@ -16,7 +16,7 @@ pub fn to_js_err(err: FeaError) -> JsValue {
     e.into()
 }
 
-/// 读对象上的属性（undefined / null / 取不到 → None）。
+/// 读对象上的属性（undefined / null / 取不到 → None；调用方按「缺省」处理——既有 `get_prop` 风格）。
 pub fn get_prop(obj: &JsValue, key: &str) -> Option<JsValue> {
     let v = js_sys::Reflect::get(obj, &JsValue::from_str(key)).ok()?;
     if v.is_undefined() || v.is_null() {

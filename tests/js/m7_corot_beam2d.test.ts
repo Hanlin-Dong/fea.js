@@ -269,6 +269,71 @@ describe("M7-14 · CorotationalBeam2D golden 对拍 / 基本语义", () => {
     close(el2.axialForce(), el2.basicForce()[0], 1e-14, "axialForce == N");
   });
 
+  it("初始弦靠近 ±π（179°/181°/−179°）刚体转动零内力；179° 倾角 Newton 加载与水平梁旋转等价", () => {
+    const L = 100;
+    const theta = 0.5;
+    const ct = Math.cos(theta), st = Math.sin(theta);
+    let worst = 0;
+    for (const deg of [179, 181, -179]) {
+      const a0 = (deg * Math.PI) / 180;
+      const c0 = Math.cos(a0), s0 = Math.sin(a0);
+      const x2 = L * c0, y2 = L * s0;
+      const m = new Model({ ndm: 2, ndf: 3 });
+      const n1 = m.addNode(1, 0, 0), n2 = m.addNode(2, x2, y2);
+      n1.fix("all");
+      m.addElement(new CorotationalBeam2D({ i: n1, j: n2, A: 10, E: 30000, I: 100 }));
+      const tx = 3.5, ty = -7.25;
+      const moved = withNodeState(m, {
+        1: { disp: [tx, ty, theta] },
+        2: { disp: [x2 * ct - y2 * st - x2 + tx, x2 * st + y2 * ct - y2 + ty, theta] },
+      });
+      moved.systemMatrix();
+      const el = moved.element(1);
+      const bd = el.basicDeformation();
+      const bf = el.basicForce();
+      const f = el.force();
+      for (const v of [...bd, ...bf, ...f]) worst = Math.max(worst, Math.abs(v));
+      for (const v of bd) expect(Math.abs(v)).toBeLessThan(1e-10);
+      for (const v of [...bf, ...f]) expect(Math.abs(v)).toBeLessThan(1e-10);
+    }
+    console.log(`JS near-π chord rigid rotation (179/181/-179 deg): max |v| = ${worst.toExponential(3)}`);
+
+    // 179° 初始弦 + 垂直弦端力 4 步 Newton：收敛且与水平梁刚体旋转等价
+    const a0 = (179 * Math.PI) / 180;
+    const c0 = Math.cos(a0), s0 = Math.sin(a0);
+    const solve = (inclined: boolean) => {
+      const m = new Model({ ndm: 2, ndf: 3 });
+      const n1 = m.addNode(1, 0, 0);
+      const n2 = inclined ? m.addNode(2, L * c0, L * s0) : m.addNode(2, L, 0);
+      n1.fix("all");
+      m.addElement(new CorotationalBeam2D({ i: n1, j: n2, A: 10, E: 30000, I: 100 }));
+      m.plainPattern().nodalLoad(n2, inclined ? { fx: 10 * s0, fy: -10 * c0 } : { fy: -10 });
+      let residual = 0;
+      const iters: number[] = [];
+      for (let s = 0; s < 4; s++) {
+        const r = m
+          .analysis("static", { integrator: new LoadControl({ stepSize: 0.25 }), algorithm: newton() })
+          .run(1);
+        iters.push(...Array.from(r.iterations));
+        residual = r.norms[0];
+        expect(r.norms[0]).toBeLessThan(1e-10);
+      }
+      return { u: Array.from(n2.disp()), iters, residual };
+    };
+    const h = solve(false), inc = solve(true);
+    const local = [c0 * inc.u[0] + s0 * inc.u[1], -s0 * inc.u[0] + c0 * inc.u[1], inc.u[2]];
+    let maxInv = 0;
+    for (let k = 0; k < 3; k++) {
+      const d = Math.abs(local[k] - h.u[k]);
+      maxInv = Math.max(maxInv, d);
+      expect(d).toBeLessThanOrEqual(1e-7 * Math.max(Math.abs(h.u[k]), 1));
+    }
+    console.log(
+      `JS 179° Newton 4 steps: rotations [${inc.iters.join(",")}], residual = ${inc.residual.toExponential(3)}, ` +
+        `u_local = [${local.map((x) => x.toFixed(9)).join(", ")}], max|Δvs horizontal| = ${maxInv.toExponential(3)}`,
+    );
+  });
+
   it("切线 FD（Session.systemMatrix 与 ∂force/∂u 中心差分 ≤1e-6 相对）+ 对称", () => {
     const states: Array<{ d: number[]; A: number; E: number; I: number }> = [
       { d: [0.12, -0.35, 0.28, 0.31, -0.18, -0.42], A: 2, E: 1000, I: 0.5 },
@@ -565,6 +630,57 @@ describe("M7-14 · 分析路径 / 质量时程 / recorder / 校验 / 快照", ()
     const el = m.addCorotBeam2d(n1, n2, 10, 30000, 100);
     expect(el.tag).toBe(1);
     expect(m.toJSON()).toContain('"type": "CorotationalBeam2D"');
+
+    // 可选字段 null 视同缺省（get_prop 风格）：rho:null / consistent:null 与缺省逐字节一致
+    const mNull = new Model({ ndm: 2, ndf: 3 });
+    const aN = mNull.addNode(1, 0, 0), bN = mNull.addNode(2, 100, 0);
+    aN.fix("all");
+    const eNull = mNull.addCorotBeam2d(aN, bN, 10, 30000, 100, null as any, null as any);
+    const mDef = new Model({ ndm: 2, ndf: 3 });
+    const aD = mDef.addNode(1, 0, 0), bD = mDef.addNode(2, 100, 0);
+    aD.fix("all");
+    const eDef = mDef.addCorotBeam2d(aD, bD, 10, 30000, 100);
+    expect(eNull.tag).toBe(eDef.tag);
+    expect(mNull.toJSON()).toBe(mDef.toJSON());
+    const eNullJson = JSON.parse(mNull.toJSON()).elements[0];
+    expect(eNullJson.rho).toBe(0);
+    expect(eNullJson.consistent).toBe(false);
+    // 构造器直接传 null 同样视同缺省（new CorotationalBeam2D + addElement）
+    const mNull2 = new Model({ ndm: 2, ndf: 3 });
+    const aN2 = mNull2.addNode(1, 0, 0), bN2 = mNull2.addNode(2, 100, 0);
+    aN2.fix("all");
+    mNull2.addElement(
+      new CorotationalBeam2D({ i: aN2, j: bN2, A: 10, E: 30000, I: 100, rho: null as any, consistent: null as any }),
+    );
+    expect(mNull2.toJSON()).toBe(mDef.toJSON());
+    // 非数字字符串 / 负 rho / 布尔等仍 badArgs（非数字字符串不是 nonFinite）
+    expectFeaError(() => new CorotationalBeam2D({ i: aN, j: bN, A: 10, E: 30000, I: 100, rho: "0.1" as any }), "badArgs", "rho");
+    expectFeaError(() => new CorotationalBeam2D({ i: aN, j: bN, A: 10, E: 30000, I: 100, rho: true as any }), "badArgs", "rho");
+    expectFeaError(() => new CorotationalBeam2D({ i: aN, j: bN, A: 10, E: 30000, I: 100, rho: -0.1 }), "badArgs", "rho");
+    expectFeaError(() => new CorotationalBeam2D({ i: aN, j: bN, A: 10, E: 30000, I: 100, consistent: 1 as any }), "badArgs", "consistent");
+    expectFeaError(() => new CorotationalBeam2D({ i: aN, j: bN, A: 10, E: 30000, I: 100, consistent: "true" as any }), "badArgs", "consistent");
+
+    // 跨模型节点句柄：按 tag 解析（既有 M4-03 约定；目标模型存在同 tag 节点即接受）
+    const ma = new Model({ ndm: 2, ndf: 3 });
+    const a1 = ma.addNode(1, 0, 0), a2 = ma.addNode(2, 100, 0);
+    const mb = new Model({ ndm: 2, ndf: 3 });
+    const b1 = mb.addNode(1, 0, 0), b2 = mb.addNode(2, 100, 0);
+    b1.fix("all");
+    const crossA = mb.addCorotBeam2d(a1, a2, 10, 30000, 100);
+    expect(crossA.tag).toBe(1);
+    const crossJson = JSON.parse(mb.toJSON()).elements[0];
+    expect(crossJson.i).toBe(1);
+    expect(crossJson.j).toBe(2);
+    const mc = new Model({ ndm: 2, ndf: 3 });
+    const c1 = mc.addNode(1, 0, 0), c2 = mc.addNode(2, 100, 0);
+    c1.fix("all");
+    const crossB = mc.addElement(new CorotationalBeam2D({ i: b1, j: b2, A: 10, E: 30000, I: 100 }));
+    expect(crossB.tag).toBe(1);
+    expect(mc.toJSON()).toBe(mb.toJSON());
+    // 目标模型缺该 tag → notFound（按 tag 解析）
+    const md = new Model({ ndm: 2, ndf: 3 });
+    md.addNode(1, 0, 0);
+    expectFeaError(() => md.addCorotBeam2d(a1, a2, 10, 30000, 100), "notFound", "node");
   });
 
   it("快照：JSON/binary 往返、大变形多步中途恢复续算逐字节一致、旧快照兼容、畸形 badArgs", () => {

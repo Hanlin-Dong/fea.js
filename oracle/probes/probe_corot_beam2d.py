@@ -7,7 +7,9 @@
 
 实测结论（OpenSeesPy 3.8.0，2026-12-22）：
   1. 运动学：`v = [δ, θ̃1, θ̃2]`，`δ = L_n − L_0`、`θ̃1 = θ1 − φ`、`θ̃2 = θ2 − φ`，
-     `φ = atan2(Δy, Δx) − atan2(Δy0, Δx0)`（斜梁按初始弦角扣减）；`θ` 为全局转角；
+     `φ = atan2(Δ0x·Δy − Δ0y·Δx, Δ0x·Δx + Δ0y·Δy)`（相对弦转角主值，归一化到 `(−π, π]`；
+     初始弦靠近 ±π 的小转动不会产生 2π 伪变形；相对弦转角跨度达到 π 的跨半周卷曲仍不支持）；`θ` 为全局转角；
+     仅验证 OpenSeesPy 3.8.0（协议 BandGeneral + Newton + NormDispIncr 1e-13；其他版本/平台有数值漂移风险）；
   2. 基本刚度 `k_b` 的 L 取 **初始长度 L_0**（不是当前弦长 `L_n`）：轴向拉伸 10% 时
      `N = EA·δ/L_0 = 30000`（若用 `L_n` 则为 `27272.7`）；弯曲 `4EI/L_0`/`2EI/L_0`；
   3. `basicForce = [N, M1, M2]`（N 受拉为正）；`eleForce = Bᵀ q`（`[f1x,f1y,M1,f2x,f2y,M2]`），
@@ -47,12 +49,12 @@ def elem(x0, y0, x1, y1, u, A, E, I):
     ea, ei = E * A, E * I
     dx0, dy0 = x1 - x0, y1 - y0
     l0 = math.hypot(dx0, dy0)
-    a0 = math.atan2(dy0, dx0)
     dx = dx0 + u[3] - u[0]
     dy = dy0 + u[4] - u[1]
     ln = math.hypot(dx, dy)
     c, s = dx / ln, dy / ln
-    phi = math.atan2(dy, dx) - a0
+    # 相对弦转角主值（叉积/点积 atan2，归一化到 (−π, π]）
+    phi = math.atan2(dx0 * dy - dy0 * dx, dx0 * dx + dy0 * dy)
     v = [ln - l0, u[2] - phi, u[5] - phi]
     k4, k2 = 4.0 * ei / l0, 2.0 * ei / l0
     q = [ea / l0 * v[0], k4 * v[1] + k2 * v[2], k2 * v[1] + k4 * v[2]]

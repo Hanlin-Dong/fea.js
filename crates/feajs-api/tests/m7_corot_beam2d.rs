@@ -3,7 +3,8 @@
 //!
 //! 语义见 `docs/specs/M7-14-corot-beam2d.md`：
 //! - 基本变形 `v = [δ, θ̃1, θ̃2]`：`δ = L_n − L_0`、`θ̃_i = θ_i − φ`，
-//!   `φ = atan2(Δy, Δx) − atan2(Δy0, Δx0)`；`k_b` 的 L 取 **初始长度 L_0**（OpenSees 对拍）；
+//!   `φ = atan2(Δ0x·Δy − Δ0y·Δx, Δ0x·Δx + Δ0y·Δy)`（相对弦角主值归一化到 `(−π, π]`；跨半周卷曲不支持）；
+//!   `k_b` 的 L 取 **初始长度 L_0**（OpenSees 对拍）；
 //!   `q = k_b v = [N, M1, M2]`；`f = Bᵀ q`；精确切线 `K = Bᵀ k_b B + N ∂²L_n/∂u² − (M1+M2) ∂²φ/∂u²`；
 //! - 质量矩阵基于初始构型（与 `ElasticBeamColumn2D` 同矩阵）；`stress/strain/section*` 为 None；
 //! - 覆盖：OpenSees 3.8 golden 对拍（7 协议 + 一致质量 eigen）、小变形极限 vs 线性梁、刚体检验、
@@ -438,6 +439,109 @@ fn rigid_body_motion_gives_zero_internal_forces() {
         }
     }
     eprintln!("rigid-body motion (0/30/90/150 deg + translation): max |force| = {worst:.3e}");
+}
+
+#[test]
+fn chord_angle_near_pi_rigid_motion_and_newton_loading() {
+    // 初始弦靠近 ±π（179°/181°/−179°）+ 精确刚体转动 θ=0.5 rad：归一化相对弦角后内力/基本变形 ≈ 0
+    let l = 100.0_f64;
+    let theta = 0.5_f64;
+    let (ct, st) = (theta.cos(), theta.sin());
+    let mut max_rigid = 0.0f64;
+    for deg in [179.0_f64, 181.0_f64, -179.0_f64] {
+        let a0 = deg.to_radians();
+        let (c0, s0) = (a0.cos(), a0.sin());
+        let x2 = l * c0;
+        let y2 = l * s0;
+        let mut m = Session::new(2, 3).unwrap();
+        m.add_node(1, &[0.0, 0.0]).unwrap();
+        m.add_node(2, &[x2, y2]).unwrap();
+        m.fix_node(1, &[0, 1, 2]).unwrap();
+        m.add_corot_beam2d(1, 2, 10.0, 30000.0, 100.0).unwrap();
+        {
+            let tx = 3.5;
+            let ty = -7.25;
+            let n1 = m.domain.node_mut(1).unwrap();
+            n1.disp = vec![tx, ty, theta];
+            let n2 = m.domain.node_mut(2).unwrap();
+            n2.disp = vec![
+                x2 * ct - y2 * st - x2 + tx,
+                x2 * st + y2 * ct - y2 + ty,
+                theta,
+            ];
+        }
+        let _ = m.system_matrix().unwrap();
+        let bd = m.basic_deformation(1).unwrap();
+        let bf = m.basic_force(1).unwrap();
+        let f = m.element_force(1).unwrap();
+        for v in bd.iter().chain(bf.iter()).chain(f.iter()) {
+            max_rigid = max_rigid.max(v.abs());
+        }
+        for (k, v) in bd.iter().enumerate() {
+            assert!(v.abs() < 1e-10, "deg {deg} bd[{k}] = {v}");
+        }
+        for (k, v) in bf.iter().enumerate() {
+            assert!(v.abs() < 1e-10, "deg {deg} bf[{k}] = {v}");
+        }
+        for (k, v) in f.iter().enumerate() {
+            assert!(v.abs() < 1e-10, "deg {deg} f[{k}] = {v}");
+        }
+    }
+
+    // 179° 初始弦 + 垂直弦端力 Newton 4 步：收敛，且与水平梁（同局部荷载）刚体旋转等价
+    let a0 = 179.0_f64.to_radians();
+    let (c0, s0) = (a0.cos(), a0.sin());
+    let solve = |inclined: bool| -> ([f64; 3], Vec<usize>, f64) {
+        let mut m = Session::new(2, 3).unwrap();
+        if inclined {
+            m.add_node(1, &[0.0, 0.0]).unwrap();
+            m.add_node(2, &[l * c0, l * s0]).unwrap();
+        } else {
+            m.add_node(1, &[0.0, 0.0]).unwrap();
+            m.add_node(2, &[l, 0.0]).unwrap();
+        }
+        m.fix_node(1, &[0, 1, 2]).unwrap();
+        m.add_corot_beam2d(1, 2, 10.0, 30000.0, 100.0).unwrap();
+        let pat = m.plain_pattern();
+        let load = if inclined {
+            vec![10.0 * s0, -10.0 * c0, 0.0]
+        } else {
+            vec![0.0, -10.0, 0.0]
+        };
+        m.nodal_load(pat, 2, load).unwrap();
+        let mut iters = Vec::new();
+        let mut last_norm = 0.0f64;
+        for _ in 0..4 {
+            let r = m
+                .run_with(BG, 1, Integrator::LoadControl { step: 0.25 }, newton())
+                .unwrap_or_else(|e| panic!("inclined={inclined}: {e}"));
+            iters.push(r.iterations[0]);
+            last_norm = r.norms[0];
+            assert!(
+                last_norm < 1e-10,
+                "inclined={inclined}: residual {last_norm:e}"
+            );
+        }
+        let u = m.node_disp(2).unwrap();
+        ([u[0], u[1], u[2]], iters, last_norm)
+    };
+    let (uh, ith, _) = solve(false);
+    let (ui, iti, norm_i) = solve(true);
+    // 倾斜梁位移旋转回局部坐标：u_local = R(-a0) · u_global
+    let local = [c0 * ui[0] + s0 * ui[1], -s0 * ui[0] + c0 * ui[1], ui[2]];
+    let mut max_inv = 0.0f64;
+    for k in 0..3 {
+        let d = (local[k] - uh[k]).abs();
+        max_inv = max_inv.max(d);
+        assert!(
+            d <= 1e-7 * uh[k].abs().max(1.0),
+            "rotational invariance [{k}]: inclined local {local:?} vs horizontal {uh:?}"
+        );
+    }
+    eprintln!(
+        "near-±π chord: rigid max|v| = {max_rigid:.3e}; 179° Newton 4 steps iterations = {iti:?}, residual = {norm_i:.3e}, u_local = [{:.9}, {:.9}, {:.9}], max|u_local − u_horiz| = {max_inv:.3e} (horizontal iterations {ith:?})",
+        local[0], local[1], local[2]
+    );
 }
 
 #[test]

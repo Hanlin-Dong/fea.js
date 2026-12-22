@@ -386,7 +386,7 @@ a.run(1);
 - **刚体 / 切线**：刚体 30°/90°/150° + 大平移 `max |force| < 1e-8`；切线 FD `max rel ≤ 1e-6`、对称 `< 1e-8`。
 - **静力 / 质量时程**：LoadControl 7 算法 / DC 6 算法 / ArcLength / MinUnbalDispNorm；一致质量 `λ₁=3.744057646126`；时程 5 积分器（Newmark/HHT/TRBDF2/GeneralizedAlpha + ExplicitDifference 集中质量）、大变形 Newmark（`u0=−20`）、modalDamping（包络 `< 0.5×` 无阻尼）、responseSpectrum（2 模态 SRSS）。
 - **recorder / 校验 / 快照**：`basicForce[1]`/`basicDeformation[1]`/`axialForce` 逐位、envelope、`m.element(1)` 查询；校验错误（未知键/`A=0`/NaN/`i==j`/重合/`rho<0`/ndm 不符）失败不改状态；JSON/binary 往返逐字节、大变形第 4 步恢复续算 4 步 == 连续 8 步、旧快照兼容、畸形快照 → `badArgs`。
-- 验证：`tests/js/m7_corot_beam2d.test.ts` 9 tests + Rust `m7_corot_beam2d.rs` 16（+ 单元 3；golden 7 协议 / 65 步 `max|diff|=8.527e-11`）；示例 `31/31 checks`；完整公式/约定/支持矩阵/限制见 [`../specs/M7-14-corot-beam2d.md`](../specs/M7-14-corot-beam2d.md)。
+- 验证：`tests/js/m7_corot_beam2d.test.ts` 10 tests + Rust `m7_corot_beam2d.rs` 17（+ 单元 4；golden 7 协议 / 65 步 `max|diff|=8.527e-11`）；示例 `31/31 checks`；完整公式/约定/支持矩阵/限制见 [`../specs/M7-14-corot-beam2d.md`](../specs/M7-14-corot-beam2d.md)。
 
 ## 17. 这些数字怎么来的
 

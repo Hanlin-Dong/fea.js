@@ -9,7 +9,8 @@
 //!
 //! - 节点 dof：`[ux, uy, θz] × 2`（`ndm = 2, ndf = 3`）；初构型直梁、初转角 0；
 //! - 当前弦 `Δ = (X_j + u_jx − X_i − u_ix, Y_j + u_jy − Y_i − u_iy)`，`L_n = |Δ|`，`L_0 = |X_j − X_i|`；
-//!   弦转角 `φ = atan2(Δ_y, Δ_x) − atan2(ΔY_0, ΔX_0)`；
+//!   相对弦转角 `φ = atan2(ΔX_0·Δ_y − ΔY_0·Δ_x, ΔX_0·Δ_x + ΔY_0·Δ_y)`（主值归一化到 `(−π, π]`；
+//!   相对弦转角跨度达到 π 的跨半周卷曲不支持；靠近 ±π 的初始弦小转动不会产生 2π 伪变形）；
 //! - 基本变形 `v = [δ, θ̃_1, θ̃_2]`：`δ = L_n − L_0`、`θ̃_1 = θ_1 − φ`、`θ̃_2 = θ_2 − φ`；
 //! - 基本刚度 `k_b`（L 取**初始长度** `L_0`；OpenSees `elasticBeamColumn` + `Corotational`
 //!   实测一致）：`diag(EA/L_0, ·)` + 弯曲 `[[4EI/L_0, 2EI/L_0], [2EI/L_0, 4EI/L_0]]`；
@@ -234,7 +235,9 @@ impl Element for CorotationalBeam2D {
         }
         let c = dx / ln;
         let s = dy / ln;
-        let phi = dy.atan2(dx) - dy0.atan2(dx0);
+        // 相对弦转角：atan2(Δ0 × Δ, Δ0 · Δ) 直接给出 (−π, π] 主值（等价于两 atan2 主值差再包裹），
+        // 初始弦靠近 ±π 的小转动不会产生 2π 伪变形；相对弦转角跨度达到 π（跨半周卷曲）仍不支持。
+        let phi = (dx0 * dy - dy0 * dx).atan2(dx0 * dx + dy0 * dy);
         let t1 = ni.disp[2] - phi;
         let t2 = nj.disp[2] - phi;
         let delta = ln - l0;
@@ -564,6 +567,66 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn chord_angle_near_pi_rigid_rotation_gives_zero_force() {
+        // 初始弦靠近 ±π（179°/181°/−179°）+ 精确刚体转动 θ=0.5 rad：归一化相对弦角后 v ≈ 0、内力 ≈ 0
+        // （未归一化的 atan2 主值差会产生 2π 伪变形与 ~1e6 伪内力）
+        let l = 100.0_f64;
+        let theta = 0.5_f64;
+        let (ct, st) = (theta.cos(), theta.sin());
+        let mut max_bd = 0.0f64;
+        let mut max_bf = 0.0f64;
+        let mut max_f = 0.0f64;
+        for deg in [179.0_f64, 181.0_f64, -179.0_f64] {
+            let a0 = deg.to_radians();
+            let (c0, s0) = (a0.cos(), a0.sin());
+            let x2 = l * c0;
+            let y2 = l * s0;
+            let mut ns = nodes(x2, y2);
+            ns.get_mut(&1)
+                .unwrap()
+                .disp
+                .copy_from_slice(&[0.0, 0.0, theta]);
+            ns.get_mut(&2).unwrap().disp.copy_from_slice(&[
+                x2 * ct - y2 * st - x2,
+                x2 * st + y2 * ct - y2,
+                theta,
+            ]);
+            let mut el = CorotationalBeam2D::new(1, 1, 2, 10.0, 30000.0, 100.0).unwrap();
+            let mut ctx = ctx_of(&mut ns);
+            el.update(&mut ctx).unwrap();
+            let bd = el.basic_deformation();
+            let bf = el.basic_force();
+            let mut f = Vector::zeros(6);
+            el.resisting_force(&mut ctx, &mut f).unwrap();
+            for v in bd.iter() {
+                max_bd = max_bd.max(v.abs());
+            }
+            for v in bf.iter() {
+                max_bf = max_bf.max(v.abs());
+            }
+            for v in f.as_slice() {
+                max_f = max_f.max(v.abs());
+            }
+            assert!(
+                bd.iter().all(|v| v.abs() < 1e-10),
+                "deg {deg}: basicDeformation = {bd:?}"
+            );
+            assert!(
+                bf.iter().all(|v| v.abs() < 1e-10),
+                "deg {deg}: basicForce = {bf:?}"
+            );
+            assert!(
+                f.as_slice().iter().all(|v| v.abs() < 1e-10),
+                "deg {deg}: force = {:?}",
+                f.as_slice()
+            );
+        }
+        eprintln!(
+            "chord near ±π rigid rotation (179/181/-179 deg, θ=0.5): max|bd| = {max_bd:.3e}, max|bf| = {max_bf:.3e}, max|f| = {max_f:.3e}"
+        );
     }
 
     #[test]

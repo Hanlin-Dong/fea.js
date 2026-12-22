@@ -103,7 +103,7 @@ s.setTrialStrain(0.002); s.stress(); s.tangent();
 | `Brick` / `SSPbrick` | `{ nodes: [n1..n8], material }` |
 | `ShellMITC4` | `{ nodes: [n1..n4], section }` |
 
-**通用方法**（Element 句柄）：`force() → Float64Array` · `basicForce()` · `basicDeformation()` · `sectionForce()` · `sectionDeformation()` · `stress()` / `strain()`（连续体与壳）· `nodes()` · `typeName()` · `tag`。
+**通用方法**（`ElementRef` 句柄）：`tag` · `force() → Float64Array` · `basicForce()` · `basicDeformation()` · `axialForce()` · `sectionForce()` · `sectionDeformation()` · `stress()` / `strain()`（连续体与壳）。无 `typeName()` / `type` / `kind` / `nodes()` getter（类型名见 `Model.toJSON()` 元素条目与规格类 `kind`）；本族单元 `CorotationalBeam2D` 的 `stress()` / `strain()` / `sectionForce()` / `sectionDeformation()` → `unimplemented`。
 
 ### 2.6 荷载 / 时间序列
 
