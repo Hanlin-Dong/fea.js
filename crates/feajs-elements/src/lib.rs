@@ -19,6 +19,7 @@ pub mod ssp_quad;
 mod state_util;
 pub mod tri31;
 pub mod truss;
+pub mod two_node_link;
 pub mod zero_length_section;
 
 pub mod shell_mitc4;
@@ -37,4 +38,5 @@ pub use ssp_brick::SspBrick;
 pub use ssp_quad::SspQuad;
 pub use tri31::{check_tri_geometry, Tri31};
 pub use truss::Truss;
+pub use two_node_link::TwoNodeLink;
 pub use zero_length_section::ZeroLengthSection;

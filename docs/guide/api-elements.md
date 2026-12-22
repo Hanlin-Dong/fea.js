@@ -1,4 +1,4 @@
-# API · 单元（`Truss` · `ElasticBeamColumn2D` · `ElasticBeamColumn3D` · `DispBeamColumn2D` · `ForceBeamColumn2D` · `ZeroLengthSection` · `FourNodeQuad` · `Tri31` · `SSPquad` · `Brick` · `SSPbrick` · `ShellMITC4` · `ElementRef`）
+# API · 单元（`Truss` · `ElasticBeamColumn2D` · `ElasticBeamColumn3D` · `DispBeamColumn2D` · `ForceBeamColumn2D` · `ZeroLengthSection` · `TwoNodeLink` · `FourNodeQuad` · `Tri31` · `SSPquad` · `Brick` · `SSPbrick` · `ShellMITC4` · `ElementRef`）
 
 ## `Truss` — 2D/3D 线弹性桁架单元
 
@@ -466,6 +466,55 @@ b.basicDeformation(); // Float64Array(3) = [δ, θ_i', θ_j']
   其中 `δ = u_j' − u_i'`，`θ' = θ − ψ`，`ψ = (v_j' − v_i')/L`（弦转角）。
 - 悬臂端力 `Fy = −10`（例）：`force() = [0, 10, 1200, 0, −10, 0]`，`basicForce() = [0, 1200, 0]`，
   `basicDeformation() = [0, 0.016, −0.008]`。
+
+## `TwoNodeLink` — 两节点连接单元（2D / 3D，按局部方向配单轴材料，**M7-11**）
+
+```js
+import { Model, TwoNodeLink, Elastic, Steel01 } from "fea.js";
+
+const m = new Model({ ndm: 2, ndf: 3 });
+const n1 = m.addNode(1, 0, 0);
+const n2 = m.addNode(2, 0, 0);              // 允许与 n1 重合（零长度连接）
+n1.fix("all");
+const link = m.addElement(new TwoNodeLink({
+  i: n1, j: n2,
+  materials: [new Elastic({ E: 1000 }), new Elastic({ E: 500 }), new Steel01({ Fy: 2, E: 100, b: 0.05 })],
+  orientation: [0.6, 0.8],                    // 可选：局部 x；缺省 j−i，重合 → [1,0]
+}));
+```
+
+| 选项 | 类型 | 说明 |
+|---|---|---|
+| `i`, `j` | `Node` | 两端节点（`i !== j`，可坐标重合）；不存在 → `notFound`，`i === j` → `badArgs` |
+| `materials` | `Array<UniaxialMaterial \| null>` | 槽位数组（长度 `1..=ndf`，至少一个非 `null`）；`null`/`undefined` 表示该方向不耦合（无刚度/无内力）；2D `ndm=2, ndf=2` 仅槽 0/1，`ndf=3` 槽 0/1/2；3D 槽 0..5 |
+| `orientation` | `number[] \| Float64Array` | 可选，局部 x 向量（2D 2 分量 / 3D 3 分量；非零有限）；缺省 `(p_j − p_i)/|p_j − p_i|`，节点重合回退 `[1, 0]` / `[1, 0, 0]` |
+| `vecxz` | `number[] \| Float64Array` | 仅 3D（2D 传入 → `badArgs`）：局部 xz 平面向量，缺省 `[0, 0, 1]`；与 x 平行 → `badArgs` |
+
+**模型维度**：2D `ndm=2, ndf=2|3`；3D `ndm=3, ndf=6`；其它 `(ndm, ndf)` → `badArgs`。
+
+**槽位 / 局部轴 / 语义**：
+- 2D 槽 0 = 局部 x 平动、槽 1 = 局部 y 平动（y 恒为 x 逆时针 90°）、槽 2 = 转动（`ndf=3`，`d_2 = rz_j − rz_i`）；
+- 3D 槽 0..2 = 局部 x/y/z 平动、槽 3..5 = 局部 rx/ry/rz 转动（`d_k = t_k·(θ_j − θ_i)`）；局部轴 `y = normalize(vecxz × x)`、`z = x × y`（与 `ElasticBeamColumn3D` 的 `vecxz` 约定一致）；
+- 零长度连接：平动 `d_k = t_k·(u_j − u_i)`；`q_k = σ_k(d_k)`（单轴材料 `stress`）；`K = Σ k_k b_k b_kᵀ`；i 端节点力 `−Σ q_k t_k`、j 端 `+Σ q_k t_k`；
+- 材料 trial / commit / revert 级联；单元自身零质量（时程/eigen 需节点质量或其它单元质量）；
+- 查询：`force()` = `[f_i, f_j]`（长度 `2·ndf`）；`basicForce()` = 各槽位 `q_k`（长度 = 槽位数，空槽 0）；`basicDeformation()` = 各槽位 `d_k`（长度 = 槽位数）；`axialForce()` 仅槽 0 有材料时返回 `q_0`（否则 `unimplemented`）；`stress()` / `strain()` / `sectionForce()` / `sectionDeformation()` → `unimplemented`；
+- recorder：`basicForce` / `basicDeformation` 支持全部槽位分量；`axialForce` 需槽 0 有材料（旧形态 `{field:"axialForce"}` 槽 0 空 → `unimplemented`，显式 `component` 新形态 → `badArgs`）；
+- 分析路径：静力 `LoadControl` 7 算法 / `DisplacementControl` 6 非线性算法 / `ArcLength` / `MinUnbalDispNorm`、时程 5 积分器、`eigen`、recorder/envelope 均可用（随通用路径）；与约束组合未专门限制；
+- 快照：`toJSON()` / `saveBinary()` 保存配置 + 材料状态 + 单元缓存（`materials` 槽位数组、`orientation` / `vecxz` 原样 `null` 或数组、`state: { deformation, force, tangent }`）；恢复严格校验；旧快照兼容；Steel01 中途恢复续算逐字节一致。
+
+**错误**：`i === j`、空/全 `null`/超 `ndf` 槽位、`orientation` 零/长度错、2D `vecxz`、`vecxz` 零/平行、未知选项键、非法材料、`i`/`j` 非 `Node` 句柄 → `badArgs`；`orientation`/`vecxz` 含 `NaN`/±Infinity → `nonFinite`；失败不改模型状态。
+
+```js
+// 3D 六槽 + vecxz（x=(0,0,1)、vecxz=(−1,0,0) → y=(0,1,0)、z=(−1,0,0)）
+const m3 = new Model({ ndm: 3, ndf: 6 });
+const a = m3.addNode(1, 0, 0, 0), b = m3.addNode(2, 0, 0, 0);
+a.fix("all");
+const e3 = m3.addElement(new TwoNodeLink({
+  i: a, j: b,
+  materials: [100, 200, 300, 400, 500, 600].map((E) => new Elastic({ E })),
+  orientation: [0, 0, 1], vecxz: [-1, 0, 0],
+}));
+```
 
 ## 公式 · Truss（线弹性、小变形）
 

@@ -80,7 +80,7 @@ use feajs_core::{
 use feajs_elements::{
     Brick, DispBeamColumn2D, ElasticBeamColumn2D, ElasticBeamColumn3D, ElasticMembranePlateSection,
     ForceBeamColumn2D, FourNodeQuad, IntegrationRule, Linear3D, ShellMitc4, SspBrick, SspQuad,
-    Tri31, Truss, ZeroLengthSection,
+    Tri31, Truss, TwoNodeLink, ZeroLengthSection,
 };
 use feajs_io::{
     decode_snapshot, encode_snapshot, parse_json, to_json_pretty, SnapshotHeader, SnapshotRecord,
@@ -128,6 +128,7 @@ pub const ELEMENT_TYPE_NAMES: &[&str] = &[
     "Brick",
     "SSPbrick",
     "ShellMITC4",
+    "TwoNodeLink",
 ];
 /// 内置时间序列类型名。
 pub const SERIES_TYPE_NAMES: &[&str] = &["Linear", "Constant", "Path", "Trig"];
@@ -1051,6 +1052,66 @@ pub fn element_from_state(
             require_model(ndm == 2 && ndf == 3, ty, "ndm=2, ndf=3")?;
             let sec = section_from_state(v.req_obj("section")?)?;
             let mut el = ZeroLengthSection::new(tag, v.req_i32("i")?, v.req_i32("j")?, sec)?;
+            el.restore_state(v).map_err(|e| add_ctx(e, &ctx))?;
+            Box::new(el)
+        }
+        "TwoNodeLink" => {
+            require_model(
+                matches!((ndm, ndf), (2, 2) | (2, 3) | (3, 6)),
+                ty,
+                "(ndm=2, ndf=2|3) or (ndm=3, ndf=6)",
+            )?;
+            let mats_arr = v.req_arr("materials")?;
+            let mut mats = Vec::with_capacity(mats_arr.len());
+            for (k, mv) in mats_arr.iter().enumerate() {
+                if matches!(mv, StateValue::Null) {
+                    mats.push(None);
+                } else {
+                    let m = uniaxial_from_state(mv)
+                        .map_err(|e| add_ctx(e, &format!("TwoNodeLink material slot {k}")))?;
+                    mats.push(Some(m));
+                }
+            }
+            let orientation = match v.req("orientation")? {
+                StateValue::Null => None,
+                ov => {
+                    let vals = ov.to_f64_vec("TwoNodeLink orientation")?;
+                    if vals.len() != ndm {
+                        return Err(FeaError::bad_args(format!(
+                            "TwoNodeLink orientation: expected {ndm} entries, got {}",
+                            vals.len()
+                        )));
+                    }
+                    let mut o = [0.0f64; 3];
+                    for (k, &x) in vals.iter().enumerate() {
+                        o[k] = x;
+                    }
+                    Some(o)
+                }
+            };
+            let vecxz = match v.req("vecxz")? {
+                StateValue::Null => None,
+                vv => {
+                    let vals = vv.to_f64_vec("TwoNodeLink vecxz")?;
+                    if vals.len() != 3 {
+                        return Err(FeaError::bad_args(format!(
+                            "TwoNodeLink vecxz: expected 3 entries, got {}",
+                            vals.len()
+                        )));
+                    }
+                    Some([vals[0], vals[1], vals[2]])
+                }
+            };
+            let mut el = TwoNodeLink::new(
+                tag,
+                v.req_i32("i")?,
+                v.req_i32("j")?,
+                ndm,
+                ndf,
+                mats,
+                orientation,
+                vecxz,
+            )?;
             el.restore_state(v).map_err(|e| add_ctx(e, &ctx))?;
             Box::new(el)
         }

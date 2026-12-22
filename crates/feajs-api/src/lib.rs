@@ -31,5 +31,5 @@ pub use feajs_core::{Constant, Linear, Path, RigidLinkKind, StateValue, TimeSeri
 pub use feajs_core::{NDMaterial, Params, Registry, StressForm};
 pub use feajs_elements::{
     Brick, ElasticMembranePlateSection, FourNodeQuad, IntegrationRule, Linear3D, ShellMitc4,
-    SspBrick, SspQuad, Tri31,
+    SspBrick, SspQuad, Tri31, TwoNodeLink,
 };

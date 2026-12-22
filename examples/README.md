@@ -41,6 +41,7 @@
 | [`modal_damping.js`](modal_damping.js) | **M7-08** · `modalDamping({ ratios: [[mode, zeta], ...] })`（`C = M Φ diag(2 ζ_i ω_i) Φᵀ M`）：2-DOF 链解析（模态隔离 `max|q_其他|≈1e-14`、衰减包络、O(dt²) 误差比 4.000）+ 与 Rayleigh 2 参数等价（Newmark / HHT / TRBDF2 / GA(ρ∞=0.8/1)，max diff ≤2.2e-12）+ 四积分器衰减/iterations/norms + `run(1)` 循环 vs `run(n)`（差 0）+ GA 首步 `a0 = M⁻¹(P0 − C v0 − f_int(u0))` 与反力含 `C v` + 互斥/`clearModalDamping`/快照拒绝/Explicit 拒绝/错误码 + 悬臂梁一致质量 + Steel01 屈服后重新 `modalDamping`（新切线 `ω=√10`，与 `αM=2ζ√10` 等价）；`46/46 checks` | `tests/js/m7_modal_damping.test.ts` | —（解析 / Rayleigh 等价 / 独立参考） |
 | [`constraints_equal_dof_rigid_link.js`](constraints_equal_dof_rigid_link.js) | **M7-09** · `equalDOF` 与 `rigidLink("bar"` / `"beam")`：equalDOF 1D 串联/主固定/链 + 2D 全 dof（`4PH³/(39EI)=0.0061538`）vs 部分 dof（`7PH³/(48EI)=0.00875`）+ 3D 双柱轴向并联；rigidLink bar 平动相等 + 转动独立（`rz2=−0.00075` / `rz3=+0.0015`）+ 从节点加载传递 + 反力平衡；beam 2D 偏心杠杆项（`ux2=0.0191667`、`ux3=0.0221667`、`uy3=−0.006`）+ 3D 刚体运动学 `u_s = u_m + θ_m × Δx` + 静力等效荷载对照；P-Delta `ux = 3/8.2`；校验错误（1-based / `NaN` → nonFinite / 冲突 / `beam+ndf=2`）与不支持路径（transient / eigen / DC → `unimplemented`）；快照往返/续算逐字节 + 旧快照兼容 + 畸形 `badArgs`；`35/35 checks` | `tests/js/m7_constraints.test.ts` | —（解析 / 刚体运动学 / 静力等效） |
 | [`imposed_motion.js`](imposed_motion.js) | **M7-10** · `imposedMotion`（规定节点位移时程 / 支座位移，静力 `LoadControl`）：轴向杆支座沉降（`u1=0.03`、`u2=0.015`、`N=−7.5`、`R=[+7.5,0,−7.5]`、`ΣR=0`、`disp==dispCommit`）；悬臂梁支座转动（`Trig` 刚体运动 `u2=[−0.1,0,0.01]`、内力/反力 0）/ 平动（`Path`）/ 转动沉降（`θ2=−0.005`、`M=600`、`V=60`）；P-Delta 顶节点规定位移（`R2x=0.164=8.2δ`、与等效荷载对照）；Steel01 `Path` 循环（与独立材料参考 `max|ΔN|=0.000e+0`、峰值 `|σ|=1.02`、屈服反向）；多 imposedMotion（固定+非固定 4 节点链 `u=[0.01..0.04]`）/ `Constant` 阶跃 / `Path` 首值 t=0；校验错误（1-based / `NaN` nonFinite / 约束冲突 / 约束共存 / 未知键）与不支持路径（`transient run(0)` / `DC` / `ArcLength` / `MinUnbal` / `eigen` / `modalDamping` / `responseSpectrum` → `unimplemented`）；快照往返/续算/旧快照/畸形/recorder+envelope；`34/34 checks` | `tests/js/m7_imposed_motion.test.ts` | —（解析 / 独立材料参考 / 静力等效） |
+| [`two_node_link.js`](two_node_link.js) | **M7-11** · `TwoNodeLink` 两节点连接单元（2D/3D，局部方向单轴材料槽位，`null` 不耦合）：2D 轴向/剪切/转动三槽解析（`bd=[0.00024,−0.00264,0.001]`、`bf=[0.24,−1.32,0.3]`）、45° `orientation` 解耦（`K00=K11=150, K01=−50`）、默认方向、`null` 槽位/平行单元/等效 `Truss` 逐位；3D 6 槽 + `vecxz`（`bf=[3,2,−1,0.6,0.5,−0.4]`）与缺省方向；Steel01 循环对等效 `Truss`（轴力序列 `1, 2, 2.05, 1.05, −0.95, −1.95, −0.95, 1.05, 2.15`）；LoadControl 7 算法 / DC 6 算法 / ArcLength / MinUnbalDispNorm、时程 Newmark（`max|u−cos(10t)|=1.003e-3`）、eigen、recorder/envelope；校验错误；快照往返/Steel01 中途恢复续算/畸形；`31/31 checks` | `tests/js/m7_two_node_link.test.ts` | —（OpenSees 3.8 golden `M7_two_node_link.json` 另由 Rust 测试对拍） |
 
 ## 运行
 
@@ -85,6 +86,7 @@ node examples/recorders_snapshot.js
 node examples/modal_damping.js
 node examples/constraints_equal_dof_rigid_link.js
 node examples/imposed_motion.js
+node examples/two_node_link.js
 ```
 
 ## 预期输出

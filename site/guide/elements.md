@@ -10,6 +10,7 @@
 | `ElasticBeamColumn2D` | `ndm=2, ndf=3` | 2D 线弹性 Euler–Bernoulli 梁柱 |
 | `ElasticBeamColumn3D` | `ndm=3, ndf=6` | 3D 线弹性梁柱（`Linear3D` 变换） |
 | `ZeroLengthSection` | `ndm=2, ndf=3` | 零长度截面单元（纤维截面本构） |
+| `TwoNodeLink` | `ndm=2, ndf=2\|3` · `ndm=3, ndf=6` | 两节点连接单元（零长度连接，按局部方向配单轴材料，槽位可 `null`） |
 | `DispBeamColumn2D` | `ndm=2, ndf=3` | 位移法纤维梁柱（沿杆长数值积分） |
 | `ForceBeamColumn2D` | `ndm=2, ndf=3` | 力法纤维梁柱（基于柔度的状态确定） |
 | `FourNodeQuad` | `ndm=2, ndf ≥ 2` | 2D 4 节点等参连续体（平面应力 / 平面应变） |
@@ -297,6 +298,33 @@ new Lobatto({ points: 5 });    // Gauss–Lobatto：points 2–5，默认 3
 积分在归一化坐标 `ξ ∈ [0, 1]` 上进行、权重满足 `Σ w = 1`；`points` 越界或非整数 → `badArgs`。
 
 ---
+
+## `TwoNodeLink` — 两节点连接单元
+
+```js
+import { TwoNodeLink, Elastic, Steel01 } from "fea.js";
+
+const link = m.addElement(new TwoNodeLink({
+  i: n1, j: n2,                       // 允许坐标重合（零长度连接）；i !== j
+  materials: [new Elastic({ E: 1000 }), new Elastic({ E: 500 }), new Steel01({ Fy: 2, E: 100, b: 0.05 })],
+  orientation: [0.6, 0.8],            // 可选：局部 x；缺省 j−i，重合 → [1,0] / [1,0,0]
+  // vecxz: [0, 0, 1],                // 仅 3D：缺省 [0,0,1]，与 x 平行 → badArgs；2D 不接受
+}));
+```
+
+| 选项 | 说明 |
+|---|---|
+| `i`, `j` | 两端 `Node` 句柄（`i !== j`，可坐标重合） |
+| `materials` | 槽位数组（长度 `1..=ndf`，至少一个非 `null`；`null`/`undefined` = 该方向不耦合）：2D 槽 0/1/2 = 局部 x 平动 / y 平动 / 转动（`ndf=3`）；3D 槽 0..2 = x/y/z 平动、3..5 = rx/ry/rz 转动 |
+| `orientation` | 可选，局部 x 向量（2D 2 分量 / 3D 3 分量，非零有限）；缺省 `j − i` 方向，节点重合回退 `[1,0]` / `[1,0,0]` |
+| `vecxz` | 可选，仅 3D（2D 传入 → `badArgs`）：缺省 `[0,0,1]`；局部 `y = normalize(vecxz × x)`、`z = x × y` |
+
+- 模型维度：2D `ndm=2, ndf=2|3`；3D `ndm=3, ndf=6`；其它 → `badArgs`。
+- 2D 局部 y 恒为局部 x 逆时针 90°（与 `orientation` 的 y 分量无关）。
+- 零长度连接语义：平动 `d_k = t_k·(u_j − u_i)`；3D 转动 `d_k = t_k·(θ_j − θ_i)`；2D 转动 `d_2 = rz_j − rz_i`；`q_k = σ_k(d_k)`；`K = Σ k_k b_k b_kᵀ`；i 端 `−q_k t_k`、j 端 `+q_k t_k`。
+- 查询：`force()` = `[f_i, f_j]`；`basicForce()` / `basicDeformation()` 长度 = 槽位数（空槽 0）；`axialForce()` 仅槽 0 有材料时可用；`stress()` / `strain()` / `sectionForce()` / `sectionDeformation()` 不支持（`unimplemented`）。
+- 单元零质量、无几何非线性；支持静力各积分器、时程、`eigen`、recorder 与 `toJSON()/fromJSON()` / `saveBinary()/loadBinary()` 快照。
+- 错误：`i === j`、空/全 `null`/超槽位、`orientation` 零/长度错、2D `vecxz`、`vecxz` 零/平行、未知键、非法材料 → `badArgs`；`orientation`/`vecxz` 含 `NaN`/±Infinity → `nonFinite`；失败不改状态。
 
 ## `ElementRef` — 单元查询
 

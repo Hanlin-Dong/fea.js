@@ -45,7 +45,7 @@ use wasm_bindgen::JsCast;
 use crate::convert::to_js_err;
 
 /// 内置单元 kind（不可被插件单元覆盖；与 facade `addElement` 分派列表一致）。
-const RESERVED_KINDS: [&str; 12] = [
+const RESERVED_KINDS: [&str; 13] = [
     "Truss",
     "ElasticBeamColumn2D",
     "ElasticBeamColumn3D",
@@ -58,6 +58,7 @@ const RESERVED_KINDS: [&str; 12] = [
     "ZeroLengthSection",
     "DispBeamColumn2D",
     "ForceBeamColumn2D",
+    "TwoNodeLink",
 ];
 
 struct Bridge {

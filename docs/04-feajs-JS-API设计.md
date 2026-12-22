@@ -97,7 +97,7 @@ s.setTrialStrain(0.002); s.stress(); s.tangent();
 | `DispBeamColumn2D` / `3D` | 同上 |
 | `ZeroLength` | `{ i, j, materials: [{ material, dir }] }` |
 | `ZeroLengthSection` | `{ i, j, section }` |
-| `TwoNodeLink` | `{ i, j, materials: [{ material, dir }] }` |
+| `TwoNodeLink` | `{ i, j, materials: Array<UniaxialMaterial \| null>, orientation?: number[], vecxz?: number[] }`（M7-11：2D 槽 0/1/2 = 轴向/剪切/转动、3D 槽 0..5 = x/y/z/rx/ry/rz；`null` 不耦合；`orientation` 缺省节点 `j−i`；3D `vecxz` 缺省 `[0,0,1]`；2D 拒绝 `vecxz`） |
 | `FourNodeQuad` / `Tri31` / `SSPquad` | `{ nodes: [n1..], material, thickness?, … }` |
 | `Brick` / `SSPbrick` | `{ nodes: [n1..n8], material }` |
 | `ShellMITC4` | `{ nodes: [n1..n4], section }` |

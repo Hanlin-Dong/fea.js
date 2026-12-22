@@ -20,7 +20,7 @@ use feajs_elements::{
     check_brick_geometry, check_quad_geometry, check_shell_geometry, check_ssp_brick_geometry,
     check_tri_geometry, Brick, DispBeamColumn2D, ElasticBeamColumn2D, ElasticBeamColumn3D,
     ElasticMembranePlateSection, ForceBeamColumn2D, FourNodeQuad, IntegrationRule, Linear3D,
-    ShellMitc4, SspBrick, SspQuad, Tri31, Truss, ZeroLengthSection,
+    ShellMitc4, SspBrick, SspQuad, Tri31, Truss, TwoNodeLink, ZeroLengthSection,
 };
 use feajs_numerics::SolverKind;
 
@@ -819,6 +819,56 @@ impl Session {
         }
         let tag = self.next_elem_tag;
         let el = ZeroLengthSection::new(tag, i, j, section)?;
+        self.domain.add_element(Box::new(el))?;
+        self.next_elem_tag += 1;
+        Ok(tag)
+    }
+
+    /// 添加 `TwoNodeLink` 两节点连接单元（M7-11；自动分配 tag）。
+    ///
+    /// `materials` 每项 `Some` 或 `None`（该方向不耦合）；`orientation` 局部 x 向量（`[ux, uy]` 或
+    /// `[ux, uy, uz]`；缺省取节点 `j − i` 方向，长度 0 时 `[1, 0]` / `[1, 0, 0]`）；
+    /// `vecxz` 仅 3D（默认 `[0, 0, 1]`；与局部 x 平行 → `badArgs`）。校验失败不改状态。
+    pub fn add_two_node_link(
+        &mut self,
+        i: Tag,
+        j: Tag,
+        materials: Vec<Option<Box<dyn UniaxialMaterial>>>,
+        orientation: Option<&[f64]>,
+        vecxz: Option<[f64; 3]>,
+    ) -> Result<Tag, FeaError> {
+        let (ndm, ndf) = (self.domain.ndm, self.domain.ndf);
+        let orient = match orientation {
+            None => None,
+            Some(v) => {
+                if v.len() != ndm {
+                    return Err(FeaError::bad_args(format!(
+                        "TwoNodeLink: orientation must have {ndm} components, got {}",
+                        v.len()
+                    )));
+                }
+                let mut o = [0.0f64; 3];
+                for (k, &x) in v.iter().enumerate() {
+                    o[k] = x;
+                }
+                Some(o)
+            }
+        };
+        let tag = self.next_elem_tag;
+        // 3D 缺省 orientation + vecxz：用节点坐标解析的 x 做平行校验（节点缺失由 Domain 报 NotFound）
+        if ndm == 3 && orient.is_none() && i != j {
+            if let (Some(ni), Some(nj), Some(vv)) =
+                (self.domain.nodes.get(&i), self.domain.nodes.get(&j), vecxz)
+            {
+                let n2 = vv[0] * vv[0] + vv[1] * vv[1] + vv[2] * vv[2];
+                if vv.iter().all(|c| c.is_finite()) && n2 > 0.0 {
+                    let x =
+                        feajs_elements::two_node_link::default_x(tag, &ni.coords, &nj.coords, 3)?;
+                    feajs_elements::two_node_link::axes_3d(tag, x, vv)?;
+                }
+            }
+        }
+        let el = TwoNodeLink::new(tag, i, j, ndm, ndf, materials, orient, vecxz)?;
         self.domain.add_element(Box::new(el))?;
         self.next_elem_tag += 1;
         Ok(tag)

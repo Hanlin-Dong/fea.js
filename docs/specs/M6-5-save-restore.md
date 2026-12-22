@@ -2,7 +2,7 @@
 
 > 状态：**完成**（2026-12-21）—— 已入库 `25c9c0e`（M6.5 save / restore）；独立审查报告 `docs/reviews/codex-independent-review-M6.5-2026-12-21.md`（结论：1 Blocker / 1 Major / 4 Minor / 1 Nit，修订后可通过）；**历史记录**：该轮审查修订当时列在工作树（未 `git add/commit`，待父代理提交），随后已提交入库 **`9898532`**（docs 回填 `a696016`），内容：B1 快照恢复阶段精确长度/索引校验（`fromJSON`/`loadBinary` 即报 `badArgs`）、M1 多积分点截面参数与 `sections[0]` 严格一致校验、m1 `Steel02.dir ∈ {-1,0,1}`、m2 `loadBinary` 归一化 `Uint8Array`/`ArrayBuffer`/`ArrayBufferView`、m3 未知 JSON 字段路径化拒绝、m4 文档回填、n1 多步续算测试加深。
 > 代码归属：`feajs-core`（`StateValue` + trait 默认 `snapshot/restore_state`）· `feajs-materials`（材料/截面状态）·
-> `feajs-elements`（12 单元状态）· `feajs-io`（自写 JSON 编解码 + 二进制帧）· `feajs-api::model_io`（registry 路由与 `Session` API）·
+> `feajs-elements`（13 单元状态）· `feajs-io`（自写 JSON 编解码 + 二进制帧）· `feajs-api::model_io`（registry 路由与 `Session` API）·
 > `feajs-wasm`（`Model.toJSON/fromJSON/saveBinary/loadBinary/node/element`）· `packages/fea.js`（facade + d.ts）。
 >
 > **M7-07 更新（2026-12-22）**：`recorders` / `envelopes` 从「明确不支持」移入**支持**——JSON 顶层与二进制 `Session` 记录保存
@@ -22,6 +22,12 @@
 > 按空列表兼容；恢复逐条走创建校验（节点存在 / `dof < ndf` / 重复 `(node, dof)` / 与约束从 dof 冲突 → `badArgs`；模型有主从约束 →
 > `unimplemented`；`series` 非法 → `badArgs`）；恢复不重放 `series(time)`（保留节点 `disp`/`dispCommit`，往返逐字节）。详见 §4.10 与
 > [`docs/specs/M7-10-imposed-motion.md`](M7-10-imposed-motion.md)。`uniformExcitation` 仍 `unimplemented`。
+>
+> **M7-11 更新（2026-12-22）**：内置单元由 12 种增至 **13 种**——新增 `TwoNodeLink`（两节点连接单元，2D/3D，按局部方向配单轴材料，槽位可 `null` 不耦合）：
+> JSON 元素条目 `{type:"TwoNodeLink", tag, i, j, materials:[材料快照|null], orientation:[…]|null, vecxz:[…]|null, state:{deformation,force,tangent}}`；
+> 二进制记录类型 `TwoNodeLink`（payload 同构）；旧快照不含该类型不受影响（`ELEMENT_TYPE_NAMES` 12→13，旧类型全部保留）；恢复走 `TwoNodeLink::new` 校验 +
+> 材料槽位逐项 `uniaxial_from_state` + `restore_state`（槽位数量/材料类型/空槽 `null` 严格一致，未知键/畸形 → `badArgs`）。详见 §4.11 与
+> [`docs/specs/M7-11-two-node-link.md`](M7-11-two-node-link.md)。
 >
 > **M7-08 更新（2026-12-22）**：会话启用 `modalDamping`（模态阻尼，`C = M Φ diag(2 ζ_i ω_i) Φᵀ M`）期间，`toJSON()` / `toBinary()` / `saveBinary()` 明确拒绝 → `unimplemented`（消息含 `modal damping`）；`clearModalDamping()` 后恢复；模态基（`Φ`/`ω`）不序列化、不新增快照字段（version 1 schema 不变）。
 > [`docs/specs/M7-07-recorders-snapshot.md`](M7-07-recorders-snapshot.md)。
@@ -159,7 +165,7 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 | 校验和不匹配（先于记录解析校验） | `io` | `binary snapshot: checksum mismatch …` |
 | 记录计数与实际不符 / 尾随字节 | `io`/`badArgs` | 记录截断或 `record_count`/末尾多余字节 |
 | 负载不是合法 JSON 或含非有限数 | `io` | `binary snapshot: record …` |
-| 未知 `type_name`（不在 `Node`/12 单元/`Diaphragm`/`EqualDof`/`RigidLink`/`ImposedMotion`/`PlainPattern`/`Session`） | `badArgs` | `unknown type_name "Xruss" … (supported: …)` |
+| 未知 `type_name`（不在 `Node`/13 单元/`Diaphragm`/`EqualDof`/`RigidLink`/`ImposedMotion`/`PlainPattern`/`Session`） | `badArgs` | `unknown type_name "Xruss" … (supported: …)` |
 | 缺 `Session` 记录 / 重复 `Session` / `Session.tag != 0` | `badArgs` | 明确消息 |
 | 重复节点/单元 tag、payload `type`/`tag` 与记录头不一致、`Diaphragm`/`EqualDof`/`RigidLink`/`ImposedMotion`/`PlainPattern` tag != 序号 | `badArgs` | 明确消息 |
 | 元素引用不存在的节点 / 荷载引用不存在节点 | `notFound` | `kind: "node"`, `tag` |
@@ -199,7 +205,7 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 
 `FiberSection2D` 的纤维数量/顺序/每根材料 `type` 必须与重建截面一致（来自元素参数里的 `patches`/`layers` 定义）；不一致 → `badArgs`。
 
-### 4.4 单元（12 种内置；`type` = `Element::type_name()`）
+### 4.4 单元（13 种内置；`type` = `Element::type_name()`）
 
 | `type` | 几何/参数键 | `state` 字段（trial；`c*` 为 committed） |
 |---|---|---|
@@ -209,6 +215,7 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 | `DispBeamColumn2D` | `tag`, `i`, `j`, `pdelta`, `rho`, `consistent`, `integration: {type:"Legendre"|"Lobatto", points}`, `sections: [FiberSection2D …]` | `points`, `weights`, `basicDeformation`, `basicForce`, `forceGlobal`, `tangentGlobal`, `sectionDeformations`, `sectionForces` + 同名 `c*` 副本 |
 | `ForceBeamColumn2D` | `tag`, `i`, `j`, `pdelta`, `rho`, `consistent`, `integration: {type, points}`, `sections: [FiberSection2D …]` | 与 `DispBeamColumn2D` 同套 `points`, `weights`, `basicDeformation`, `basicForce`, `forceGlobal`, `tangentGlobal`, `sectionDeformations`, `sectionForces` + `kB`, `cKb`（力法基本切线/收敛缓存）及同名 `c*` 副本 |
 | `ZeroLengthSection` | `tag`, `i`, `j`, `section: FiberSection2D`（或兼容截面） | `deformation`, `force`, `tangent`, `cDeformation`, `cForce`, `cTangent` |
+| `TwoNodeLink`（M7-11） | `tag`, `i`, `j`, `materials: [单轴材料快照 \| null]`（长度 = 槽位数 1..=ndf）, `orientation: [f64] \| null`, `vecxz: [f64;3] \| null` | `deformation`, `force`, `tangent`（各长度 = 槽位数） |
 | `FourNodeQuad` | `tag`, `nodes: [4]`, `thickness`, `form`, `materials: [ND × 4]` | `strain`, `stress`, `resisting` + `c*` |
 | `Tri31` | `tag`, `nodes: [3]`, `thickness`, `form`, `material: ND` | `strain`, `stress`, `resisting` + `c*` |
 | `SSPquad` | `tag`, `nodes: [4]`, `thickness`, `form`, `material: ND` | `strain`, `stress`, `resisting` + `c*` |
@@ -232,7 +239,7 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 
 ### 4.6 Registry 路由
 
-- **解码路由表**（`feajs-api::model_io`）：`UNIAXIAL_TYPE_NAMES`（8）· `ND_TYPE_NAMES`（`ElasticIsotropic`）· `SECTION_TYPE_NAMES`（`FiberSection2D`）· `ELEMENT_TYPE_NAMES`（12，见 §4.4；与 `Element::type_name()` 一致）· `SERIES_TYPE_NAMES`（`Linear`, `Constant`, `Path`, `Trig`）；记录类型另有 `Node`、`Diaphragm`、`EqualDof`（M7-09）、`RigidLink`（M7-09）、`ImposedMotion`（M7-10）、`PlainPattern`、`Session`。
+- **解码路由表**（`feajs-api::model_io`）：`UNIAXIAL_TYPE_NAMES`（8）· `ND_TYPE_NAMES`（`ElasticIsotropic`）· `SECTION_TYPE_NAMES`（`FiberSection2D`）· `ELEMENT_TYPE_NAMES`（13，见 §4.4；与 `Element::type_name()` 一致）· `SERIES_TYPE_NAMES`（`Linear`, `Constant`, `Path`, `Trig`）；记录类型另有 `Node`、`Diaphragm`、`EqualDof`（M7-09）、`RigidLink`（M7-09）、`ImposedMotion`（M7-10）、`PlainPattern`、`Session`。
 - **入口**：`uniaxial_from_state` / `nd_from_state` / `section_from_state` / `element_from_state`（`pub` 导出）；通过 `StateValue` 的 `type` 字段查表，命中后构造同参数实例并调用 `restore_state` 回填状态；子对象（材料/截面/纤维材料）同样按 `type` 校验一致。
 - **未知类型**：消息含未知 `type_name` 与支持名单（`unknown type_name "X" (supported: …)`）；插件/JS class 的自定义对象在**序列化**侧即失败（`unimplemented`），不会写出无法读回的记录。
 
@@ -283,6 +290,19 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 - **恢复校验**（`fromJSON` / `fromJsonValue` / `fromBinary` / `loadBinary` 阶段即失败，含路径 `imposedMotions[i]` / `imposedMotions[i].series`）：键白名单（`node`/`dof`/`series`）、缺字段、类型错（`dof` 非整数 / 负数 / 溢出 `usize`（wasm32 `2^32`）/ `>= ndf`）、未知 `series.type` / 缺字段 / 未知键 / `Path`·`Trig` 参数校验；语义校验逐条走创建期校验（节点存在、重复 `(node, dof)` → `badArgs`；该 dof 已被约束从 dof 占用 → `badArgs`；模型存在主从约束 → `unimplemented`）。恢复顺序 `diaphragms → equalDofs → rigidLinks → imposedMotions → patterns`。
 - **恢复不重放 `series(time)`**：节点 `disp`/`dispCommit` 按快照恢复（`restore_imposed_motion` 只做校验与登记），因此 t=0 初值（`Path` 首值 / `Constant` 常数）与 `setTime` 之后的快照均逐字节往返；中途快照 → 恢复 → 续算与连续运行 `toJSON()` 逐字节一致。
 - 详见 `docs/specs/M7-10-imposed-motion.md` §4。
+
+### 4.11 `TwoNodeLink` 两节点连接单元（M7-11 新增支持）
+
+| 对象 | 字段 | 说明 |
+|---|---|---|
+| `elements[k]`（JSON，`type:"TwoNodeLink"`）/ `TwoNodeLink` 记录（二进制） | `tag`, `i`, `j`, `materials`, `orientation`, `vecxz`, `state` | 两节点连接单元（2D `ndm=2, ndf=2\|3`；3D `ndm=3, ndf=6`）；`materials` 长度 = 槽位数（1..=ndf），元素为单轴材料快照或 `null`（不耦合）；`orientation` 为 `null`（缺省，按节点 `j−i` 或 `[1,0]`/`[1,0,0]`）或 `ndm` 个分量；`vecxz` 为 `null`（缺省 `[0,0,1]`）或 3 分量（2D 必须 `null`）；`state` 含 `deformation` / `force` / `tangent`（长度均 = 槽位数） |
+
+- **恢复校验**：元素键白名单 `type`/`tag`/`i`/`j`/`materials`/`orientation`/`vecxz`/`state`（未知键 → `badArgs`）；`(ndm, ndf)` 须为 `(2,2)`/`(2,3)`/`(3,6)`（否则 `badArgs`）；`materials` 必须为数组且槽位数与 `state` 数组长度一致、非空、至少一个非 `null`；非 `null` 槽位按 `uniaxial_from_state` 重建并校验材料类型与 `state` 键白名单（路径含 `TwoNodeLink material slot k`），`null` 槽位必须为 `null`；`orientation` 非 `null` 时长度 = `ndm`、有限、非零；`vecxz` 非 `null` 时长度 = 3、有限、非零且不与局部 x 平行；`i != j`；节点存在；最后 `restore_state` 写入 `deformation`/`force`/`tangent` 与材料状态。
+- **二进制记录**：`TwoNodeLink`（`tag` = 单元 tag；payload 与 JSON 条目同构）；按单元 tag 升序与其他内置单元混排。
+- **旧快照兼容**：旧 JSON / 二进制快照无 `TwoNodeLink` 记录时不受影响（`ELEMENT_TYPE_NAMES` 12→13，旧类型名全部保留）；既有模型 `toJSON()` / `saveBinary()` 逐位不变。
+- **续算**：Steel01 12 步循环第 4 步快照 → JSON / 二进制恢复 → 续 8 步与连续运行逐字节一致（`toJSON()` / `saveBinary()` / `basicForce()`）；`fromJSON(m.toJSON()).toJSON() === m.toJSON()`、`loadBinary(m.saveBinary()).toJSON() === m.toJSON()`、`loadBinary` 后 `saveBinary()` 字节一致。
+- **畸形**：`i == j`、`orientation` 零/长度错/非数、2D 带 `vecxz`、`vecxz` 零/平行/长度错、`materials` 缺失/空/全 `null`/槽位过多/非数组/非法材料类型、`state` 缺失/长度错/非数/未知键 → `badArgs`（JSON 与二进制均覆盖）。
+- 详见 `docs/specs/M7-11-two-node-link.md` §4。
 
 ## 5. API 签名
 

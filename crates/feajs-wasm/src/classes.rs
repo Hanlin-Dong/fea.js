@@ -262,6 +262,67 @@ impl Model {
         })
     }
 
+    /// `m.addTwoNodeLink(iNode, jNode, materials, orientation?, vecxz?) → ElementRef`（M7-11；
+    /// facade `addElement(new TwoNodeLink({...}))` 分派）。
+    ///
+    /// `materials`：数组（长度 1..=ndf；元素为单轴材料规格或 `null`/`undefined` 不耦合）+
+    /// 至少一个非空；`orientation`：`[ux, uy]`（2D）/ `[ux, uy, uz]`（3D）；`vecxz` 仅 3D
+    /// （`[vx, vy, vz]`；2D 传 `vecxz` → `badArgs`）。
+    #[wasm_bindgen(js_name = addTwoNodeLink)]
+    pub fn add_two_node_link_el(
+        &self,
+        i: &Node,
+        j: &Node,
+        materials: JsValue,
+        orientation: JsValue,
+        vecxz: JsValue,
+    ) -> Result<ElementRef, JsValue> {
+        let (ndm, ndf) = {
+            let b = self.inner.borrow();
+            (b.domain.ndm, b.domain.ndf)
+        };
+        let mats = parse_two_node_link_materials(&materials, ndf).map_err(to_js_err)?;
+        let orient = if orientation.is_null() || orientation.is_undefined() {
+            None
+        } else {
+            let v =
+                two_node_link_vec(&orientation, "TwoNodeLink orientation").map_err(to_js_err)?;
+            if v.len() != ndm {
+                return Err(to_js_err(FeaError::bad_args(format!(
+                    "TwoNodeLink: orientation must have {ndm} components, got {}",
+                    v.len()
+                ))));
+            }
+            Some(v)
+        };
+        let vec = if vecxz.is_null() || vecxz.is_undefined() {
+            None
+        } else {
+            if ndm != 3 {
+                return Err(to_js_err(FeaError::bad_args(
+                    "TwoNodeLink: vecxz is only valid for 3D models",
+                )));
+            }
+            let v = two_node_link_vec(&vecxz, "TwoNodeLink vecxz").map_err(to_js_err)?;
+            if v.len() != 3 {
+                return Err(to_js_err(FeaError::bad_args(format!(
+                    "TwoNodeLink: vecxz must have 3 components, got {}",
+                    v.len()
+                ))));
+            }
+            Some([v[0], v[1], v[2]])
+        };
+        let tag = self
+            .inner
+            .borrow_mut()
+            .add_two_node_link(i.tag, j.tag, mats, orient.as_deref(), vec)
+            .map_err(to_js_err)?;
+        Ok(ElementRef {
+            model: Rc::clone(&self.inner),
+            tag,
+        })
+    }
+
     /// `m.addElement({ kind: "<插件单元名>", nodes: [Node, Node], ...参数 })`（M6-03；facade
     /// `addElement` 仅对已注册 WASM 插件单元 kind 分派到本方法）。
     #[wasm_bindgen(js_name = "__addPluginElement")]
@@ -2068,6 +2129,72 @@ impl Steel02 {
 // ---------------------------------------------------------------------------
 // Truss
 // ---------------------------------------------------------------------------
+
+/// `TwoNodeLink` 向量参数（JS `Array` / `Float64Array`；非数组/非数 → `badArgs`；
+/// 非有限数保留给内核校验 → `nonFinite`）。
+fn two_node_link_vec(v: &JsValue, what: &str) -> Result<Vec<f64>, FeaError> {
+    if js_sys::Array::is_array(v) {
+        let mut out = Vec::new();
+        for x in js_sys::Array::from(v).iter() {
+            let f = x
+                .as_f64()
+                .ok_or_else(|| FeaError::bad_args(format!("{what}: must contain numbers")))?;
+            if !f.is_finite() {
+                return Err(FeaError::NonFinite(format!("{what}: {f}")));
+            }
+            out.push(f);
+        }
+        return Ok(out);
+    }
+    if let Some(arr) = v.dyn_ref::<js_sys::Float64Array>() {
+        let out = arr.to_vec();
+        for &f in &out {
+            if !f.is_finite() {
+                return Err(FeaError::NonFinite(format!("{what}: {f}")));
+            }
+        }
+        return Ok(out);
+    }
+    Err(FeaError::bad_args(format!(
+        "{what}: expected an array of numbers"
+    )))
+}
+
+/// `TwoNodeLink` 材料槽位数组：`Array`（长度 1..=ndf；`null`/`undefined` → 不耦合；其余
+/// 经 `MatSpec` 构造单轴材料）。未知/非法材料 → `badArgs`。
+fn parse_two_node_link_materials(
+    v: &JsValue,
+    ndf: usize,
+) -> Result<Vec<Option<Box<dyn UniaxialMaterial>>>, FeaError> {
+    if !js_sys::Array::is_array(v) {
+        return Err(FeaError::bad_args(
+            "TwoNodeLink: materials must be an array of uniaxial materials or null",
+        ));
+    }
+    let arr = js_sys::Array::from(v);
+    let n = arr.length() as usize;
+    if n == 0 {
+        return Err(FeaError::bad_args(
+            "TwoNodeLink: materials must not be empty",
+        ));
+    }
+    if n > ndf {
+        return Err(FeaError::bad_args(format!(
+            "TwoNodeLink: too many material slots ({n} > ndf {ndf})"
+        )));
+    }
+    let mut out = Vec::with_capacity(n);
+    for k in 0..n {
+        let item = arr.get(k as u32);
+        if item.is_null() || item.is_undefined() {
+            out.push(None);
+        } else {
+            let spec = MatSpec::from_js(&item)?;
+            out.push(Some(spec.build()?));
+        }
+    }
+    Ok(out)
+}
 
 /// 材料规格（从 JS 材料对象按 `kind` 读出；`build()` 生成内核材料）。
 ///

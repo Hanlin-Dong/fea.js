@@ -15,6 +15,7 @@
 // M7: `ArcLength` / `MinUnbalDispNorm` 静力积分器 + `Model.eigen()` 特征值/模态；M7-03: `BoucWen` / `Concrete04`；M7-06: `Model.responseSpectrum()` 反应谱分析。
 // M7-09: `Model.equalDOF(master, slave, dofs)`（1-based dofs）与 `Model.rigidLink("bar"|"beam", master, slave)` 约束。
 // M7-10: `Model.imposedMotion({ node, dof, series })`（规定节点位移时程 / 支座位移，静力 LoadControl；dof 1-based）。
+// M7-11: `TwoNodeLink` 两节点连接单元（2D/3D，按局部方向配单轴材料；materials 槽位可 null）。
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -128,6 +129,12 @@ class ForceBeamColumn2D {
     this.opts = opts; this.kind = "ForceBeamColumn2D";
   }
 }
+class TwoNodeLink {
+  constructor(opts) {
+    __checkSpecKeys("TwoNodeLink", opts, ["i", "j", "materials", "orientation", "vecxz"]);
+    this.opts = opts; this.kind = "TwoNodeLink";
+  }
+}
 // facade: m.addElement(spec) → 按 spec.kind 分派到 wasm addTruss / addBeam2D / addZeroLengthSection
 const __addTruss = Model_.prototype.addTruss;
 const __addBeam2D = Model_.prototype.addBeam2D;
@@ -141,6 +148,7 @@ const __addSSPquad = Model_.prototype.addSSPquad;
 const __addBrick = Model_.prototype.addBrick;
 const __addSSPbrick = Model_.prototype.addSSPbrick;
 const __addShellMITC4 = Model_.prototype.addShellMITC4;
+const __addTwoNodeLink = Model_.prototype.addTwoNodeLink;
 Model_.prototype.addElement = function (el) {
   const kind = el && el.kind;
   if (typeof kind === "string" && wasm.__feajsHasPluginElement(kind)) return this.__addPluginElement(el);
@@ -170,6 +178,23 @@ Model_.prototype.addElement = function (el) {
       throw ne;
     }
     return __addZLS.call(this, o.i, o.j, o.section);
+  }
+  if (kind === "TwoNodeLink") {
+    const o = el.opts || {};
+    if (!(o.i instanceof Node_) || !(o.j instanceof Node_)) {
+      const ne = new Error("TwoNodeLink: i and j must be Node handles");
+      ne.name = "FeaError";
+      ne.code = "badArgs";
+      throw ne;
+    }
+    return __addTwoNodeLink.call(
+      this,
+      o.i,
+      o.j,
+      o.materials === undefined ? null : o.materials,
+      o.orientation === undefined ? null : o.orientation,
+      o.vecxz === undefined ? null : o.vecxz,
+    );
   }
   if (kind === "DispBeamColumn2D") {
     const o = el.opts || {};
@@ -842,7 +867,7 @@ export const init = async () => {};
 export const Node = Node_;
 export const Model = Model_;
 export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Concrete04, BoucWen, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, ArcLength, MinUnbalDispNorm, Newmark, HHT, TRBDF2, GeneralizedAlpha, ExplicitDifference, Linear, NewtonRaphson, ModifiedNewton, NewtonLineSearch, Broyden, BFGS, KrylovNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version, registerUniaxialMaterial } = wasm;
-export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
+export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D, TwoNodeLink };
 `,
 );
 
@@ -861,7 +886,7 @@ export async function init(...args) {
 export const Node = Node_;
 export const Model = Model_;
 export const { Elastic, ElasticIsotropic, ElasticMembranePlateSection, Steel01, Steel02, ElasticPP, Concrete01, Concrete02, Concrete04, BoucWen, Truss, FourNodeQuad, Tri31, SSPquad, Brick, SSPbrick, ShellMITC4, Linear2D, PDelta2D, ElasticBeamColumn2D, Linear3D, ElasticBeamColumn3D, Legendre, Lobatto, LinearSeries, ConstantSeries, Path, Trig, LoadControl, DisplacementControl, ArcLength, MinUnbalDispNorm, Newmark, HHT, TRBDF2, GeneralizedAlpha, ExplicitDifference, Linear, NewtonRaphson, ModifiedNewton, NewtonLineSearch, Broyden, BFGS, KrylovNewton, Recorder, EnvelopeRecorder, PlainPattern, Analysis, ElementRef, version, registerUniaxialMaterial } = wasm;
-export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D };
+export { RectPatch, StraightLayer, CircPatch, FiberSection, ZeroLengthSection, DispBeamColumn2D, ForceBeamColumn2D, TwoNodeLink };
 `,
 );
 
@@ -936,7 +961,7 @@ export interface PluginElement {
 export declare class Model {
   constructor(opts: { ndm: number; ndf: number });
   addNode(tag: number, ...coords: number[]): Node;
-  addElement(el: Truss | ElasticBeamColumn2D | ElasticBeamColumn3D | ZeroLengthSection | DispBeamColumn2D | ForceBeamColumn2D | FourNodeQuad | Tri31 | SSPquad | Brick | SSPbrick | ShellMITC4 | PluginElement): ElementRef;
+  addElement(el: Truss | ElasticBeamColumn2D | ElasticBeamColumn3D | ZeroLengthSection | TwoNodeLink | DispBeamColumn2D | ForceBeamColumn2D | FourNodeQuad | Tri31 | SSPquad | Brick | SSPbrick | ShellMITC4 | PluginElement): ElementRef;
   addShellMITC4(el: ShellMITC4): ElementRef;
   rigidDiaphragm(opts: { direction: 1 | 2 | 3 | "x" | "y" | "z"; master: Node; nodes: Node[] }): void;
   /** 等自由度约束（M7-09）：从节点 slave 的 dofs（1-based 整数数组，非空、每项 1..=ndf）与主节点 master 的同号 dof 相等。静力（LoadControl 全算法 / MinUnbalDispNorm）可用；DisplacementControl / ArcLength / 时程 / eigen / modalDamping / responseSpectrum 遇约束 → FeaError("unimplemented")。错误：缺失/非 Node 句柄/非数组/空/非整数/越界 → FeaError("badArgs")；NaN/±Infinity → FeaError("nonFinite")；节点不存在/自约束/重复 dof/同一从 dof 重复约束 → FeaError("badArgs")。 */
@@ -1106,6 +1131,10 @@ export declare class FiberSection {
 export declare class ZeroLengthSection {
   constructor(opts: { i: Node; j: Node; section: FiberSection });
   readonly kind: "ZeroLengthSection";
+}
+export declare class TwoNodeLink {
+  constructor(opts: { i: Node; j: Node; materials: Array<UniaxialMaterialSpec | null>; orientation?: number[] | Float64Array; vecxz?: number[] | Float64Array });
+  readonly kind: "TwoNodeLink";
 }
 export declare class Legendre {
   constructor(opts?: { points?: number });
