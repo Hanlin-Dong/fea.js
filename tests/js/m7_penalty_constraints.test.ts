@@ -648,6 +648,28 @@ describe("M7-15 · 静力路径 / 回滚 / 校验 / 不支持路径", () => {
     ]) {
       refuseEq(opts, "badArgs", "");
     }
+    // M7-15 审查修订：非普通对象（自定义原型 / Date / RegExp / 类实例 / 原型链属性）→ badArgs
+    class ConstraintOpts {
+      method = "penalty";
+      alpha = 1e6;
+    }
+    for (const opts of [
+      new Date(),
+      /penalty/,
+      new ConstraintOpts(),
+      Object.create({ method: "penalty", alpha: 1e6 }),
+    ]) {
+      refuseEq(opts, "badArgs", "plain object");
+    }
+    // `Object.create(null)` 的自有字段仍接受
+    {
+      const c = chainOf(3);
+      const bare = Object.assign(Object.create(null), { method: "penalty", alpha: 1e8 });
+      c.m.equalDOF(c.nodes[1], c.nodes[2], [1], bare);
+      const v = JSON.parse(c.m.toJSON());
+      expect(v.equalDofs[0].method).toBe("penalty");
+      expect(v.equalDofs[0].alpha).toBe(1e8);
+    }
     for (const a of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
       refuseEq({ method: "penalty", alpha: a }, "nonFinite", "alpha");
     }

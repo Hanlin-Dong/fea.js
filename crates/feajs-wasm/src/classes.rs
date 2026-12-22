@@ -2722,8 +2722,37 @@ fn parse_constraint_opts(opts: Option<JsValue>, what: &str) -> Result<Constraint
     if v.is_undefined() || v.is_null() {
         return Ok(ConstraintMethod::Transformation);
     }
+    // M7-15 审查修订：仅接受普通对象（`Object.prototype` 或 `null` 原型）；拒绝 `Date`/`RegExp`/类实例/
+    // `Object.create({...})` 等带自定义原型的对象，避免原型链上的 `method`/`alpha` 被误读。
+    let is_plain = js_sys::Function::new_with_args(
+        "o",
+        "const p = Object.getPrototypeOf(o); return p === Object.prototype || p === null;",
+    )
+    .call1(&JsValue::UNDEFINED, &v)
+    .ok()
+    .and_then(|b| b.as_bool())
+    .unwrap_or(false);
+    if !is_plain {
+        return Err(FeaError::bad_args(format!(
+            "{what}: options must be a plain object (e.g. {{ method: \"penalty\", alpha: 1e8 }})"
+        )));
+    }
     check_opts_keys(&v, what, &["method", "alpha"])?;
-    let method_name = match get_prop(&v, "method") {
+    let own = |key: &str| -> Option<JsValue> {
+        // 仅读自有属性（普通对象 + 无原型污染）；`undefined` 视同未给（与 `get_prop` 风格一致）。
+        let got = js_sys::Function::new_with_args(
+            "o,k",
+            "return Object.prototype.hasOwnProperty.call(o,k) ? o[k] : undefined",
+        )
+        .call2(&JsValue::UNDEFINED, &v, &JsValue::from_str(key))
+        .ok()?;
+        if got.is_undefined() || got.is_null() {
+            None
+        } else {
+            Some(got)
+        }
+    };
+    let method_name = match own("method") {
         None => "transformation".to_string(),
         Some(mv) => mv.as_string().ok_or_else(|| {
             FeaError::bad_args(format!(
@@ -2733,7 +2762,7 @@ fn parse_constraint_opts(opts: Option<JsValue>, what: &str) -> Result<Constraint
     };
     match method_name.as_str() {
         "transformation" => {
-            if get_prop(&v, "alpha").is_some() {
+            if own("alpha").is_some() {
                 return Err(FeaError::bad_args(format!(
                     "{what}: alpha is only allowed with method \"penalty\""
                 )));
@@ -2741,7 +2770,7 @@ fn parse_constraint_opts(opts: Option<JsValue>, what: &str) -> Result<Constraint
             Ok(ConstraintMethod::Transformation)
         }
         "penalty" => {
-            let alpha = match get_prop(&v, "alpha") {
+            let alpha = match own("alpha") {
                 None => ConstraintMethod::DEFAULT_PENALTY_ALPHA,
                 Some(av) => {
                     let f = av.as_f64().ok_or_else(|| {

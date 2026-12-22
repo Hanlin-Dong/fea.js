@@ -25,9 +25,10 @@ pub struct Diaphragm {
 
 /// 约束求解方法（M7-15）：默认主从变换（M7-09）；`Penalty { alpha }` 为罚函数法。
 /// 同一模型中不可混用（全部 transform 或全部 penalty；`rigidDiaphragm` 仅 transform）。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum ConstraintMethod {
     /// 主从变换 `u_full = T·u_retained`（默认）。
+    #[default]
     Transformation,
     /// 罚函数法：每约束行 `g(u) = bᵀu`，罚能 `½·α·g²`，罚力 `f_pen = α·g·b`，
     /// 罚切线 `K_pen = α·b bᵀ`。

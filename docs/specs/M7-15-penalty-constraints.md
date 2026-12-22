@@ -1,6 +1,6 @@
 # M7-15 · Penalty 罚函数约束法（`equalDOF` / `rigidLink` 可选 `method: "penalty"` + `alpha`）
 
-> 里程碑：`docs/02` §M7 优先级 8 第三批（M7-15）· 日期 2026-12-22 · 状态：**已交付**。
+> 里程碑：`docs/02` §M7 优先级 8 第三批（M7-15）· 日期 2026-12-22 · 状态：**已交付**（提交 `6f01c64`；独立审查：通过 0 Blocker / 0 Major / 4 Minor / 2 Nit → 修订完成；报告 `docs/reviews/codex-independent-review-M7-15-2026-12-22.md`）。
 > 关联：`docs/specs/M7-09-constraints-equal-dof-rigid-link.md`（主从变换法默认路径）· `docs/specs/M7-10-imposed-motion.md`（与主从约束互斥）· `docs/specs/M6-5-save-restore.md`（快照 §4.9）· `docs/specs/M7-04-solvers.md`（算法支持矩阵）。
 
 ## 1. 目标与范围
@@ -86,7 +86,7 @@ rigidLink(type: "bar" | "beam", master: Node, slave: Node, opts?: ConstraintOpti
 - 罚内力：`f_pen = α · g · b`（对 slave dof 为 `+αg`，对主 dof / 杠杆项为 `−αg·b_i`）。
 - 罚切线：`K_pen = α · b bᵀ`（三元组叠加；对称半正定）。
 - 总残差 `R = f_int + f_pen − P`；`reactions()` 仍为全 dof `f_int − P`（含罚力贡献），故：
-  - 约束力 = `α·g`（slave 侧符号与变换法约束反力一致，数值 `O(1/α)` 收敛）；
+  - slave 罚内力 = `+α·g`；`reactions()` 中从 dof 反力 = `−α·g`（与变换法从 dof 约束反力同号，数值 `O(1/α)` 收敛）；
   - `ΣR = −ΣP`（整体平衡保持）；自由 dof 的 `R ≈ 0`（`≤ α·g` 量级）。
 
 ### 3.3 注入点
@@ -144,8 +144,8 @@ rigidLink(type: "bar" | "beam", master: Node, slave: Node, opts?: ConstraintOpti
 
 - Rust `crates/feajs-api/tests/m7_penalty_constraints.rs` **26 tests**：
   - equalDOF 1D（变换法对照、`α = 1e4/1e6/1e8` 误差 `∝ 1/α`、`α=1e8` 相对差 `2.50e-7 ≤ 1e-6`、约束力 `α·g`、平衡、缺省 alpha、主节点固定、链独立行）；
-  - equalDOF 2D 柱（全 dof 绑定 `max rel 2.00e-7`、`|g| ≤ 1e-6`、反力/平衡）、3D 双柱（`max rel 1.31e-8`）；
-  - rigidLink `bar` 2D（`max rel 1.31e-8`、转动自由、反力/平衡）、`beam` 2D 杠杆项（`max rel 2.32e-8`、`α·g_k` = 从节点外载、弯矩平衡）、`beam` 3D 刚体运动学（`max rel 9.44e-8`、6 约束、`α·g_k`、反力/平衡）、beam 链 == 单条累积偏移；
+  - equalDOF 2D 柱（全 dof 绑定 `max rel 4.628e-8`、`|g| = 6.615e-8`、反力/平衡）、3D 双柱（`max rel 1.308e-8`、`|g| = 5.0e-8`）；
+  - rigidLink `bar` 2D（`max rel 8.055e-9`、`|g| = 2.219e-8`、转动自由、反力/平衡）、`beam` 2D 杠杆项（`max rel 2.316e-8`、`α·g_k` = 从节点外载、弯矩平衡）、`beam` 3D 刚体运动学（`max rel 4.537e-8`、`|g| = 8.0e-8`、6 约束、`α·g_k`、反力/平衡）、beam 链 == 单条累积偏移；
   - `penalty_tangent_is_injected_in_system_matrix`；
   - `LoadControl` 全 7 算法一致（`≤1e-6`）、`MinUnbalDispNorm`（平衡 + 自适应步长）、`DisplacementControl`（解析对照）、`ArcLength`（解析对照）；
   - 失败步回滚逐字节；
@@ -157,12 +157,23 @@ rigidLink(type: "bar" | "beam", master: Node, slave: Node, opts?: ConstraintOpti
 
 ## 7. 实测数字与建议
 
+### 7.1 示例输出（`examples/penalty_constraints.js`；equalDOF 1D `k = 500`，`P = 30`）
+
 - equalDOF 1D（`k = 500`，`P = 30`）：变换法 `u2 = u3 = 1.2`、`R_slave = −30`；罚函数 `α=1e4` `|g| = 2.993e-3`、`α=1e6` `3.000e-5`、`α=1e8` `3.000e-7`；误差比 `e(1e4)/e(1e6) = 99.75`、`e(1e6)/e(1e8) = 100.10`；`α=1e8` 位移相对差 `2.50e-7`；`α·g` 与变换法约束反力一致；`ΣR = −30`、自由 dof 反力 ≈ 0；缺省 `alpha = 1e8` 与显式一致。
 - 2D 全 dof 绑定 `max rel = 2.00e-7`、`|g| = 5.0e-7`；3D 双柱 `max rel = 1.31e-8`、`|g| = 5.0e-8`；bar 2D `max rel = 1.31e-8`（`|rz2−rz4| > 1e-4` 转动自由）；beam 2D `max rel = 2.32e-8`、`|uy3−uy2| > 1e-3`、`α·g_k =` 从节点外载；beam 3D `max rel = 9.44e-8`。
 - 静力路径：`LoadControl Linear/NewtonRaphson/Broyden` 与变换法 `≤1e-6`；`DC`：`u2 = 0.4`、`t = 1/3`、`u3 = 0.4000001`、`ΣR = −10`；`ArcLength`：`t = 5.892556e-2`、`‖Δu‖₂ = 0.1`、`u2 = 1.2t`。
+
+### 7.2 Rust 测试输出（`crates/feajs-api/tests/m7_penalty_constraints.rs`；1D 链 `k = 25`，`P = 30`）
+
+- equalDOF 1D：`α = 1e4/1e6/1e8` → `|g| = 2.992519e-3 / 2.999925e-5 / 2.999999e-7`（相邻比值 `99.7531 / 100.1002`）；`α=1e8` 位移相对差 `2.497e-7 ≤ 1e-6`；`ΣR = −30`、`R_slave = −30`。
+- equalDOF 2D 柱 `max rel = 4.628e-8`、`max|g| = 6.615e-8`；3D 双柱 `1.308e-8` / `5.000e-8`；bar 2D `8.055e-9` / `2.219e-8`（`|rz2−rz4| = 0.15` 转动自由）；beam 2D `2.316e-8` / `5.000e-8`；beam 3D `4.537e-8` / `8.000e-8`；beam 链 `3.899e-8`。
+- 静力路径：DC 6 算法成功（`t = 0.333333333333`、`u2 = 0.4`、`u3 = 0.4000001`、`ΣR = −10`）；ArcLength 2 算法成功（`t = 5.892555773319e-2`、`|Δu| = 0.1`）；MinUnbal `t = 0.666666666667`、`iters = [3, 2]`、`u2 = 0.8`、`u3 = 0.8000002`、`ΣR = −20`。
+
+### 7.3 快照、体积与建议
+
 - 快照：`toJSON()` 中 `equalDofs: [{master:2, slave:3, dofs:[0], method:"penalty", alpha:1e8}]`；`fromJSON(toJSON)`、`saveBinary/loadBinary` 往返逐字节；中途 2 步快照恢复续 3 步 == 连续 5 步；变换法条目字节与 M7-09 一致（无 `method`/`alpha`）。
-- wasm：raw **1,429,479 B** / Node zlib gzip-9 **491,136 B**（较 M7-14 1,416,601 / 485,836 → **+12,878 / +5,300 B**；≤ ~6 KB 目标内；余量 **20,864 B ≈4.1%**；≤1,572,864 / ≤512,000 ✓；Node zlib gzip-9 与 `check:budget` 一致）。
-- 计数：Rust **653 passed / 0 failed / 2 ignored**（626 基线 + `m7_penalty_constraints.rs` 26 + `feajs-core` 单测 1）· vitest **44 files / 368 tests**（43·352 基线 + 16）· examples **42/42** · goldens 25（未改）· E2E 11（未改）。
+- wasm：raw **1,430,347 B** / Node zlib gzip-9 **491,552 B**（较 M7-14 1,416,601 / 485,836 → **+13,733 / +5,706 B**；≤ ~6 KB 目标内；余量 **20,448 B ≈4.0%**；≤1,572,864 / ≤512,000 ✓；Node zlib gzip-9 与 `check:budget` 一致）。
+- 计数：Rust **654 passed / 0 failed / 2 ignored**（626 基线 + `m7_penalty_constraints.rs` 27 + `feajs-core` 单测 1）· vitest **44 files / 368 tests**（43·352 基线 + 16）· examples **42/42** · goldens 25（未改）· E2E 11（未改）。
 - **`alpha` 建议**：缺省 `1e8` 适用于刚度 `O(1e2–1e6)` 的常规梁/桁架模型；误差量级 `‖u − u_T‖ / ‖u‖ ≈ C/α`（本测试 `α=1e8` 时 `2.5e-7`）；`α` 过大（`> 1e12·K`）会导致切线条件数恶化/病态，`α` 过小（`< 1e4·K`）约束误差可见；建议从 `1e6–1e8` 起试并用 `|g|`（约束残差）与平衡检查验证。不要混用变换法与罚函数法于同一模型（创建期已被拒绝）。
 
 **不改动**：默认 `Transformation` 时数值/快照/API 逐位不变；既有 626 Rust / 43·352 JS / 41 examples / 25 goldens 未改；无新依赖；未 `git add/commit/push/reset`；`docs/reviews/` 未改。

@@ -2162,3 +2162,22 @@ fn default_method_stays_transformation_and_is_exact() {
     assert!(p2.domain.has_penalty_constraints());
     assert!(p2.domain.has_constraints());
 }
+
+// M7-15 审查修订（Minor）：低层 `run_static_step_prescribed` 对纯 penalty 模型 + 非空 prescribed
+// 与 `run_newton_step_inner` 一致 → `unimplemented`（不静默误用）。
+#[test]
+fn low_level_prescribed_rejected_for_penalty_only_model() {
+    let mut m = tie_chain_1d(Some(1e8));
+    let ndof = m.domain.node_order().len() * m.domain.ndf;
+    let load = vec![0.0f64; ndof];
+    let mut pres = vec![None; ndof];
+    pres[0] = Some(0.01);
+    let e =
+        feajs_analysis::run_static_step_prescribed(&mut m.domain, &load, BG, &pres).unwrap_err();
+    assert_eq!(e.code(), "unimplemented", "{e}");
+    assert!(e.to_string().contains("penalty"), "{e}");
+    assert_eq!(
+        m.time, 0.0,
+        "rejected low-level step must not advance state"
+    );
+}

@@ -525,13 +525,15 @@ fn run_static_step_inner(
         return Err(FeaError::NonFinite("load vector".to_string()));
     }
     check_prescribed(prescribed, ndof)?;
+    // M7-15 审查修订：与 `run_newton_step_inner` 一致——任何约束（transform 或 penalty）存在时
+    // 低层入口都拒绝非空 prescribed（含纯 penalty 模型，不静默误用）。
+    if domain.has_constraints() && !prescribed.is_empty() {
+        return Err(FeaError::Unimplemented(
+            "imposedMotion with rigidDiaphragm/equalDOF/rigidLink/penalty constraints is not supported"
+                .to_string(),
+        ));
+    }
     if domain.has_transform_constraints() {
-        if !prescribed.is_empty() {
-            return Err(FeaError::Unimplemented(
-                "imposedMotion with rigidDiaphragm/equalDOF/rigidLink/penalty constraints is not supported"
-                    .to_string(),
-            ));
-        }
         return run_static_step_with_constraints(domain, load_vector, solver);
     }
 
