@@ -975,11 +975,16 @@ Model_.prototype.envelopeRecorder = function (opts) {
   }
   return __envelopeRecorderImpl.call(this, parsed.opts);
 };
-Recorder_.prototype.flushSink = function () {
-  const sink = __recorderSinks.get(this);
-  if (!sink) return;
-  __writeSink(sink.path, this);
-};
+Object.defineProperty(Recorder_.prototype, "flushSink", {
+  value: function () {
+    const sink = __recorderSinks.get(this);
+    if (!sink) return;
+    __writeSink(sink.path, this);
+  },
+  writable: true,
+  configurable: true,
+  enumerable: false,
+});
 const __analysisImpl = Model_.prototype.analysis;
 Model_.prototype.analysis = function (kind, opts) {
   const analysis = __analysisImpl.call(this, kind, opts);
@@ -1173,7 +1178,7 @@ export declare class Model {
   /** 记录器（M7-16 Node 入口支持 sink 落盘：创建时覆盖写初文件，每次 Analysis.run() 成功后同步覆盖写完整当前内容 == toCSV()；sink 不进入快照；浏览器入口含 sink → FeaError("badArgs")）。 */
   recorder(opts: RecorderOptions): Recorder;
   /** 包络记录器（不支持 sink：EnvelopeRecorder 无 CSV/text 导出，传 sink → FeaError("badArgs")）。 */
-  envelopeRecorder(opts: RecorderOptions): EnvelopeRecorder;
+  envelopeRecorder(opts: EnvelopeRecorderOptions): EnvelopeRecorder;
   reactions(): Float64Array;
   systemMatrix(): MatrixCOO;
   systemMatrix(opts: { binary: true }): ArrayBuffer;
@@ -1610,20 +1615,26 @@ export type ElementField =
   | "strain";
 /** recorder 文件 sink（M7-16，仅 Node 入口 dist/index.js；浏览器入口 dist/fea.js 对含 sink 的选项抛 FeaError("badArgs")）：字符串 = { path, format: "csv" }；path 非空字符串；format 缺省 "csv"，可选 "text"（本库 Recorder 仅导出 toCSV()，无独立 toText()，两者写入同一文本导出）。 */
 export type RecorderSink = string | { path: string; format?: "csv" | "text" };
+/** 标量/单元 recorder 基础选项（M3-04 / M3-06 / M7-07 / M7-12）：recorder 与 envelopeRecorder 共用；every = 采样间隔（正整数，默认 1；可选字段 null/undefined 视同缺省）。 */
+export type RecorderBaseOptions =
+  | { node: Node; dof: string | number; response?: "disp" | "vel" | "accel" | "reaction"; every?: number }
+  | { element: ElementRef; field: ElementField; component?: number; every?: number };
 /** m.recorder / m.envelopeRecorder 基础选项（M3-04 / M3-06 / M7-07 / M7-12 / M7-13）：节点标量响应、多节点向量响应（nodes × dofs，仅 recorder；envelopeRecorder 不支持）或单元字段分量；every = 采样间隔（正整数，默认 1；可选字段 null/undefined 视同缺省）。 */
 export type RecorderOptionsBase =
   | { node: Node; dof: string | number; response?: "disp" | "vel" | "accel" | "reaction"; every?: number }
   | { nodes: Node[]; dofs: Array<string | number>; response?: "disp" | "vel" | "accel" | "reaction"; every?: number }
   | { element: ElementRef; field: ElementField; component?: number; every?: number };
-/** m.recorder / m.envelopeRecorder 选项（含 M7-16 文件 sink；sink 仅 Node 入口且仅 recorder 支持，envelopeRecorder 传 sink → FeaError("badArgs")；sink 不进入 toJSON()/saveBinary() 快照）。 */
+/** m.recorder 选项（含 M7-16 文件 sink；sink 仅 Node 入口，浏览器入口含 sink → FeaError("badArgs")；sink 不进入 toJSON()/saveBinary() 快照）。 */
 export type RecorderOptions = RecorderOptionsBase & { sink?: RecorderSink };
+/** m.envelopeRecorder 选项（M7-16 审查修订）：不支持向量 recorder（nodes/dofs）与文件 sink（运行时均 → FeaError("badArgs")），故类型上排除。 */
+export type EnvelopeRecorderOptions = RecorderBaseOptions;
 export declare class Recorder {
   values(): Float64Array;
   times(): Float64Array;
   toCSV(): string;
   clear(): void;
-  /** 手动把当前完整内容（toCSV()）覆盖写回 sink 文件（仅 Node 入口；无 sink 时 no-op；写失败抛原始 Node 错误）。 */
-  flushSink(): void;
+  /** 手动把当前完整内容（toCSV()）覆盖写回 sink 文件（仅 Node 入口提供；浏览器入口为 undefined；无 sink 时 no-op；写失败抛原始 Node 错误）。 */
+  flushSink?(): void;
   readonly length: number;
   readonly width: number;
   readonly every: number;

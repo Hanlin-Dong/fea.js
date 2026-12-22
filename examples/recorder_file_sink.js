@@ -330,7 +330,8 @@ try {
       "d.ts declares RecorderSink / sink option / flushSink",
       dts.includes('export type RecorderSink = string | { path: string; format?: "csv" | "text" };') &&
         dts.includes("sink?: RecorderSink") &&
-        dts.includes("flushSink(): void;"),
+        dts.includes("flushSink?(): void;"),
+        dts.includes("export type EnvelopeRecorderOptions = RecorderBaseOptions;"),
     );
   }
 } finally {

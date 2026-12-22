@@ -6,6 +6,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   Analysis,
   ElasticBeamColumn2D,
@@ -326,6 +327,9 @@ describe("M7-16 · recorder 文件 sink：错误与失败语义", () => {
   it("invalid sink values throw FeaError(badArgs) and do not create a recorder", () => {
     const { m, n2 } = buildCantilever();
     const bad: any[] = [
+      "",
+      () => {},
+      Symbol("sink"),
       123,
       null,
       true,
@@ -511,7 +515,7 @@ describe("M7-16 · 快照、facade 兼容、浏览器入口与 d.ts", () => {
     expect(readText(p)).toBe(r.toCSV());
   });
 
-  it("browser entry intercepts sink statically and never imports node:fs; d.ts declares sink/flushSink", () => {
+  it("browser entry intercepts sink statically and never imports node:fs; d.ts declares sink/flushSink", async () => {
     const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
     const dist = path.join(here, "../../packages/fea.js/dist");
     const web = readFileSync(path.join(dist, "fea.js"), "utf8");
@@ -519,6 +523,19 @@ describe("M7-16 · 快照、facade 兼容、浏览器入口与 d.ts", () => {
     const dts = readFileSync(path.join(dist, "index.d.ts"), "utf8");
 
     expect(web).toContain("recorder sink is only available in the Node entry (fea.js/dist/index.js)");
+    // 审查修订：动态 import 浏览器入口（不 init wasm）并实际调用拦截，校验 name/code/message
+    const webMod: any = await import(pathToFileURL(path.join(dist, "fea.js")).href);
+    expect(typeof webMod.Model).toBe("function");
+    let werr: any = null;
+    try {
+      webMod.Model.prototype.recorder.call({}, { node: {}, dof: 1, sink: "x.csv" });
+    } catch (e) {
+      werr = e;
+    }
+    expect(werr).not.toBeNull();
+    expect(werr.name).toBe("FeaError");
+    expect(werr.code).toBe("badArgs");
+    expect(String(werr.message)).toContain("recorder sink is only available in the Node entry");
     expect(web).toContain("__webRejectSink");
     expect(web).not.toContain("node:fs");
     expect(web).not.toContain("writeFileSync");
@@ -530,7 +547,9 @@ describe("M7-16 · 快照、facade 兼容、浏览器入口与 d.ts", () => {
 
     expect(dts).toContain('export type RecorderSink = string | { path: string; format?: "csv" | "text" };');
     expect(dts).toContain("export type RecorderOptions = RecorderOptionsBase & { sink?: RecorderSink };");
-    expect(dts).toContain("flushSink(): void;");
+    expect(dts).toContain("flushSink?(): void;");
+    expect(dts).toContain("export type EnvelopeRecorderOptions = RecorderBaseOptions;");
+    expect(dts).toContain("envelopeRecorder(opts: EnvelopeRecorderOptions): EnvelopeRecorder;");
     // 既有 RecorderOptions 形态保持
     expect(dts).toContain('response?: "disp" | "vel" | "accel" | "reaction"; every?: number }');
     expect(dts).toContain("field: ElementField; component?: number; every?: number }");

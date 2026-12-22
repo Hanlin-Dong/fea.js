@@ -479,7 +479,7 @@ const kvals = new Float64Array(kbuf, 8, nnz);
 - 记录器挂在模型（Session）上，跨多次 `a.run` / 多个 Analysis 持续累积；`clear()` 只清历史并重置相位、不清挂载（`every` 保留）。
 - 记录器值来自节点/单元当前（已提交）状态，所以 `run` 之后再查询 `n.disp()` 与 `rDisp.values().at(-1)` 一致。
 - 二进制导出（M3-06）：`m.systemMatrix({ binary: true })` / `m.massMatrix({ binary: true })` → `ArrayBuffer`（COO little-endian：`u32 n | u32 nnz | f64 values[nnz] | u32 rows[nnz] | u32 cols[nnz]`，总长 `8 + 16·nnz`；`values` 偏移 8；无参/`{}`/`{ binary: false }` 仍返回 COO 对象）。`m.massMatrix` 二进制沿用非有限校验 → `nonFinite`。
-- 暂未提供：文件 sink（浏览器的「导出」即返回值，由调用方自行落盘）、快照压缩（可选后续）；多 dof / 多点记录已提供（`{nodes, dofs}` 向量 recorder，M7-13）。
+- 暂未提供：浏览器端文件下载/File System Access（文件 sink 已提供 Node 入口 `sink`，M7-16）、快照压缩（可选后续）；多 dof / 多点记录已提供（`{nodes, dofs}` 向量 recorder，M7-13）。
 
 ## 错误速查
 
@@ -602,7 +602,7 @@ res.iterations;   // 本步实际迭代次数（数组，长度 = steps）
 
 - `rigidDiaphragm` 在动力时程、`DisplacementControl` 与 `ArcLength` 中支持（现返回 `unimplemented`）；一般 MPC / 多个主节点 / 隔板质量
 - 壳的几何非线性（`ShellNLDKGQ` 类）、多层壳、壳质量/阻尼；`ElasticMembranePlateSection` 的 `rho`
-- `recorder` 更多类型：文件 sink（写盘由调用方处理）；多 dof / 多点向量记录（`{nodes, dofs}`）、单元字段/分量（轴力/基本力/截面力/应力/应变等）、采样定时器（`every`）与快照保留历史已提供
+- `recorder` 更多类型：文件 sink 已提供（Node 入口 `sink`，M7-16）；多 dof / 多点向量记录（`{nodes, dofs}`）、单元字段/分量（轴力/基本力/截面力/应力/应变等）、采样定时器（`every`）与快照保留历史已提供
 - 矩阵导出的其它稀疏格式（CSR / dense）
 - `numberer: "rcm"` 真正重编号 → **暂缓**（现在固定按 tag 升序 = plain）
 - `constraints` 选项（`plain` 之外）→ 以后

@@ -1,7 +1,7 @@
 # M7-16 · recorder 文件 sink（Node 入口 `sink` 选项：CSV/text 落盘）
 
 > 对应 `docs/02-feajs-开发计划.md` §M7 优先级 4 余项第三批（recorder「文件 sink」）；里程碑报告见
-> [`docs/MILESTONE-M7.md`](../MILESTONE-M7.md) §1o；前序契约见
+> [`docs/MILESTONE-M7.md`](../MILESTONE-M7.md) §1o；状态：**已交付**（提交 `849923c`（独立审查：通过 0 Blocker / 0 Major / 4 Minor / 3 Nit → 修订完成；报告 `docs/reviews/codex-independent-review-M7-16-2026-12-22.md`））。前序契约见
 > [`docs/specs/M7-07-recorders-snapshot.md`](M7-07-recorders-snapshot.md)（recorder 字段/快照）、
 > [`docs/specs/M7-12-recorder-sampling.md`](M7-12-recorder-sampling.md)（采样定时器 `every`）与
 > [`docs/specs/M7-13-vector-recorder.md`](M7-13-vector-recorder.md)（向量 recorder / `toCSV` 多列）。
@@ -92,7 +92,7 @@ m.recorder({ element, field, component?, every?, sink: { path: "out/rec.txt", fo
 
 ### 2.6 与 `Analysis` / `Model` 的绑定
 
-- 使用两个 WeakMap：`analysis → model`（在 `Model.prototype.analysis` 包装中登记）、`model → sink 条目列表`；
+- 使用三个 WeakMap：`analysis → model`（在 `Model.prototype.analysis` 包装中登记）、`model → sink 条目列表`、`recorder → sink 条目`（供 `flushSink()`）；
   `Recorder → sink 条目`（供 `flushSink`）。不向 wasm 对象添加可见属性/不污染 `Object.keys`。
 - 包装不改变 `Model` / `Analysis` / `Recorder` 的构造器与原型链：`instanceof`、`Object.getPrototypeOf`、`toCSV()/values()/times()/width/every/stepsSinceRecord/clear()` 均原样。
 - 无其它 `run` 入口：wasm 仅导出 `Analysis.run`（`#[wasm_bindgen(js_name = run)]`），无 `Model.runStatic` 等。
@@ -205,3 +205,15 @@ export declare class Recorder {
 - `clear()` 不写文件；`flushSink()` 无 sink 为 no-op。
 - `sink` 不进入 `toJSON()`/`saveBinary()` 快照；恢复的模型无 sink。
 - 无新依赖、无 Rust/wasm 源码改动、无新 golden；clean-room（未参考/复制上游源码）。
+
+## 独立审查与修订（2026-12-22）
+
+- 独立 codex 审查（基线 `849923c`，`PRE/POST 849923c dirty=0`）：**通过 0 Blocker / 0 Major / 4 Minor / 3 Nit**；报告 `docs/reviews/codex-independent-review-M7-16-2026-12-22.md`。
+- Minor 1（`format:"text"` 无独立 `toText()`）：「text」写入内容与 `toCSV()` 相同（本库 Recorder 仅导出 `toCSV()`）；已在 spec/类型注释/文档写明，维持契约。
+- Minor 2（d.ts 过宽）：新增 `RecorderBaseOptions` 与 `EnvelopeRecorderOptions = RecorderBaseOptions`（envelope 类型上排除向量与 sink），`envelopeRecorder(opts: EnvelopeRecorderOptions)`；`Recorder.flushSink?()` 改为可选（浏览器入口 undefined）。
+- Minor 3（旧文案）：`guide/getting-started.md`、`guide/api-analysis.md`、`docs/00` §3w、`MILESTONE-M7.md` M7-12/M7-13 历史说明统一为「文件 sink 已于 M7-16 交付（Node 入口）；剩余仅快照压缩可选；浏览器端下载未提供」。
+- Minor 4（数字）：`MILESTONE-M7.md` raw 余量 143,385 → **142,517 B**；wasm 类数 51 → **52**（`MILESTONE-M7.md`、`docs/00`）；本 spec「两个 WeakMap」→ 三个。
+- Nit 1：状态回填 `849923c` + 审查结论。
+- Nit 2：JS 测试补 `sink: ""`、函数、Symbol 非法输入；浏览器入口新增**动态 import（不 init）+ 实际调用拦截**断言 `FeaError/badArgs` 与消息。
+- Nit 3：`flushSink` 改为 `Object.defineProperty(..., enumerable:false)`（与 wasm-bindgen 原型方法一致）。
+- 修订后复验（父代理）：`cargo test --workspace` **654 passed / 0 failed / 2 ignored** · `pnpm test` **45 files / 385 tests** · examples **43/43**（`recorder_file_sink.js` 34/34）· wasm raw 1,430,347 B / Node zlib gzip-9 491,552 B（不变；余量 20,448 B ≈4.0%）· `pnpm docs:build` ✓ · E2E **11 passed** · site grep 空。
