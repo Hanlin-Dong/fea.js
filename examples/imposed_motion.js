@@ -6,7 +6,7 @@
 // 1) 轴向杆支座沉降：两杆串联（k=500），固定端 δ(t)=0.01·t（LinearSeries）→ u2=δ/2、N=−250δ、反力平衡。
 // 2) 悬臂梁支座转动（Trig）/ 平动（Path）刚体运动；梁转动沉降（Path）θ2=−θ/2、M=3EIθ/L、V=3EIθ/L²。
 // 3) P-Delta：顶节点规定位移 δ=0.02 + 轴压 80 → R2x = (3EI/H³ + N/H)·δ = 8.2·δ，与静力等效荷载对照。
-// 4) Steel01 Path 循环：单杆 ±0.008 三角循环（1.5× 屈服应变），与独立 Steel01 参考逐点一致；卸载/反向/屈服。
+// 4) Steel01 Path 循环：单杆 ±0.008 三角循环（2× 屈服应变），与独立 Steel01 参考逐点一致；卸载/反向/屈服。
 // 5) 多 imposedMotion：4 节点链两固定支座/一固定+一非固定、Constant 阶跃、Path 首值 t=0 语义。
 // 6) 校验错误（1-based dof / NaN nonFinite / 重复 / 冲突 / 约束共存）与不支持路径（transient / eigen / DC / ArcLength → unimplemented）。
 // 7) 快照：toJSON/fromJSON 逐字节、saveBinary/loadBinary 往返、多步中途恢复续算、旧快照兼容、畸形 badArgs；recorder 记录。

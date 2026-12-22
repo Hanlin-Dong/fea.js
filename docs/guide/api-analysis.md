@@ -583,4 +583,4 @@ res.iterations;   // 本步实际迭代次数（数组，长度 = steps）
 - `constraints` 选项（`plain` 之外）→ 以后
 - 弧长法进阶：自适应 `Δs`、荷载-位移组合约束（`alpha`）、线搜索；`ArcLength` 与 `rigidDiaphragm` 组合；`ArcLength` 与四种新收敛算法组合（现明确 `badArgs`，仅 `NewtonRaphson` / `ModifiedNewton`）
 - 模态分析进阶：稀疏 Lanczos / 大模型特征值、`rigidDiaphragm` 投影（`responseSpectrum` 与 `modalDamping` 已提供，见上）
-- M7 其余 backlog：更多材料（`HystereticSM` / `SteelDRC(V)` / `Pinching4` / `ReinforcingSteel`）、`Accelerator` 独立对象与更多收敛算法、更多约束类型（`equalDOF` / `rigidLink` / `imposedMotion`）、更多单元（`ZeroLengthContact*` / `Joint2D/3D` / `MVLEM` / `Corotational` / `TwoNodeLink` 更多方向）
+- M7 其余 backlog：更多材料（`HystereticSM` / `SteelDRC(V)` / `Pinching4` / `ReinforcingSteel`）、`Accelerator` 独立对象与更多收敛算法、剩余约束（`Penalty`/`Lagrange`）、更多单元（`ZeroLengthContact*` / `Joint2D/3D` / `MVLEM` / `Corotational` / `TwoNodeLink` 更多方向）

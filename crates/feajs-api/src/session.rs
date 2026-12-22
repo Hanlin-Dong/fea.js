@@ -1463,6 +1463,32 @@ impl Session {
             validate_nonlinear_algorithm(algorithm, "LoadControl")?;
         }
         let has_imposed = !self.imposed_motions.is_empty();
+        // M7-10 审查修订：公开 `Session.imposed_motions` 可直接注入（绕过创建校验）→
+        // 求解前重新校验节点存在 / dof 范围 / 重复 (node,dof)，畸形条目 `badArgs` 而非 panic/静默覆盖。
+        if has_imposed {
+            let mut seen: Vec<(Tag, usize)> = Vec::with_capacity(self.imposed_motions.len());
+            for im in &self.imposed_motions {
+                if !self.domain.nodes.contains_key(&im.node) {
+                    return Err(FeaError::bad_args(format!(
+                        "imposedMotion: node {} does not exist",
+                        im.node
+                    )));
+                }
+                if im.dof >= self.domain.ndf {
+                    return Err(FeaError::bad_args(format!(
+                        "imposedMotion: dof index {} (0-based) out of range for ndf={}",
+                        im.dof, self.domain.ndf
+                    )));
+                }
+                if seen.contains(&(im.node, im.dof)) {
+                    return Err(FeaError::bad_args(format!(
+                        "imposedMotion: duplicate prescribed dof (node {}, dof {})",
+                        im.node, im.dof
+                    )));
+                }
+                seen.push((im.node, im.dof));
+            }
+        }
         let res = (|| -> Result<(), FeaError> {
             for _ in 0..steps {
                 let t_new = self.time + step_size;
@@ -1481,10 +1507,18 @@ impl Session {
                                 im.node, im.dof
                             )));
                         }
-                        let pos = order
-                            .iter()
-                            .position(|&t| t == im.node)
-                            .expect("imposedMotion node exists");
+                        let pos = order.iter().position(|&t| t == im.node).ok_or_else(|| {
+                            FeaError::bad_args(format!(
+                                "imposedMotion: node {} does not exist",
+                                im.node
+                            ))
+                        })?;
+                        if im.dof >= ndf {
+                            return Err(FeaError::bad_args(format!(
+                                "imposedMotion: dof index {} (0-based) out of range for ndf={ndf}",
+                                im.dof
+                            )));
+                        }
                         pres[pos * ndf + im.dof] = Some(v);
                     }
                     pres

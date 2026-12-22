@@ -16,7 +16,7 @@
 
 use feajs_api::{
     Algorithm, Constant, ExplicitDifference, GeneralizedAlpha, GeneralizedAlphaOptions, Hht,
-    Integrator, Linear, Newmark, Path, ResponseSpectrumOptions, Session, TimeSeries,
+    ImposedMotion, Integrator, Linear, Newmark, Path, ResponseSpectrumOptions, Session, TimeSeries,
     TransientIntegrator, Trbdf2, Trig,
 };
 use feajs_core::{FeaError, UniaxialMaterial};
@@ -512,6 +512,27 @@ fn pdelta_column_with_prescribed_tip_displacement_matches_analytic() {
     let d3 = ms.node_disp(2).unwrap();
     assert_close(d3[0], 0.06, 1e-11, "ux2(3)");
     assert_close(ms.reactions()[3], 8.2 * 0.06, 1e-9, "R2x(3)");
+
+    // 审查修订（Nit）：P-Delta + imposedMotion 对全部 7 种 LoadControl 算法一致
+    for (name, alg) in all_algorithms() {
+        let mut ma = build();
+        ma.imposed_motion(2, 0, Box::new(Linear::new(0.02)))
+            .unwrap();
+        let ra = ma.run_static_with(BG, 1, 1.0, alg).unwrap();
+        let da = ma.node_disp(2).unwrap();
+        assert_close(da[0], 0.02, 1e-10, &format!("{name}: ux2"));
+        assert_close(
+            da[1],
+            -80.0 * 100.0 / 300000.0,
+            1e-9,
+            &format!("{name}: uy2"),
+        );
+        let rra = ma.reactions();
+        assert_close(rra[3], 0.164, 1e-8, &format!("{name}: R2x"));
+        assert_close(rra[0], -0.164, 1e-8, &format!("{name}: R1x"));
+        assert_close(rra[1], 80.0, 1e-8, &format!("{name}: R1y"));
+        assert_eq!(ra.steps, 1);
+    }
 }
 
 #[test]
@@ -747,6 +768,20 @@ fn steel01_two_bar_chain_with_free_node_cyclic_support_motion() {
                 max_iter: 30,
                 eta: 0.5,
                 min_alpha: 1e-4,
+            },
+        ),
+        (
+            "Broyden",
+            Algorithm::Broyden {
+                tol: 1e-10,
+                max_iter: 60,
+            },
+        ),
+        (
+            "BFGS",
+            Algorithm::BFGS {
+                tol: 1e-10,
+                max_iter: 60,
             },
         ),
     ] {
@@ -1686,4 +1721,55 @@ fn custom_series_snapshot_and_nonfinite_step_value_errors() {
     assert_eq!(s.reactions(), before_r, "failed step rolls back reactions");
     // 之后续跑一步（仍非有限）同样失败；node 位移/时间不变
     assert_eq!(s.imposed_motion_count(), 1);
+}
+
+// M7-10 审查修订（Major）：公开 `Session.imposed_motions` 直接注入（node 不存在 / dof 越界 / 重复）→
+// 求解前重新校验，`badArgs` 而非 panic 或静默覆盖；状态不推进。
+#[test]
+fn direct_session_imposed_motions_injection_is_rejected_without_panic() {
+    // node 不存在
+    let mut s = chain(2);
+    s.fix_node(1, &[0]).unwrap();
+    s.imposed_motions.push(ImposedMotion {
+        node: 999,
+        dof: 0,
+        series: Box::new(Linear::new(0.01)),
+    });
+    let e = err_of(s.run_static_with(BG, 1, 1.0, newton()));
+    assert_eq!(e.code(), "badArgs", "{e}");
+    assert!(e.to_string().contains("does not exist"), "{e}");
+    assert_eq!(s.time, 0.0);
+
+    // dof 越界（ndf = 1，dof = 7）
+    let mut s = chain(2);
+    s.fix_node(1, &[0]).unwrap();
+    s.imposed_motions.push(ImposedMotion {
+        node: 1,
+        dof: 7,
+        series: Box::new(Linear::new(0.01)),
+    });
+    let e = err_of(s.run_static_with(BG, 1, 1.0, newton()));
+    assert_eq!(e.code(), "badArgs", "{e}");
+    assert!(e.to_string().contains("out of range"), "{e}");
+    assert_eq!(s.time, 0.0);
+
+    // 重复 (node, dof) → badArgs（不再静默以后者覆盖前者）
+    let mut s = chain(2);
+    s.fix_node(1, &[0]).unwrap();
+    s.imposed_motions.push(ImposedMotion {
+        node: 1,
+        dof: 0,
+        series: Box::new(Linear::new(0.01)),
+    });
+    s.imposed_motions.push(ImposedMotion {
+        node: 1,
+        dof: 0,
+        series: Box::new(Linear::new(0.05)),
+    });
+    let e = err_of(s.run_static_with(BG, 1, 1.0, newton()));
+    assert_eq!(e.code(), "badArgs", "{e}");
+    assert!(e.to_string().contains("duplicate"), "{e}");
+    assert_eq!(s.time, 0.0, "rejected run must not advance time");
+    assert_eq!(s.node_disp(1).unwrap()[0], 0.0);
+    assert_eq!(s.node_disp(2).unwrap()[0], 0.0);
 }

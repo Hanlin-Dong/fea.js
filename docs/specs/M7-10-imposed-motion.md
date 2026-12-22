@@ -1,6 +1,6 @@
 # M7-10 · `imposedMotion`（规定节点位移时程 / 支座位移，静力）
 
-> 里程碑：`docs/02-feajs-开发计划.md` §M7 优先级 8 第二批 · 状态：**完成**（clean-room，无新外部依赖；提交占位「父代理验收后提交」）· 日期：2026-12-22
+> 里程碑：`docs/02-feajs-开发计划.md` §M7 优先级 8 第二批 · 状态：**完成**（clean-room，无新外部依赖；提交 `0b5d2ce`（独立审查：不通过 0 Blocker / 1 Major / 4 Minor / 3 Nit → 审查修订完成；报告 `docs/reviews/codex-independent-review-M7-10-2026-12-22.md`））· 日期：2026-12-22
 > 代码：`crates/feajs-analysis/src/static_analysis.rs`（`free_dof_map_prescribed` / `write_prescribed` / `run_static_step_prescribed` / `run_newton_step_prescribed`）· `crates/feajs-api/src/session.rs`（`ImposedMotion` / `imposed_motion` / `restore_imposed_motion` / `imposed_motion_count` / 约束互斥与路径拒绝 / `run_static_with_into` 规定位移注入）· `crates/feajs-api/src/model_io.rs`（快照）· `crates/feajs-wasm/src/classes.rs`（`Model.imposedMotion`）· `packages/fea.js/scripts/build.mjs`（d.ts）
 > 测试：`crates/feajs-api/tests/m7_imposed_motion.rs`（20）· `tests/js/m7_imposed_motion.test.ts`（16）· 示例 `examples/imposed_motion.js`（34/34 checks）
 
@@ -10,7 +10,7 @@
 
 - Rust：`Session::imposed_motion(node: Tag, dof: usize /* 0-based */, series: Box<dyn TimeSeries>)` + `Session::imposed_motion_count()`；
 - JS：`m.imposedMotion({ node, dof, series })`（`node` = `Node` 句柄；`dof` **1-based** 整数 `1..=ndf`；`series` = `LinearSeries` / `ConstantSeries` / `Path` / `Trig`，复用 `uniformExcitation` 的 `series_from_js` 解析）+ `index.d.ts`；
-- 支持：静力 `LoadControl` + 全部 7 种算法（`Linear` / `NewtonRaphson` / `ModifiedNewton` / `NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton`）；M6.5 快照（JSON + 二进制）、recorder / envelopeRecorder；
+- 支持：静力 `LoadControl` + 全部 7 种算法（`Linear` / `NewtonRaphson` / `ModifiedNewton` / `NewtonLineSearch` / `Broyden` / `BFGS` / `KrylovNewton`）；**注意 `Linear` 只做一次切线步**（仅对线性问题精确；`Linear` 与迭代算法的等价对照适用于线性/规定位移直接确定的情形，材料/几何非线性且存在自由节点未知位移时必须用迭代算法）；M6.5 快照（JSON + 二进制）、recorder / envelopeRecorder；
 - **不支持**（统一 `unimplemented`，消息含 `imposedMotion`，`run(0)` 也校验、入口前置不改状态）：`DisplacementControl`、`ArcLength`、`MinUnbalDispNorm`、全部时程积分器（`Newmark` / `HHT` / `TRBDF2` / `GeneralizedAlpha` / `ExplicitDifference`）、`eigen`、`modalDamping`、`responseSpectrum`；
 - 与主从约束（`rigidDiaphragm` / `equalDOF` / `rigidLink`）**互斥**：模型已有主从约束时创建 imposedMotion → `unimplemented`；模型已有 imposedMotion 时创建主从约束 → `unimplemented`；imposedMotion 的 dof 本身是某条约束的从 dof → `badArgs`（消息含 `already constrained`）；
 - 不改无 imposedMotion 时的既有行为（527 Rust / 38 files·285 vitest / 36 examples / 23 goldens 全过、数值逐位不变）；既有 golden 不改。
@@ -143,13 +143,13 @@ m.imposedMotion({ node: Node; dof: number; series: LinearSeries | ConstantSeries
 
 ## 6. 测试与数字（实测）
 
-- Rust `m7_imposed_motion.rs` **20 tests** + JS `m7_imposed_motion.test.ts` **16 tests** + 示例 **34/34 checks**；
+- Rust `m7_imposed_motion.rs` **21 tests** + JS `m7_imposed_motion.test.ts` **16 tests** + 示例 **34/34 checks**；
 - 轴向杆支座沉降（两杆串联 `k=500`，节点 1 固定 + `LinearSeries(factor=0.01)`，3 步）：`u1 = 0.01t`、`u2 = 0.005t`、`N = −250δ`（t=3：`−7.5`）、`R = [+7.5, 0, −7.5]`、`ΣR = 0`；`disp == dispCommit = series(t)`；两端固定单杆无自由 dof：`N = −500δ`、`R = [+10, −10]`（δ=0.02）；非固定 dof 规定（单杆节点 2 自由但规定 0.03）：`N = +15`、`R = [−15, +15]`；
 - 7 种 `LoadControl` 算法（最大差 ≤ `1e-10`）；
 - 悬臂梁支座转动（`Trig` period=4, factor=0.01）：刚体转动 `u2 = [−θH, 0, θ]`（t=1：`[−0.1, 0, 0.01]`）、内力/反力 0；`Path` 平动刚体运动 `u2 = [0.02, 0, 0]`；`Trig` 窗口外为 0（t=3,4 → 0）；
 - 梁转动沉降（竖向梁 `EI=200000, L=10`，两端平动固定、节点 2 转动自由，`Path` θ=0.01）：`θ2 = −θ/2 = −0.005`、`R = [−60, 0, 600, 60, 0, 0]`（`M = 3EIθ/L = 600`、`V = 3EIθ/L² = 60`）、`ΣFx = ΣFy = ΣMz(0) = 0`；梁轴向沉降 δ=0.001：`R1y = +0.8`、`R2y = −0.8`；同节点 `ux + rz` 两 dof 叠加与单独施加逐分量一致；
 - P-Delta（柱 `H=100, A=10, E=30000, I=100`，轴压 80，顶节点规定 `ux=0.02`）：`uy2 = −0.0266667`、`R2x = 8.2·0.02 = 0.164`、`R1x = −0.164`、`R1y = +80`、`R2y = 0`，与静力等效侧向荷载 `Fx = 0.164` 的位移对照一致（≤`1e-8`）；多步 3 步 `R2x = 8.2·0.06`；
-- Steel01 单杆循环（`Fy=1, E=1000, b=0.02`，A=1，`Path` 三角循环 ±0.008 = 1.5×屈服应变）：16 步每一步 `N = σ_Steel01`（与独立材料 `set_trial_strain/commit_state` 对照，≤`1e-9`）、屈服（峰值 `|σ| = 1.02`）、卸载反向；全部 7 算法末态一致；两杆串联 + 固定端支座循环位移（自由节点非线性平衡）：`u2 = u3/2`、`N1 = N2`、两杆应力与独立材料历史一致（≤`1e-8`）、`KrylovNewton` / `NewtonLineSearch` 与 `NewtonRaphson` 峰值/末态一致（≤`1e-7`）；
+- Steel01 单杆循环（`Fy=1, E=1000, b=0.02`，A=1，`Path` 三角循环 ±0.008 = 2×屈服应变）：16 步每一步 `N = σ_Steel01`（与独立材料 `set_trial_strain/commit_state` 对照，≤`1e-9`）、屈服（峰值 `|σ| = 1.02`）、卸载反向；全部 7 算法末态一致；两杆串联 + 固定端支座循环位移（自由节点非线性平衡）：`u2 = u3/2`、`N1 = N2`、两杆应力与独立材料历史一致（≤`1e-8`）、`KrylovNewton` / `NewtonLineSearch` 与 `NewtonRaphson` 峰值/末态一致（≤`1e-7`）；
 - 多 imposedMotion：4 节点链节点 1 固定规定 `0.01t` + 节点 4（非固定 dof）规定 `0.04t` → `u = [0.01, 0.02, 0.03, 0.04]`、三杆 `N = 5`、`R = [−5, 0, 0, +5]`、`ΣR = 0`；两固定支座混合序列（`Linear` + `Constant 0.02`）逐点解析；
 - `Constant` 首步即 δ（创建 `u1 = 0.02`、反力 0；首步 `u2 = 0.01`、`N = −5`、`R = [5, 0, −5]`）；`Path` 首值 `0.01` 在 t=0 生效（`disp == dispCommit = 0.01`、未求解）；`Linear t=0 = 0`；
 - 错误：节点不存在 / 越界 / 重复 / 约束从 dof 冲突（`equalDOF` / `rigidLink` / 隔板）→ `badArgs`；约束模型无关 dof → `unimplemented`；反方向（先 imposedMotion 再加约束）→ `unimplemented`；自定义 series 初值 NaN → `nonFinite`；JS dof 0 / 2 / 1.5 / 字符串 / `null` / 布尔 → `badArgs`、NaN/±Inf → `nonFinite`；全部失败调用 `toJSON()` 逐位不变；
@@ -174,3 +174,16 @@ m.imposedMotion({ node: Node; dof: number; series: LinearSeries | ConstantSeries
 
 - 行为语义参考 OpenSees `imposedMotion` 的公开描述（「节点某 dof 位移按时间序列规定，其余自由度按平衡求解」）；实现为独立自写：复用本库 `TimeSeries`（`factor_at`）、`free_dof_map` / `assemble_tangent` / `assemble_internal_force` / `write_reactions` 与 `LoadControl` 步进循环，未参考/复制上游源码；无新依赖。
 - 时间序列 `Path` / `Trig` 语义沿用 M3-03 既有实现（OpenSees 3.8 黑盒实测）；`Steel01` 沿用 M2-02 既有实现。
+
+## 11. 独立审查与修订（2026-12-22）
+
+- 独立 codex 审查（基线 `0b5d2ce`，`PRE/POST 0b5d2ce dirty=0`）：**不通过 0 Blocker / 1 Major / 4 Minor / 3 Nit**；报告 `docs/reviews/codex-independent-review-M7-10-2026-12-22.md`。
+- **Major（公开字段绕过）**：`Session.imposed_motions` 可直接注入 → 求解前重新校验节点存在 / `dof < ndf` / 重复 `(node, dof)` → `badArgs`（不再 `expect` panic / 越界 panic / 静默覆盖）；循环内也改为安全查找（无 `expect`/直接索引）；Rust 回归 `direct_session_imposed_motions_injection_is_rejected_without_panic`（node=999、dof=7、重复 (1,0)，状态不推进）。
+- **Minor 1**：Steel01 循环应变倍数文档修正 `1.5× → 2×`（spec 与示例注释）。
+- **Minor 2**：删除不存在的 `prescribed_positions` 记载；`lib.rs` 重导出数量改为实际的 2 个（`run_static_step_prescribed` / `run_newton_step_prescribed`），涉及 `README.md`、`docs/00`、`docs/MILESTONE-M7.md`。
+- **Minor 3**：`docs/guide/api-analysis.md` 的 M7 backlog 移除已交付的 `equalDOF`/`rigidLink`/`imposedMotion`，改为剩余 `Penalty`/`Lagrange`。
+- **Minor 4**：提交状态回填 `0b5d2ce` + 审查结论（`README.md`、`docs/00` §3t/头部/进度、`docs/MILESTONE-M7.md`、`docs/02`、本 spec）。
+- **Nit 1**：非线性自由节点 Steel01 链补 `Broyden`/`BFGS`；P-Delta 补全部 7 种算法（`Linear` 至 `KrylovNewton`）一致回归（`ux2=0.02`、`uy2=-0.0266667`、`R2x=0.164`、`R1x=-0.164`、`R1y=80`）。
+- **Nit 2**：本 spec 支持范围明确 `Linear` 只做一次切线步（非线性自由节点须用迭代算法）。
+- **Nit 3**：`examples/README.md` 表格空行修正（`imposed_motion.js` 行归入同一表格）。
+- 修订后复验（父代理实测）：`cargo fmt --all -- --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓ · `cargo test --workspace` **548 passed / 0 failed / 2 ignored**（`m7_imposed_motion.rs` 21 tests）· `pnpm test` **39 files / 301 tests** · examples **37/37**（`imposed_motion.js` 34/34）· wasm raw **1,363,378 B** / gzip-9 **467,992 B**（预算 1,572,864 / 512,000 B；gzip 余量 44,008 B ≈8.6%）· E2E **11 passed** · `pnpm docs:build` ✓ · `site/` 无内部词。
