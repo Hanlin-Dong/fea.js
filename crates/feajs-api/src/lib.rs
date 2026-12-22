@@ -13,6 +13,7 @@ pub use model_io::{
 pub use session::{
     coo_to_bytes, EleLoad, ElementField, Envelope, ImposedMotion, NodalLoad, NodeResponse,
     PlainPattern, Recorder, RecorderSpec, Session, SystemMatrix, UniformExcitation,
+    MAX_RECORDER_EVERY,
 };
 
 // 静力算法 / 积分器（M2-02 / M2-03）；动力时程（M3-01）；反应谱（M7-06）

@@ -34,6 +34,7 @@ node examples/save_restore_pushover.js
 node examples/arc_length_pushover.js
 node examples/modal_analysis.js
 node examples/two_node_link.js
+node examples/recorder_sampling.js
 ```
 
 | 示例 | 内容 | 测试（读同一个 golden） | golden |
@@ -360,6 +361,13 @@ a.run(1);
 - **分析路径**：LoadControl 7 算法、DC 6 非线性算法、ArcLength 3 步 `N=6`、MinUnbal 3 步 `N=P(t)`；时程 Newmark 自由振动 `max|u−cos(10t)| = 1.003e-3`；eigen `λ=100, ω=10`；recorder/envelope `absMax=3`。
 - **校验 / 快照**：未知键 / `i==j` / 空或全 null / `NaN` orientation / 零 orientation / 2D vecxz / 3D vecxz 平行（含 3D 缺省方向沿 z + 缺省 vecxz）→ `badArgs`/`nonFinite`；Steel01 第 4 步快照 → JSON/二进制恢复续算 == 连续 9 步（逐字节）；畸形快照（缺节点、空槽 state 非零）→ `badArgs`。
 - 验证：`tests/js/m7_two_node_link.test.ts` 12 tests + Rust `m7_two_node_link.rs` 22（golden 8 协议，含非重合 2D/3D 显式 `-shearDist 1.0`；等价 OpenSees 零长度弹簧语义）；完整公式/校验/支持矩阵/限制见 [`../specs/M7-11-two-node-link.md`](../specs/M7-11-two-node-link.md)。
+
+## 16f. `recorder_sampling.js` · recorder 采样定时器 `every`（M7-12）
+
+- **采样语义**：2D 悬臂梁 10 步 `every=1` 参考 vs `every=2/3/20` recorder 与 `every=2/3/20` envelopeRecorder：采样点 == 参考序列按 `[k-1,2k-1,…]` 过滤（`Object.is` 逐位一致）；`every=2 → [2,4,6,8,10]`、`every=3 → [3,6,9]`；`every=20 > 步数` → 空样本、envelope `count=0` 且六 getter `NaN`；单元分量 `basicForce[2]` `every=2` 同样过滤；Envelope 极值/首达时刻与采样点手算一致。
+- **相位 / `run(1)` vs `run(n)` / 校验**：`rec.every` / `rec.stepsSinceRecord` / `env.every` / `env.stepsSinceRecord` 反映相位；`run(1)×7 == run(7)`（JSON 字节一致）；`every` `0`/`-1`/`1.5`/`"2"`/`true`/`2^32` → `badArgs`（消息含 `every`），`NaN`/`±Infinity` → `nonFinite`，`null` 默认 1；未知键仍 `badArgs`。
+- **快照相位**：连续 6 步 vs cut=1..5（奇/偶中途）`toJSON`/`saveBinary` → 恢复续跑：`every`/`stepsSinceRecord` 保留（`cut % every`）、JSON 往返 / 二进制往返逐字节一致、恢复续跑 `toJSON()` 与二进制 == 连续运行；旧快照（删 `every`/`stepsSinceRecord`）按 1/0 兼容且重发逐字节一致；畸形快照（`every=0` / `phase>=every` / `every=1.5`）→ `badArgs`。
+- 验证：`tests/js/m7_recorder_sampling.test.ts` 13 tests + Rust `m7_recorder_sampling.rs` 17；示例 `24/24 checks`；完整语义/字段/校验见 [`../specs/M7-12-recorder-sampling.md`](../specs/M7-12-recorder-sampling.md)。
 
 ## 17. 这些数字怎么来的
 

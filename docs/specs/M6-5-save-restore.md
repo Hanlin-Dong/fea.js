@@ -99,13 +99,14 @@
   "arcLengthPrevDu": null,
   "recorders": [
     { "spec": { "kind": "node", "node": 2, "dof": 0, "response": "disp" },
-      "times": [1.0, 2.0], "values": [0.001, 0.002] },
+      "every": 1, "stepsSinceRecord": 0, "times": [1.0, 2.0], "values": [0.001, 0.002] },
     { "spec": { "kind": "element", "element": 1, "field": "basicForce", "component": 1 },
-      "times": [1.0, 2.0], "values": [0.1, 0.2] }
+      "every": 2, "stepsSinceRecord": 1, "times": [2.0, 4.0], "values": [0.1, 0.2] }
   ],
   "envelopes": [
     { "spec": { "kind": "element", "element": 1, "field": "sectionForce", "component": 1 },
-      "count": 2, "max": 0.2, "maxTime": 2.0, "min": 0.1, "minTime": 1.0, "absMax": 0.2, "absMaxTime": 2.0 }
+      "every": 1, "stepsSinceRecord": 0, "count": 2, "max": 0.2, "maxTime": 2.0, "min": 0.1, "minTime": 1.0,
+      "absMax": 0.2, "absMaxTime": 2.0 }
   ]
 }
 ```
@@ -117,7 +118,7 @@
 - **`rayleighK0` / `rayleighKc`**：`null` 或稀疏三元组数组 `[[row, col, value], …]`（Rayleigh `betaKinit`/`betaKcomm` 的切线缓存，跨 `run(1)` 调用保持）。恢复后继续时程与连续路径一致。
 - **`trbdf2`**：`{valid, parity(0|1), dt, prevU, prevV}`（TRBDF2 的奇偶与上两步历史；`valid=false` 表示尚未开始/被非 TRBDF2 步打断）。
 - **`arcLengthPrevDu`**（M7-01 修订）：`null` 或 `ArcLength` 上一步收敛的自由 dof 位移增量（自由 dof 缩减向量，长度 = 自由 dof 数、元素有限）。恢复后新建 `ArcLength` 分析续算沿原加载/软化分支前进（峰后 cut=6/8/10 的 JSON 与二进制恢复续算与连续路径逐位一致，max diff 0）。**旧快照**缺失该字段按 `null` 兼容（不报错）；若在峰后恢复不含该字段的旧快照，首步方向未知（按 `+1` 处理）可能沿上升支回弹——建议在峰前恢复，或使用新快照。`MinUnbalDispNorm` 的自适应步长状态仍不序列化（恢复后首步从 `dlambda1` 重新开始）。
-- **`recorders` / `envelopes`（M7-07）**：见 §4.8。`spec` 为 `{kind:"node", node, dof, response}` 或 `{kind:"element", element, field, component}`（旧 `ElementAxial` 序列化为 `field:"axialForce", component:0`）；样本值/包络极值的非有限数用字符串 `"NaN"` / `"Infinity"` / `"-Infinity"` 编码（JSON 编解码器拒绝非有限数字字面量），`times` 必须为有限数；旧快照缺这两个字段按空列表兼容。
+- **`recorders` / `envelopes`（M7-07；M7-12 采样定时器）**：见 §4.8。`spec` 为 `{kind:"node", node, dof, response}` 或 `{kind:"element", element, field, component}`（旧 `ElementAxial` 序列化为 `field:"axialForce", component:0`）；M7-12 起每个对象增 `every`（采样间隔，缺省 1）与 `stepsSinceRecord`（采样相位 `0 <= phase < every`，缺省 0），旧快照缺这两个字段按 1/0 兼容；样本值/包络极值的非有限数用字符串 `"NaN"` / `"Infinity"` / `"-Infinity"` 编码（JSON 编解码器拒绝非有限数字字面量），`times` 必须为有限数；旧快照缺 `recorders`/`envelopes` 字段按空列表兼容。
 - **`imposedMotions`（M7-10）**：见 §4.10。`[{node, dof, series}]`（`dof` 0-based；`series` 同 §2 时间序列格式）；旧快照缺该字段按空列表兼容。
 - **`patterns[i]`**：`PlainPattern`；`eleLoad` 已在添加时折算成等价节点荷载并入 `loads`（因此 `loads` 含节点荷载与 `eleLoad` 的全部条目，顺序为添加顺序）；`frozen: null | number` 保存 `loadConst()` 冻结的荷载因子。`series` 支持 `Linear` `Constant` `Path`(dt/values/factor/startTime/useLast) `Trig`(tStart/tEnd/period/factor/shift/zeroShift)。
 - **`elements[i]`**：`type` = 内置单元 `type_name`（见 §4）；参数键 + 子对象（`material`/`materials`/`section`/`sections`）+ `state`（trial 与 `c*` committed 字段）。
@@ -251,18 +252,19 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 - 非内置单轴/ND 材料、单元、截面、时间序列（`registerUniaxialMaterial` 的 JS 类、`loadWasmPlugin` 的 WASM 插件材料/单元、原生 dylib 插件材料、任何自定义 `impl Element/Section2D/TimeSeries` —— 含 `imposedMotion` 使用自定义 `TimeSeries` 时）。
 - 恢复跨进程/跨引擎后，用户需先重新注册同名 JS/插件材料，再加载快照？**不支持**：含插件/JS 材料的模型无法做快照（无状态字节协议）；请改用内置材料或自行保存外部状态。
 
-### 4.8 记录器 / 包络记录器（M7-07 新增支持）
+### 4.8 记录器 / 包络记录器（M7-07 新增支持；M7-12 采样定时器）
 
 `recorders` / `envelopes` 在 JSON 顶层与二进制 `Session` 记录中均以数组保存（旧快照缺字段按空列表兼容；字段顺序追加在 `arcLengthPrevDu` 之后）：
 
 | 对象 | 字段 | 说明 |
 |---|---|---|
-| `recorders[i]` | `spec`, `times`, `values` | `spec` = `{kind:"node", node, dof, response}`（`response` ∈ `disp`/`vel`/`accel`/`reaction`）或 `{kind:"element", element, field, component}`（`field` ∈ `axialForce`/`basicForce`/`basicDeformation`/`sectionForce`/`sectionDeformation`/`stress`/`strain`；`component` 0-based 非负整数）。旧 `RecorderSpec::ElementAxial` 规范化为 `{kind:"element", field:"axialForce", component:0}`；恢复后规格为 `Element{...}` 新形态。`times` 与 `values` 必须等长、`times` 全部有限；`values` 允许任意 `f64`（非有限用下述字符串标签） |
-| `envelopes[i]` | `spec`, `count`, `max`, `maxTime`, `min`, `minTime`, `absMax`, `absMaxTime` | `spec` 同上。`count=0` → 六个极值/时刻必须全为 `NaN`；`count>0` → 全为 `NaN`（全部样本 NaN）或全部有限且 `max >= min`、`absMax ∈ {max, min}`、`|absMax| = max(|max|,|min|)`，且时刻自洽（`max==min→maxTime==minTime`、`absMax==max→absMaxTime==maxTime`、`absMax==min→absMaxTime==minTime`；`count>0` 的 `±Infinity` 拒绝；否则 `badArgs`） |
+| `recorders[i]` | `spec`, `every`, `stepsSinceRecord`, `times`, `values` | `spec` = `{kind:"node", node, dof, response}`（`response` ∈ `disp`/`vel`/`accel`/`reaction`）或 `{kind:"element", element, field, component}`（`field` ∈ `axialForce`/`basicForce`/`basicDeformation`/`sectionForce`/`sectionDeformation`/`stress`/`strain`；`component` 0-based 非负整数）。旧 `RecorderSpec::ElementAxial` 规范化为 `{kind:"element", field:"axialForce", component:0}`；恢复后规格为 `Element{...}` 新形态。M7-12：`every` = 采样间隔（正整数 `1..=4294967295`，缺省 1）、`stepsSinceRecord` = 采样相位（整数 `0 <= phase < every`，缺省 0）；`times` 与 `values` 必须等长、`times` 全部有限；`values` 允许任意 `f64`（非有限用下述字符串标签） |
+| `envelopes[i]` | `spec`, `every`, `stepsSinceRecord`, `count`, `max`, `maxTime`, `min`, `minTime`, `absMax`, `absMaxTime` | `spec` 同上；`every`/`stepsSinceRecord` 同上。`count` = 采样样本数；`count=0` → 六个极值/时刻必须全为 `NaN`；`count>0` → 全为 `NaN`（全部样本 NaN）或全部有限且 `max >= min`、`absMax ∈ {max, min}`、`|absMax| = max(|max|,|min|)`，且时刻自洽（`max==min→maxTime==minTime`、`absMax==max→absMaxTime==maxTime`、`absMax==min→absMaxTime==minTime`；`count>0` 的 `±Infinity` 拒绝；否则 `badArgs`） |
 
 - **非有限数编码**：JSON 编解码器拒绝 `NaN`/`Infinity` 字面量；记录器样本值与包络极值/时刻中的非有限数编码为字符串标签 `"NaN"` / `"Infinity"` / `"-Infinity"`（其他字符串 → `badArgs`）；有限数仍为 JSON 数值（最短往返十进制）。恢复后 `f64::NAN` / `±∞` 按标签还原，往返 `toJSON()`/`saveBinary()` 逐字节一致；recorder 样本允许 `±Infinity`，envelope 六字段只允许全 `NaN` 或全有限（`count>0` 的 `±Infinity` → `badArgs`）。
-- **恢复校验**（`fromJSON` / `fromJsonValue` / `fromBinary` / `loadBinary` 阶段即失败，统一 `badArgs` 并含路径 `recorders[i]` / `envelopes[i]`）：对象键白名单（`spec`/`times`/`values` 与 `spec`/`count`/`max`/`maxTime`/`min`/`minTime`/`absMax`/`absMaxTime`；spec 按 `kind` 白名单）；未知 `kind`/`response`/`field`；`times.len() == values.len()`；`times` 为数值数组（非有限 → `badArgs`/`nonFinite`）；`spec` 引用节点/元素存在（缺失 → `badArgs`）；节点 `dof < ndf`；单元支持该字段且 `component < 当前响应长度`（复用 `Session::validate_recorder_spec`；`ElementAxial` 等价 `axialForce` 长度 1）；包络 `count` 非负整数与上述极值自洽；`values` 每项为数值或三种标签字符串。
-- **续算语义**：恢复后 `record_step` 继续向同一 recorder 追加 `(time, value)`、向 envelope 应用 `update(t, v)`（NaN 计 `count` 不参与极值，并列保留首次）；恢复状态与连续运行一致时续算 `toJSON()` / `saveBinary()` 逐字节一致。
+- **恢复校验**（`fromJSON` / `fromJsonValue` / `fromBinary` / `loadBinary` 阶段即失败，统一 `badArgs` 并含路径 `recorders[i]` / `envelopes[i]`）：对象键白名单（M7-12 起 `spec`/`every`/`stepsSinceRecord`/`times`/`values` 与 `spec`/`every`/`stepsSinceRecord`/`count`/`max`/`maxTime`/`min`/`minTime`/`absMax`/`absMaxTime`；spec 按 `kind` 白名单）；`every` 可选但显式值须为 `1..=4294967295` 整数（`0`/`-1`/`1.5`/`"2"`/`"NaN"`/`null`/布尔/数组/溢出 → `badArgs`，消息含 `every`），`stepsSinceRecord` 可选但显式值须为整数且 `0 <= phase < every`（负/`>= every`/小数/字符串/`null`/布尔 → `badArgs`，消息含 `stepsSinceRecord`）；未知 `kind`/`response`/`field`；`times.len() == values.len()`；`times` 为数值数组（非有限 → `badArgs`/`nonFinite`）；`spec` 引用节点/元素存在（缺失 → `badArgs`）；节点 `dof < ndf`；单元支持该字段且 `component < 当前响应长度`（复用 `Session::validate_recorder_spec`；`ElementAxial` 等价 `axialForce` 长度 1）；包络 `count` 非负整数与上述极值自洽；`values` 每项为数值或三种标签字符串。
+- **旧快照兼容（M7-12）**：旧 JSON/旧二进制对象缺 `every`/`stepsSinceRecord` → 默认 1/0（重新 `toJSON()` 时补写 `every: 1`、`stepsSinceRecord: 0`，`recorders`/`envelopes` 缺失仍按空列表）；只缺 `every` 且保留 `phase >= 1` → 默认 `every=1` 下越界 → `badArgs`。
+- **续算语义**：恢复后 `record_step` 继续向同一 recorder 追加 `(time, value)`、向 envelope 应用 `update(t, v)`（NaN 计 `count` 不参与极值，并列保留首次），并按 `every`/`stepsSinceRecord` 从保存相位继续采样（M7-12：奇/偶中途快照恢复续跑与连续运行逐字节一致）；恢复状态与连续运行一致时续算 `toJSON()` / `saveBinary()` 逐字节一致。
 - **记录时长度变化策略**：创建期已按当前元素响应校验字段/分量；若运行中某步响应为 `None` 或长度不足，该步样本写 `NaN` 并继续（不改变步成功/失败语义；包络对 NaN 计 `count` 不参与极值），文档与测试固化。
 
 
@@ -398,7 +400,7 @@ interface Model {
 ## 9. 偏差与说明
 
 - **二进制负载**采用紧凑 JSON 而非独立二进制布局：帧仍是二进制（魔数/版本/头/记录/校验和/LE），便于与 JSON 路由共享同一套 `StateValue` 校验与恢复代码，并保持 `loadBinary(bin).toJSON() === json` 与 `fromJSON(json).saveBinary() === bin` 逐字节一致；体积仍显著小于 pretty JSON（约 0.47×）。若未来需进一步压缩，可在 `version = 2` 换二进制 payload 而不改帧头语义。
-- **`recorders` 快照（M7-07 修订）**：原「`recorders`/`envelopes` 非空直接拒绝」已改为支持序列化/恢复（规格 + 历史/包络；非有限样本字符串标签；旧快照缺字段按空列表兼容）；`uniformExcitation` 仍直接拒绝（未提供静默丢弃路径）。详见 `docs/specs/M7-07-recorders-snapshot.md`。
+- **`recorders` 快照（M7-07 修订；M7-12 采样定时器）**：原「`recorders`/`envelopes` 非空直接拒绝」已改为支持序列化/恢复（规格 + 历史/包络；非有限样本字符串标签；旧快照缺字段按空列表兼容）；M7-12 起每个对象增 `every`（采样间隔，缺省 1）与 `stepsSinceRecord`（采样相位，缺省 0），旧快照缺字段按 1/0 兼容，非整/越界/类型错 → `badArgs`；含相位续算（奇/偶中途恢复与连续运行逐字节一致）。`uniformExcitation` 仍直接拒绝（未提供静默丢弃路径）。详见 `docs/specs/M7-07-recorders-snapshot.md` 与 `docs/specs/M7-12-recorder-sampling.md`。
 - **未提供 Node-only `saveBinary(path)`**：任务书列为可选；bytes API 已实现并覆盖 Node 与浏览器，`Session::save_binary/load_binary` 在原生 Rust 可用。
 - **`Model.node/element` 为 M6.5 新增便利方法**：便于恢复后的模型取句柄；d.ts 已声明，wasm 缺失时 `notFound`。
 - **独立审查与修订（历史记录）**：`25c9c0e` 已入库；独立审查报告归档于 `docs/reviews/codex-independent-review-M6.5-2026-12-21.md`（结论：1 Blocker / 1 Major / 4 Minor / 1 Nit，修复 B1 与 M1 后可通过）。该轮修订当时在工作树完成 B1/M1/m1–m4/n1：B1 恢复入口精确长度/索引/参数校验（`badArgs`，含上下文）、M1 逐积分点截面参数严格核验、m1 `Steel02.dir`、m2 `loadBinary` 视图归一化与 d.ts、m3 未知字段严格拒绝、m4 文档回填、n1 多步测试；随后已提交入库 **`9898532`**（docs 回填 `a696016`），当前工作树不再含该未提交修订。

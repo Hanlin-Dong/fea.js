@@ -17,7 +17,7 @@ use feajs_api::{
     GeneralizedAlpha as CoreGeneralizedAlpha, GeneralizedAlphaOptions, Hht as CoreHht,
     IntegrationRule, Integrator, Linear3D as CoreLinear3D, Newmark as CoreNewmark, NodeResponse,
     Rayleigh as CoreRayleigh, RecorderSpec, ResponseSpectrumOptions, RigidLinkKind, RunStats,
-    Session, SpectrumCombine, StressForm, TransientIntegrator,
+    Session, SpectrumCombine, StressForm, TransientIntegrator, MAX_RECORDER_EVERY,
 };
 use feajs_core::{
     params_from_pairs, Constant as CoreConstant, FeaError, Linear as CoreLinear, NDMaterial,
@@ -1473,27 +1473,31 @@ impl Model {
         Ok(obj.into())
     }
 
-    /// `m.recorder(opts) → Recorder`（M3-04 记录器；M7-07 单元字段泛化）
+    /// `m.recorder(opts) → Recorder`（M3-04 记录器；M7-07 单元字段泛化；M7-12 采样定时器 `every`）
     ///
-    /// - 节点记录器：`{ node, dof, response? }`，`response` ∈ `"disp"`（默认）/ `"vel"` / `"accel"` / `"reaction"`；
+    /// - 节点记录器：`{ node, dof, response?, every? }`，`response` ∈ `"disp"`（默认）/ `"vel"` / `"accel"` / `"reaction"`；
     ///   节点选项带 `field`/`component` 的非 `null`/`undefined` 值 → `badArgs`（`null`/`undefined` 视同未给，
     ///   与 `get_prop` 一致）；
-    /// - 单元记录器：`{ element, field, component? }`（`ElementRef` 句柄）。`field` ∈ `"axialForce"` /
+    /// - 单元记录器：`{ element, field, component?, every? }`（`ElementRef` 句柄）。`field` ∈ `"axialForce"` /
     ///   `"basicForce"` / `"basicDeformation"` / `"sectionForce"` / `"sectionDeformation"` / `"stress"` / `"strain"`；
     ///   `component` 为 0-based 非负整数（默认 0；`null`/`undefined` 视同缺省 0；`axialForce` 仅 0 合法）。
     ///   旧形态 `{ element, field: "axialForce" }`（`component` 缺省/`null`/`undefined`/0）保持旧
     ///   `ElementAxial` 路径：不支持轴力的元素 → `unimplemented`（消息
     ///   `element <tag> (<type>) has no axialForce`，与 `el.axialForce()` 一致）；显式其它字段或
     ///   `component > 0` → 新字段校验：不支持/越界 → `badArgs`。
+    /// - `every`（M7-12）：正整数采样间隔（默认 1 = 每个成功步记录；`null`/`undefined` 视同缺省 1）；
+    ///   每 `every` 个成功步（第 `every`、`2·every`… 个成功步）记录 `(time, value)`；`0`/负数/小数/
+    ///   非数值/超 `u32::MAX` → `badArgs`，`NaN`/`±Infinity` → `nonFinite`（消息含 `every`）。
     /// 每个成功步（commit 与 `time` 更新之后）自动记 `(time, value)`。未知键 / 非法 dof / 未知 response /
-    /// 非法 field / 非负整数外的 component / 该单元不支持字段或越界（新字段路径）→ `badArgs`（缺失节点/单元 → `notFound`）。
+    /// 非法 field / 非负整数外的 component / 该单元不支持字段或越界（新字段路径）/ 非法 every → `badArgs`
+    /// （缺失节点/单元 → `notFound`）。
     #[wasm_bindgen(js_name = recorder)]
     pub fn recorder(&self, opts: JsValue) -> Result<Recorder, JsValue> {
-        let spec = self.parse_recorder_spec(&opts, "recorder")?;
+        let (spec, every) = self.parse_recorder_spec(&opts, "recorder")?;
         let index = self
             .inner
             .borrow_mut()
-            .add_recorder(spec)
+            .add_recorder_with_every(spec, every)
             .map_err(to_js_err)?;
         Ok(Recorder {
             model: Rc::clone(&self.inner),
@@ -1501,17 +1505,19 @@ impl Model {
         })
     }
 
-    /// `m.envelopeRecorder(opts) → EnvelopeRecorder`（M3-06 包络记录器；M7-07 同步支持单元新字段）
+    /// `m.envelopeRecorder(opts) → EnvelopeRecorder`（M3-06 包络记录器；M7-07 同步支持单元新字段；
+    /// M7-12 采样定时器 `every`）
     ///
-    /// 选项形状 / 校验同 `m.recorder(opts)`（`{ node, dof, response? }` 或 `{ element, field, component? }`）；
-    /// 每个成功步更新 `max / min / absMax` 与首次达到时刻（不保留逐 step 历史）。
+    /// 选项形状 / 校验同 `m.recorder(opts)`（`{ node, dof, response?, every? }` 或
+    /// `{ element, field, component?, every? }`）；每 `every` 个成功步更新 `max / min / absMax` 与首次达到
+    /// 时刻（不保留逐 step 历史；`count`/`length` = 采样样本数）。
     #[wasm_bindgen(js_name = envelopeRecorder)]
     pub fn envelope_recorder(&self, opts: JsValue) -> Result<EnvelopeRecorder, JsValue> {
-        let spec = self.parse_recorder_spec(&opts, "envelopeRecorder")?;
+        let (spec, every) = self.parse_recorder_spec(&opts, "envelopeRecorder")?;
         let index = self
             .inner
             .borrow_mut()
-            .add_envelope_recorder(spec)
+            .add_envelope_recorder_with_every(spec, every)
             .map_err(to_js_err)?;
         Ok(EnvelopeRecorder {
             model: Rc::clone(&self.inner),
@@ -1596,14 +1602,27 @@ impl Model {
         Ok(tag)
     }
 
-    /// 解析 `recorder` / `envelopeRecorder` 共用选项 → `RecorderSpec`（M3-04/M3-06/M7-07）。
-    fn parse_recorder_spec(&self, opts: &JsValue, label: &str) -> Result<RecorderSpec, JsValue> {
+    /// 解析 `recorder` / `envelopeRecorder` 共用选项 → `(RecorderSpec, every)`（M3-04/M3-06/M7-07/M7-12）。
+    fn parse_recorder_spec(
+        &self,
+        opts: &JsValue,
+        label: &str,
+    ) -> Result<(RecorderSpec, usize), JsValue> {
         check_opts_keys(
             opts,
             label,
-            &["node", "dof", "response", "element", "field", "component"],
+            &[
+                "node",
+                "dof",
+                "response",
+                "element",
+                "field",
+                "component",
+                "every",
+            ],
         )
         .map_err(to_js_err)?;
+        let every = parse_every_option(opts, label).map_err(to_js_err)?;
         let node_js = get_prop(opts, "node");
         let el_js = get_prop(opts, "element");
         let spec = match (node_js, el_js) {
@@ -1684,8 +1703,33 @@ impl Model {
                 }
             }
         };
-        Ok(spec)
+        Ok((spec, every))
     }
+}
+
+/// 解析可选采样间隔 `every`（M7-12）：缺省/`null`/`undefined` → 1；须为 `1..=MAX_RECORDER_EVERY`
+/// 的整数值；`NaN`/`±Infinity` → `nonFinite`；非数（字符串/布尔/对象/数组）、`0`、负数、小数、
+/// 超过上限 → `badArgs`（消息含 `every`）。
+fn parse_every_option(opts: &JsValue, label: &str) -> Result<usize, FeaError> {
+    let Some(v) = get_prop(opts, "every") else {
+        return Ok(1);
+    };
+    let Some(f) = v.as_f64() else {
+        return Err(FeaError::bad_args(format!(
+            "{label}: option \"every\" must be an integer >= 1"
+        )));
+    };
+    if !f.is_finite() {
+        return Err(FeaError::NonFinite(format!(
+            "{label}: option \"every\" = {f}"
+        )));
+    }
+    if f.fract() != 0.0 || f < 1.0 || f > MAX_RECORDER_EVERY as f64 {
+        return Err(FeaError::bad_args(format!(
+            "{label}: option \"every\" must be an integer >= 1 and <= {MAX_RECORDER_EVERY}, got {f}"
+        )));
+    }
+    Ok(f as usize)
 }
 
 /// 解析可选 `component`（M7-07）：缺省/`null`/`undefined` → 0；须为非负整数值（≤ usize 范围）。
@@ -3973,7 +4017,7 @@ impl Recorder {
             .unwrap_or_default()
     }
 
-    /// `rec.length` → number（已记录步数）
+    /// `rec.length` → number（已记录样本数）
     #[wasm_bindgen(getter)]
     pub fn length(&self) -> usize {
         self.model
@@ -3984,7 +4028,29 @@ impl Recorder {
             .unwrap_or(0)
     }
 
-    /// `rec.toCSV() → string`：`time,value\n` 表头 + 每步一行（Rust `Display` 最短往返精度）。
+    /// `rec.every` → number（采样间隔；M7-12，默认 1）
+    #[wasm_bindgen(getter)]
+    pub fn every(&self) -> usize {
+        self.model
+            .borrow()
+            .recorders
+            .get(self.index)
+            .map(|r| r.every)
+            .unwrap_or(1)
+    }
+
+    /// `rec.stepsSinceRecord` → number（距上次采样的成功步数；M7-12，`0 <= phase < every`）
+    #[wasm_bindgen(getter, js_name = stepsSinceRecord)]
+    pub fn steps_since_record(&self) -> usize {
+        self.model
+            .borrow()
+            .recorders
+            .get(self.index)
+            .map(|r| r.steps_since_record)
+            .unwrap_or(0)
+    }
+
+    /// `rec.toCSV() → string`：`time,value\n` 表头 + 每采样点一行（Rust `Display` 最短往返精度）。
     #[wasm_bindgen(js_name = toCSV)]
     pub fn to_csv(&self) -> String {
         let b = self.model.borrow();
@@ -3998,11 +4064,12 @@ impl Recorder {
         s
     }
 
-    /// `rec.clear() → void`：清空历史（记录器仍挂在模型上，后续步继续记录）。
+    /// `rec.clear() → void`：清空历史并把采样相位归零（`every` 不变；记录器仍挂在模型上，后续步继续记录）。
     pub fn clear(&self) {
         if let Some(r) = self.model.borrow_mut().recorders.get_mut(self.index) {
             r.times.clear();
             r.values.clear();
+            r.steps_since_record = 0;
         }
     }
 }
@@ -4066,13 +4133,25 @@ impl EnvelopeRecorder {
         self.with(|e| e.abs_max_time, f64::NAN)
     }
 
-    /// `env.length → number`（已记录成功步数）
+    /// `env.length → number`（已记录采样样本数）
     #[wasm_bindgen(getter)]
     pub fn length(&self) -> usize {
         self.with(|e| e.count, 0)
     }
 
-    /// `env.clear() → void`（清空包络；后续成功步继续记录）
+    /// `env.every` → number（采样间隔；M7-12，默认 1）
+    #[wasm_bindgen(getter)]
+    pub fn every(&self) -> usize {
+        self.with(|e| e.every, 1)
+    }
+
+    /// `env.stepsSinceRecord` → number（距上次采样的成功步数；M7-12，`0 <= phase < every`）
+    #[wasm_bindgen(getter, js_name = stepsSinceRecord)]
+    pub fn steps_since_record(&self) -> usize {
+        self.with(|e| e.steps_since_record, 0)
+    }
+
+    /// `env.clear() → void`（清空包络并把采样相位归零，`every` 不变；后续成功步继续记录）
     pub fn clear(&self) {
         if let Some(e) = self.model.borrow_mut().envelopes.get_mut(self.index) {
             e.clear();

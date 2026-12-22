@@ -21,8 +21,8 @@
 //!   "rayleighK0": null, "rayleighKc": null,
 //!   "trbdf2": { "valid": false, "parity": 0, "dt": 0.0, "prevU": [], "prevV": [] },
 //!   "arcLengthPrevDu": null,
-//!   "recorders": [{ "spec": {...}, "times": [...], "values": [...] }],
-//!   "envelopes": [{ "spec": {...}, "count": 3, "max": ..., "maxTime": ..., ... }]
+//!   "recorders": [{ "spec": {...}, "every": 1, "stepsSinceRecord": 0, "times": [...], "values": [...] }],
+//!   "envelopes": [{ "spec": {...}, "every": 1, "stepsSinceRecord": 0, "count": 3, "max": ..., ... }]
 //! }
 //! ```
 //! 节点按 tag 升序、单元按 tag 升序；对象字段顺序由本模块固定（输出稳定、可 diff）。
@@ -58,10 +58,13 @@
 //!   `time`、`next_elem_tag`、`Domain.stamp`、Rayleigh 4 系数、
 //!   `rayleigh_k0/kc` 切线缓存、`Trbdf2State`（奇偶/`dt`/`prev_u`/`prev_v`）、
 //!   `arcLengthPrevDu`（`ArcLength` 跨步方向延续；自由 dof 缩减向量，恢复后峰后续算沿原分支）；
-//! - 记录器与包络记录器（M7-07）：`spec`（`node{node,dof,response}` / `element{element,field,component}`；
-//!   旧 `ElementAxial` 规范化为 `field:"axialForce", component:0`）+ 逐样本 `times`/`values`（记录器，等长）
+//!   记录器/包络采样定时器 `every`/`stepsSinceRecord`（M7-12：旧快照缺字段按 1/0 兼容）；
+//! - 记录器与包络记录器（M7-07；M7-12 采样定时器）：`spec`（`node{node,dof,response}` / `element{element,field,component}`；
+//!   旧 `ElementAxial` 规范化为 `field:"axialForce", component:0`）+ `every`（采样间隔 ≥ 1，缺省 1）+
+//!   `stepsSinceRecord`（采样相位 `0 <= phase < every`，缺省 0）+ 逐样本 `times`/`values`（记录器，等长）
 //!   或 `count` + `max/maxTime/min/minTime/absMax/absMaxTime`（包络；全 NaN 或全部有限且自洽）。
-//!   非有限样本值用字符串标签编码（`"NaN"`/`"Infinity"`/`"-Infinity"`）。
+//!   非有限样本值用字符串标签编码（`"NaN"`/`"Infinity"`/`"-Infinity"`）。旧快照缺 `every`/`stepsSinceRecord`
+//!   按 1/0 兼容；显式非法值（0/负数/小数/字符串/NaN/null、phase 越界）→ `badArgs`。
 //!
 //! ## 明确不支持（报错而非静默丢弃）
 //! - `uniform_excitations` 非空 → `unimplemented`（"cannot serialize …"）；
@@ -91,8 +94,8 @@ use feajs_materials::{
 };
 
 use crate::session::{
-    ElementField, Envelope, ImposedMotion, NodalLoad, NodeResponse, PlainPattern, Recorder,
-    RecorderSpec, Session,
+    validate_recorder_every, ElementField, Envelope, ImposedMotion, NodalLoad, NodeResponse,
+    PlainPattern, Recorder, RecorderSpec, Session,
 };
 use crate::{Rayleigh, Trbdf2State};
 
@@ -1341,6 +1344,8 @@ fn recorder_spec_state(spec: &RecorderSpec) -> StateValue {
 fn recorder_state(r: &Recorder) -> Result<StateValue, FeaError> {
     Ok(StateValue::obj(vec![
         ("spec", recorder_spec_state(&r.spec)),
+        ("every", StateValue::uint(r.every)),
+        ("stepsSinceRecord", StateValue::uint(r.steps_since_record)),
         ("times", finite_times_state(&r.times, "recorder times")?),
         (
             "values",
@@ -1426,6 +1431,8 @@ fn envelope_state(e: &Envelope) -> Result<StateValue, FeaError> {
     )?;
     Ok(StateValue::obj(vec![
         ("spec", recorder_spec_state(&e.spec)),
+        ("every", StateValue::uint(e.every)),
+        ("stepsSinceRecord", StateValue::uint(e.steps_since_record)),
         ("count", StateValue::uint(e.count)),
         ("max", sample_value_state(e.max)),
         ("maxTime", sample_value_state(e.max_time)),
@@ -1434,6 +1441,31 @@ fn envelope_state(e: &Envelope) -> Result<StateValue, FeaError> {
         ("absMax", sample_value_state(e.abs_max)),
         ("absMaxTime", sample_value_state(e.abs_max_time)),
     ]))
+}
+
+/// 读取记录器/包络快照的采样定时器字段（M7-12）：`every` 缺省 1、`stepsSinceRecord` 缺省 0
+/// （旧快照兼容）；`every` 须为 `1..=MAX_RECORDER_EVERY` 整数、`0 <= stepsSinceRecord < every`，
+/// 否则 `badArgs`（消息含字段名与路径）。
+fn recorder_timing_from_state(v: &StateValue, what: &str) -> Result<(usize, usize), FeaError> {
+    let every = match v.get("every") {
+        None => 1,
+        Some(ev) => ev
+            .to_usize(&format!("{what}.every"))
+            .map_err(|e| add_ctx(e, what))?,
+    };
+    validate_recorder_every(every, what)?;
+    let phase = match v.get("stepsSinceRecord") {
+        None => 0,
+        Some(pv) => pv
+            .to_usize(&format!("{what}.stepsSinceRecord"))
+            .map_err(|e| add_ctx(e, what))?,
+    };
+    if phase >= every {
+        return Err(FeaError::bad_args(format!(
+            "{what}: stepsSinceRecord ({phase}) must be in [0, every={every})"
+        )));
+    }
+    Ok((every, phase))
 }
 
 /// 恢复时把规格校验错误统一映射为 `badArgs`（含路径上下文）：引用缺失节点/元素也视为畸形快照。
@@ -1513,8 +1545,12 @@ fn recorder_from_state(
     what: &str,
 ) -> Result<Recorder, FeaError> {
     v.as_obj(what)?;
-    v.check_known_keys(what, &["spec", "times", "values"])
-        .map_err(|e| add_ctx(e, what))?;
+    v.check_known_keys(
+        what,
+        &["spec", "every", "stepsSinceRecord", "times", "values"],
+    )
+    .map_err(|e| add_ctx(e, what))?;
+    let (every, steps_since_record) = recorder_timing_from_state(v, what)?;
     let spec = recorder_spec_from_state(
         v.req("spec").map_err(|e| add_ctx(e, what))?,
         session,
@@ -1538,6 +1574,8 @@ fn recorder_from_state(
     }
     Ok(Recorder {
         spec,
+        every,
+        steps_since_record,
         times,
         values,
     })
@@ -1553,6 +1591,8 @@ fn envelope_from_state(
         what,
         &[
             "spec",
+            "every",
+            "stepsSinceRecord",
             "count",
             "max",
             "maxTime",
@@ -1563,6 +1603,7 @@ fn envelope_from_state(
         ],
     )
     .map_err(|e| add_ctx(e, what))?;
+    let (every, steps_since_record) = recorder_timing_from_state(v, what)?;
     let spec = recorder_spec_from_state(
         v.req("spec").map_err(|e| add_ctx(e, what))?,
         session,
@@ -1588,6 +1629,8 @@ fn envelope_from_state(
     )?;
     Ok(Envelope {
         spec,
+        every,
+        steps_since_record,
         count,
         max,
         max_time,

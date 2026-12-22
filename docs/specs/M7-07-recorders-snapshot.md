@@ -5,6 +5,9 @@
 > [`docs/specs/M6-5-save-restore.md`](M6-5-save-restore.md)（§4.8 由本片新增）。
 > clean-room：记录器字段直接对应 `feajs-core::Element` trait 的响应方法；快照 schema 延续 M6.5 的
 > `StateValue` / `(type_name, tag, payload)` 框架，无新依赖、无 version 升级（仍在 `version = 1` 内向后兼容）。
+> **后续关联（M7-12）**：recorder / envelopeRecorder 选项新增采样间隔 `every`（默认 1），快照对象增
+> `every` / `stepsSinceRecord`（旧快照缺字段按 1/0 兼容）；详见
+> [`docs/specs/M7-12-recorder-sampling.md`](M7-12-recorder-sampling.md)。本文 §3.2 的键白名单已包含这两个字段。
 > 提交 `46c2153`（初始实现）；独立审查结论 **不通过（0 Blocker / 1 Major / 6 Minor / 3 Nit）→ 审查修订完成**（本工作树修订：旧 `ElementAxial` 错误码兼容、envelope 时刻自洽校验、能力表/注释/文档与回归测试补强；待父代理提交）。
 
 ## 1. 范围与目标
@@ -90,7 +93,8 @@ pub enum RecorderSpec {
   `Session::axial_force` 一致），不走新字段的通用 `badArgs`。
 - 校验失败时记录器**不追加**到 `Session`（`add_recorder` / `add_envelope_recorder` 先校验再 push）。
 - JS 选项契约（`recorder(opts)` / `envelopeRecorder(opts)` 共用 `parse_recorder_spec`）：
-  - 顶层键白名单 `node/dof/response/element/field/component`，未知键 → `badArgs`。
+  - 顶层键白名单 `node/dof/response/element/field/component/every`（`every` 为 M7-12 采样定时器，见
+    [`M7-12-recorder-sampling.md`](M7-12-recorder-sampling.md)），未知键 → `badArgs`。
   - 必须且只能给 `node` 或 `element` 之一（都不给或都给、或错类型句柄 → `badArgs`）；`null`/`undefined` 属性
     由 `get_prop` 视同缺省（未给）。
   - 节点选项给非 `null`/`undefined` 的 `field`/`component` → `badArgs`（`field:null`/`component:null` 视同未给）；
@@ -156,8 +160,10 @@ export type RecorderOptions =
 ]
 ```
 
-- `recorders[i]` 键白名单：`spec` / `times` / `values`。
-- `envelopes[i]` 键白名单：`spec` / `count` / `max` / `maxTime` / `min` / `minTime` / `absMax` / `absMaxTime`。
+- `recorders[i]` 键白名单：`spec` / `times` / `values`；M7-12 起增 `every` / `stepsSinceRecord`
+  （缺省 1/0，见 [`M7-12-recorder-sampling.md`](M7-12-recorder-sampling.md) §4）。
+- `envelopes[i]` 键白名单：`spec` / `count` / `max` / `maxTime` / `min` / `minTime` / `absMax` / `absMaxTime`；
+  M7-12 起同样增 `every` / `stepsSinceRecord`。
 - `spec` 按 `kind` 严格白名单：
   - `kind:"node"` → `{kind, node, dof, response}`（`response` ∈ `disp`/`vel`/`accel`/`reaction`）；
   - `kind:"element"` → `{kind, element, field, component}`（`field` ∈ 7 字段；`component` 非负整数）。
@@ -268,7 +274,8 @@ export type RecorderOptions =
 
 ## 5. 限制与明确不支持
 
-- 仅支持单节点单 dof / 单元素单分量标量记录；不支持一次记录多 dof 向量、跨节点集合、采样降频/定时器、文件/流式 sink。
+- 仅支持单节点单 dof / 单元素单分量标量记录；不支持一次记录多 dof 向量、跨节点集合、文件/流式 sink。
+  采样降频/定时器已由 M7-12 提供（`every`，见 [`M7-12-recorder-sampling.md`](M7-12-recorder-sampling.md)）。
 - 单元字段/分量在**创建时**按当前响应校验；若之后元素响应缩短，记录期写 `NaN` 而不报错（不改变步语义）。
 - 记录仍只发生在**成功步**（`commit` 与 `time` 更新之后）；失败回滚步不计入 `times`/`values`/`count`。
 - `times` 不要求单调递增（兼容 `clear()` 后重新记录与手工构造快照）；不做时间重复/顺序校验。

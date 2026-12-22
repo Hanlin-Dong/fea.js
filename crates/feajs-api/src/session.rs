@@ -319,19 +319,43 @@ fn element_field_sample(el: &dyn Element, field: ElementField, component: usize)
     }
 }
 
-/// 记录器（M3-04）：每个成功步（commit 与 time 更新之后）追加一条 `(time, value)`。
+/// 记录器采样间隔上限（M7-12）：`every` 须为 `1..=MAX_RECORDER_EVERY` 的整数。
+/// 取 `u32::MAX` 使 wasm32 / 原生 64 位上限一致且二进制/JSON 快照整数编码不溢出。
+pub const MAX_RECORDER_EVERY: usize = u32::MAX as usize;
+
+/// 校验采样间隔 `every`（M7-12）：`1..=MAX_RECORDER_EVERY` 的整数，否则 `badArgs`（消息含 `every`）。
+pub(crate) fn validate_recorder_every(every: usize, label: &str) -> Result<(), FeaError> {
+    if !(1..=MAX_RECORDER_EVERY).contains(&every) {
+        return Err(FeaError::bad_args(format!(
+            "{label}: every must be an integer >= 1 and <= {MAX_RECORDER_EVERY}, got {every}"
+        )));
+    }
+    Ok(())
+}
+
+/// 记录器（M3-04；M7-12 采样定时器）：每 `every` 个成功步（`steps_since_record` 从 0 起，每成功步
+/// `+1`，达 `every` 时记录 `(time, value)` 并归零）追加一条样本；默认 `every = 1` 即每个成功步记录。
 pub struct Recorder {
     pub spec: RecorderSpec,
+    /// 采样间隔（正整数，默认 1；M7-12）。
+    pub every: usize,
+    /// 距上次采样已过的成功步数（`0 <= steps_since_record < every`；M7-12）。
+    pub steps_since_record: usize,
     pub times: Vec<f64>,
     pub values: Vec<f64>,
 }
 
-/// 包络记录器（M3-06）：每个成功步更新一次极值（`max` / `min` / `absMax` 及**首次**达到时刻）。
-/// 未记录到任何有限样本时各 getter 为 `f64::NAN`；`NaN` 样本计入 `count` 但不参与极值比较。
+/// 包络记录器（M3-06；M7-12 采样定时器）：每 `every` 个成功步更新一次极值（`max` / `min` /
+/// `absMax` 及**首次**达到时刻）。未记录到任何有限样本时各 getter 为 `f64::NAN`；`NaN` 样本计入
+/// `count` 但不参与极值比较。`count` = 采样样本数（M7-12 起）。
 #[derive(Clone, Debug)]
 pub struct Envelope {
     pub spec: RecorderSpec,
-    /// 成功步样本数（含 NaN 样本）。
+    /// 采样间隔（正整数，默认 1；M7-12）。
+    pub every: usize,
+    /// 距上次采样已过的成功步数（`0 <= steps_since_record < every`；M7-12）。
+    pub steps_since_record: usize,
+    /// 成功步采样样本数（含 NaN 样本）。
     pub count: usize,
     pub max: f64,
     pub max_time: f64,
@@ -343,10 +367,17 @@ pub struct Envelope {
 }
 
 impl Envelope {
-    /// 空包络（所有 getter 为 NaN）。
+    /// 空包络（所有 getter 为 NaN；`every = 1`）。
     pub fn new(spec: RecorderSpec) -> Self {
+        Self::with_every(spec, 1)
+    }
+
+    /// 指定采样间隔 `every` 的空包络（M7-12；`every` 须合法，调用方已校验或以 `new` 取默认 1）。
+    pub fn with_every(spec: RecorderSpec, every: usize) -> Self {
         Self {
             spec,
+            every,
+            steps_since_record: 0,
             count: 0,
             max: f64::NAN,
             max_time: f64::NAN,
@@ -377,10 +408,11 @@ impl Envelope {
         }
     }
 
-    /// 清空（`count = 0`，全部 getter 回到 NaN；记录器仍挂在模型上）。
+    /// 清空（`count = 0`，全部 getter 回到 NaN，采样相位 `steps_since_record` 归零；`every` 保持不变；
+    /// 记录器仍挂在模型上）。
     pub fn clear(&mut self) {
-        let spec = self.spec;
-        *self = Self::new(spec);
+        let (spec, every) = (self.spec, self.every);
+        *self = Self::with_every(spec, every);
     }
 }
 
@@ -1722,47 +1754,84 @@ impl Session {
         }
     }
 
-    /// 添加记录器（M3-04）：节点标量响应（`disp`/`vel`/`accel`/`reaction`）或单元轴力；返回其下标。
-    /// 每个成功步（静态 / 位移控制 / 时程，commit 与 `time` 更新之后）自动记 `(time, value)`。
+    /// 添加记录器（M3-04；`every = 1` 每个成功步记录）：节点标量响应（`disp`/`vel`/`accel`/`reaction`）
+    /// 或单元字段分量；返回其下标。每个成功步（静态 / 位移控制 / 弧长 / 自适应 / 时程，commit 与
+    /// `time` 更新之后）自动记 `(time, value)`。
     pub fn add_recorder(&mut self, spec: RecorderSpec) -> Result<usize, FeaError> {
+        self.add_recorder_with_every(spec, 1)
+    }
+
+    /// 添加带采样间隔的记录器（M7-12）：每 `every` 个成功步（第 `every`、`2·every`… 个成功步）记一条
+    /// 样本；`every` 须为 `1..=MAX_RECORDER_EVERY` 的整数（否则 `badArgs`，失败不改状态）。
+    pub fn add_recorder_with_every(
+        &mut self,
+        spec: RecorderSpec,
+        every: usize,
+    ) -> Result<usize, FeaError> {
         self.validate_recorder_spec(&spec, "recorder")?;
+        validate_recorder_every(every, "recorder")?;
         self.recorders.push(Recorder {
             spec,
+            every,
+            steps_since_record: 0,
             times: Vec::new(),
             values: Vec::new(),
         });
         Ok(self.recorders.len() - 1)
     }
 
-    /// 添加包络记录器（M3-06）：规格与校验同 [`Session::add_recorder`]；返回其下标。
+    /// 添加包络记录器（M3-06；`every = 1`）：规格与校验同 [`Session::add_recorder`]；返回其下标。
     /// 每个成功步更新极值（`max/min/absMax` + 首次达到时刻），不保存逐 step 历史。
     pub fn add_envelope_recorder(&mut self, spec: RecorderSpec) -> Result<usize, FeaError> {
+        self.add_envelope_recorder_with_every(spec, 1)
+    }
+
+    /// 添加带采样间隔的包络记录器（M7-12）：每 `every` 个成功步纳入一次极值/计数；`every` 校验同
+    /// [`Session::add_recorder_with_every`]。
+    pub fn add_envelope_recorder_with_every(
+        &mut self,
+        spec: RecorderSpec,
+        every: usize,
+    ) -> Result<usize, FeaError> {
         self.validate_recorder_spec(&spec, "envelopeRecorder")?;
-        self.envelopes.push(Envelope::new(spec));
+        validate_recorder_every(every, "envelopeRecorder")?;
+        self.envelopes.push(Envelope::with_every(spec, every));
         Ok(self.envelopes.len() - 1)
     }
 
-    /// 把当前（已提交）状态记到所有记录器 / 包络记录器：`t = self.time`。
+    /// 把当前（已提交）状态记到到期的记录器 / 包络记录器：`t = self.time`。
+    ///
+    /// M7-12 采样定时器：每条记录器 / 包络各自维护 `steps_since_record`（初始 0）；本函数在每个成功步
+    /// 调用一次，所有条目 `+1`，达 `every` 的条目在此刻采样（`times`/`values` 追加或 `Envelope::update`）
+    /// 并归零。`every = 1` 时全部条目每步到期（与 M3-04 起行为逐位一致）。失败步不调用本函数，计数不变。
     fn record_step(&mut self) {
         if self.recorders.is_empty() && self.envelopes.is_empty() {
             return;
         }
         let t = self.time;
-        let rspecs: Vec<RecorderSpec> = self.recorders.iter().map(|r| r.spec).collect();
-        let rvals: Vec<f64> = rspecs
-            .into_iter()
-            .map(|spec| self.sample_value(spec))
-            .collect();
-        for (i, v) in rvals.into_iter().enumerate() {
+        let mut rdue: Vec<(usize, RecorderSpec)> = Vec::new();
+        for (i, r) in self.recorders.iter_mut().enumerate() {
+            r.steps_since_record += 1;
+            if r.steps_since_record >= r.every {
+                r.steps_since_record = 0;
+                rdue.push((i, r.spec));
+            }
+        }
+        for (i, spec) in rdue {
+            let v = self.sample_value(spec);
             self.recorders[i].times.push(t);
             self.recorders[i].values.push(v);
         }
-        let especs: Vec<RecorderSpec> = self.envelopes.iter().map(|e| e.spec).collect();
-        let evals: Vec<f64> = especs
-            .into_iter()
-            .map(|spec| self.sample_value(spec))
-            .collect();
-        for (i, v) in evals.into_iter().enumerate() {
+        let mut edue: Vec<(usize, RecorderSpec)> = Vec::new();
+        for (i, e) in self.envelopes.iter_mut().enumerate() {
+            e.steps_since_record += 1;
+            if e.steps_since_record >= e.every {
+                e.steps_since_record = 0;
+                edue.push((i, e.spec));
+            }
+        }
+        for (i, spec) in edue {
+            let v = self.sample_value(spec);
             self.envelopes[i].update(t, v);
         }
     }

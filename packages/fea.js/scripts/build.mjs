@@ -1418,16 +1418,18 @@ export type ElementField =
   | "sectionDeformation"
   | "stress"
   | "strain";
-/** m.recorder / m.envelopeRecorder 选项（M3-04 / M3-06 / M7-07）：节点标量响应或单元字段分量（可选字段 null/undefined 视同缺省）。 */
+/** m.recorder / m.envelopeRecorder 选项（M3-04 / M3-06 / M7-07 / M7-12）：节点标量响应或单元字段分量；every = 采样间隔（正整数，默认 1；可选字段 null/undefined 视同缺省）。 */
 export type RecorderOptions =
-  | { node: Node; dof: string | number; response?: "disp" | "vel" | "accel" | "reaction" }
-  | { element: ElementRef; field: ElementField; component?: number };
+  | { node: Node; dof: string | number; response?: "disp" | "vel" | "accel" | "reaction"; every?: number }
+  | { element: ElementRef; field: ElementField; component?: number; every?: number };
 export declare class Recorder {
   values(): Float64Array;
   times(): Float64Array;
   toCSV(): string;
   clear(): void;
   readonly length: number;
+  readonly every: number;
+  readonly stepsSinceRecord: number;
 }
 export declare class EnvelopeRecorder {
   max(): number;
@@ -1438,6 +1440,8 @@ export declare class EnvelopeRecorder {
   absMaxTime(): number;
   clear(): void;
   readonly length: number;
+  readonly every: number;
+  readonly stepsSinceRecord: number;
 }
 export declare class ElementRef {
   readonly tag: number;

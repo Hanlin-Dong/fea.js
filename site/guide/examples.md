@@ -39,6 +39,7 @@
 | `constraints_equal_dof_rigid_link.js` | 主从约束 `m.equalDOF(master, slave, dofs)`（1-based dofs）与 `m.rigidLink("bar" \| "beam", master, slave)`：1D 串联/主固定/链、2D 全 dof vs 部分 dof、3D 双柱、bar 转动自由与从节点荷载传递、beam 2D 偏心杠杆项 / 3D 刚体运动学、P-Delta、校验错误与不支持路径（时程/特征值/位移控制 → `unimplemented`）、快照往返与续算 |
 | `imposed_motion.js` | 规定节点位移时程 `m.imposedMotion({ node, dof, series })`（dof 1-based）：轴向杆支座沉降解析、悬臂梁支座转动（`Trig` 刚体运动）/ 平动（`Path`）/ 转动沉降（`M = 3EIθ/L`）、P-Delta 顶节点规定位移与等效荷载对照、Steel01 `Path` 循环与独立材料参考对照、多 imposedMotion（固定+非固定）/ `Constant` 阶跃 / `Path` 首值 t=0 语义、校验错误与不支持路径（时程/位移控制/弧长/自适应/特征值/模态阻尼/反应谱 → `unimplemented`）、快照往返/续算/旧快照/畸形、recorder 与包络 |
 | `two_node_link.js` | 两节点连接单元 `TwoNodeLink`（2D/3D，按局部方向配单轴材料，槽位可 `null`）：2D 轴向/剪切/转动三槽解析、45° `orientation` 解耦、默认方向、`null` 槽位、平行单元、等效 `Truss` 逐点、3D 6 槽 + `vecxz` 与缺省方向、Steel01 循环对等效 `Truss`、静力 7 算法/位移控制/弧长/自适应、时程 Newmark、`eigen`、recorder/envelope、校验错误、快照往返/续算/畸形 |
+| `recorder_sampling.js` | recorder 采样定时器 `every`（每 k 个成功步采样）：2D 悬臂梁 `every=1` 参考 vs `every=2/3/20` 过滤逐位对照、Envelope 手算、`run(1)×7 == run(7)`、6 步连续 vs 奇/偶中途 `toJSON`/`saveBinary` 快照相位续算逐字节一致、选项校验（`0`/负/小数/字符串/`NaN`/Inf/`null`）与快照畸形/旧快照兼容 |
 
 ## 示例 A：`Steel01` 单杆拉伸 + Newton 迭代
 

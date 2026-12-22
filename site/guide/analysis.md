@@ -333,7 +333,7 @@ m.setTime(2.0);                  // 只改时间（不动已冻结荷载）
 | `a.testNorms()` | 自创建以来各成功步的收敛范数（累积；定义同 `res.norms`） |
 | `a.time` | 当前模型时间 |
 | `res.time` | 当前伪时间 / 荷载因子 |
-| `m.envelopeRecorder(opts)` | 包络记录器：选项/校验同 `recorder`（含单元新字段/分量）；`max()`/`min()`/`absMax()` + `maxTime()`/`minTime()`/`absMaxTime()`（首次达到；无样本 → `NaN`；NaN 样本计 `length` 不参与极值）· `length` · `clear()` |
+| `m.envelopeRecorder(opts)` | 包络记录器：选项/校验同 `recorder`（含单元新字段/分量与 `every`）；每 `every` 个成功步更新 `max()`/`min()`/`absMax()` + `maxTime()`/`minTime()`/`absMaxTime()`（首次达到；无样本 → `NaN`；NaN 样本计 `length` 不参与极值）· `length`（采样样本数）· `every` · `stepsSinceRecord` · `clear()`（清空并相位归零） |
 
 ## 诊断与记录（recorder）
 
@@ -344,13 +344,19 @@ const rAx   = m.recorder({ element: el, field: "axialForce" });       // 标量
 const rBf1  = m.recorder({ element: el, field: "basicForce", component: 1 }); // 分量 0-based
 const rStr  = m.recorder({ element: quad, field: "stress", component: 0 });
 // 单元 field：axialForce | basicForce | basicDeformation | sectionForce | sectionDeformation | stress | strain
+// 采样定时器：every = 正整数间隔（默认 1 = 每个成功步记录；第 every、2·every… 个成功步采样）
+const rSlow = m.recorder({ node: n2, dof: "ux", every: 2 });
+const eSlow = m.envelopeRecorder({ node: n2, dof: "ux", every: 3 });
 
 a.run(10);
 rDisp.length;        // 10（每个成功步记一条；失败步不计）
 rDisp.values();      // Float64Array(10)
 rDisp.times();       // Float64Array(10) —— 每步后的 time
 rDisp.toCSV();       // "time,value\n…"
-rDisp.clear();       // 清空历史（仍继续记录）
+rDisp.clear();       // 清空历史并相位归零（every 不变；仍继续记录）
+rSlow.length;        // 5（every=2 → 第 2,4,6,8,10 步）
+rSlow.every;         // 2
+rSlow.stepsSinceRecord; // 0..every-1
 
 // 包络记录器：只保留极值与首次达到时刻
 const eUx = m.envelopeRecorder({ node: n2, dof: "ux" });
@@ -363,9 +369,9 @@ const nnz = new DataView(kbuf).getUint32(4, true);
 const kvals = new Float64Array(kbuf, 8, nnz);
 ```
 
-- 记录发生在每个成功步完成（状态提交、时间更新）之后；`disp`/`vel`/`accel`/`reaction` 取节点已提交状态，单元字段取该 `Element` 响应（按 `basicForce()` / `sectionForce()` / `stress()` 等展平顺序取第 `component` 个分量，0-based）。
-- `dof` 可写 dof 名（`"ux"`/`"uy"`/`"rz"`…）或 1-based 序号；`node` 与 `element` 二选一、选项严格校验（未知键/未知字段/非负整数外 `component` → `badArgs`；可选字段 `null`/`undefined` 视同缺省，节点给 `component:null`/`field:null`/`response:null` 视同未给）；该单元不支持该字段或 `component` 越界在创建时 `badArgs`（消息含元素 tag/field/component）；旧 `{ element, field: "axialForce" }`（`component` 缺省/`null`/0）对不支持轴向力的元素保持 `unimplemented`；记录时响应缺失/变短记 `NaN`（包络计数但不参与极值）。
-- 快照：`toJSON()` / `saveBinary()` 保留记录器规格与历史、包络状态（恢复后继续追加与连续运行一致；旧快照缺字段按空列表兼容）；recorder 样本值的 `NaN`/`±Infinity` 用字符串 `"NaN"`/`"Infinity"`/`"-Infinity"` 编码；envelope 极值/时刻只允许全 `NaN` 或全有限（`count>0` 的 `±Infinity` 拒绝），并校验 `max>=min`、`absMax` 与时刻自洽。
+- 记录发生在每个成功步完成（状态提交、时间更新）之后；`disp`/`vel`/`accel`/`reaction` 取节点已提交状态，单元字段取该 `Element` 响应（按 `basicForce()` / `sectionForce()` / `stress()` 等展平顺序取第 `component` 个分量，0-based）。`every`（默认 1）为采样间隔：每条记录器独立计数，每 `every` 个成功步采样一次（第 `every`、`2·every`… 个成功步）；失败步与 `run(0)` 不推进相位；`every` 须为 `1..=4294967295` 的整数（`null`/`undefined` 默认 1；`NaN`/`±Infinity` → `nonFinite`，其余非法 → `badArgs`）。
+- `dof` 可写 dof 名（`"ux"`/`"uy"`/`"rz"`…）或 1-based 序号；`node` 与 `element` 二选一、选项严格校验（未知键/未知字段/非负整数外 `component`/非法 `every` → `badArgs`；可选字段 `null`/`undefined` 视同缺省，节点给 `component:null`/`field:null`/`response:null` 视同未给）；该单元不支持该字段或 `component` 越界在创建时 `badArgs`（消息含元素 tag/field/component）；旧 `{ element, field: "axialForce" }`（`component` 缺省/`null`/0）对不支持轴向力的元素保持 `unimplemented`；记录时响应缺失/变短记 `NaN`（包络计数但不参与极值）。
+- 快照：`toJSON()` / `saveBinary()` 保留记录器规格与历史、包络状态与采样相位（`recorders[{spec, every, stepsSinceRecord, times, values}]`、`envelopes[{spec, every, stepsSinceRecord, count, max, maxTime, min, minTime, absMax, absMaxTime}]`；旧快照缺字段按空列表/`every=1`、`stepsSinceRecord=0` 兼容；中途快照恢复按保存相位续采样，与连续运行逐字节一致）；recorder 样本值的 `NaN`/`±Infinity` 用字符串 `"NaN"`/`"Infinity"`/`"-Infinity"` 编码；envelope 极值/时刻只允许全 `NaN` 或全有限（`count>0` 的 `±Infinity` 拒绝），并校验 `max>=min`、`absMax` 与时刻自洽、`every`/`stepsSinceRecord` 合法（否则 `fromJSON`/`loadBinary` 即 `badArgs`）。
 
 ## 模态与反应谱（`eigen` / `responseSpectrum`）
 
