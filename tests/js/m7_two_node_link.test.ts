@@ -5,6 +5,9 @@
 // 等效 Truss 逐点、静力各算法/DC/ArcLength/MinUnbalDispNorm、时程 5 积分器、eigen、
 // recorder/envelope、全部校验错误（badArgs/nonFinite/unknown key）、快照往返/续算/旧/畸形。
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   Model,
   Elastic,
@@ -30,6 +33,9 @@ import {
   ConstantSeries,
   LinearSeries,
 } from "fea.js";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const golden = JSON.parse(readFileSync(path.join(here, "../golden/M7_two_node_link.json"), "utf8"));
 
 function expectFeaError(fn: () => unknown, code: string, part?: string) {
   let err: any = null;
@@ -171,6 +177,7 @@ describe("M7-11 · TwoNodeLink 构造 / 解析 / 方向", () => {
     closeVec(el.basicDeformation(), [0, 0.01, 0.002], 1e-12, "bd");
     expectFeaError(() => el.axialForce(), "unimplemented", "axialForce");
     expectFeaError(() => m.recorder({ element: el, field: "axialForce" }), "unimplemented", "axialForce");
+    expectFeaError(() => m.recorder({ element: el, field: "axialForce", component: 0 }), "unimplemented", "axialForce");
     expectFeaError(() => m.recorder({ element: el, field: "axialForce", component: 1 }), "badArgs", "axialForce");
 
     const m2 = new Model({ ndm: 2, ndf: 2 });
@@ -218,6 +225,28 @@ describe("M7-11 · TwoNodeLink 构造 / 解析 / 方向", () => {
       expect(Array.from(A.e.force())).toEqual(Array.from(B.e.force()));
       close(A.e.axialForce(), 10 * s, 1e-12, "N");
     }
+  });
+
+  it("null 槽位保留几何投影：orientation [0.6,0.8]、[null, Elastic(500)] 的 basicDeformation/basicForce", () => {
+    const m = new Model({ ndm: 2, ndf: 2 });
+    const n1 = m.addNode(1, 0, 0);
+    const n2 = m.addNode(2, 0, 0);
+    n1.fix("all");
+    n2.fix("ux");
+    const el = m.addElement(
+      new TwoNodeLink({
+        i: n1,
+        j: n2,
+        materials: [null, new Elastic({ E: 500 })],
+        orientation: [0.6, 0.8],
+      }),
+    );
+    m.plainPattern().nodalLoad(n2, { fy: 2 });
+    runStatic(m);
+    closeVec(n2.disp(), [0, 2 / 180], 1e-12, "u");
+    closeVec(el.basicDeformation(), [(0.8 * 2) / 180, (0.6 * 2) / 180], 1e-12, "bd（空槽为几何投影）");
+    closeVec(el.basicForce(), [0, (500 * 0.6 * 2) / 180], 1e-12, "bf（空槽恒 0）");
+    expectFeaError(() => el.axialForce(), "unimplemented", "axialForce");
   });
 
   it("3D 6 槽 + vecxz（x=(0,0,1), vecxz=(-1,0,0) → y=(0,1,0), z=(-1,0,0)）+ 缺省方向/vecxz", () => {
@@ -466,6 +495,13 @@ describe("M7-11 · TwoNodeLink 分析路径 / recorder / 快照 / 校验", () =>
     expectFeaError(() => m3.addElement(new TwoNodeLink({ i: a1, j: a2, materials: mats, vecxz: [0, 0, 1, 0] })), "badArgs");
     const ok3 = m3.addElement(new TwoNodeLink({ i: a1, j: a2, materials: mats, vecxz: [0, 1, 0] }));
     expect(ok3.tag).toBe(1);
+    // 3D 缺省方向沿 z + 缺省 vecxz=[0,0,1] → 创建期 badArgs；节点沿 x 的合法缺省通过
+    expectFeaError(() => m3.addElement(new TwoNodeLink({ i: a1, j: a2, materials: mats })), "badArgs", "parallel");
+    const m3x = new Model({ ndm: 3, ndf: 6 });
+    const x1 = m3x.addNode(1, 0, 0, 0);
+    const x2 = m3x.addNode(2, 2, 0, 0);
+    const okx = m3x.addElement(new TwoNodeLink({ i: x1, j: x2, materials: mats }));
+    expect(okx.tag).toBe(1);
     expectFeaError(
       () =>
         m3.addElement(
@@ -558,5 +594,136 @@ describe("M7-11 · TwoNodeLink 分析路径 / recorder / 快照 / 校验", () =>
     bad((v) => (v.elements[0].state.deformation = [0]));
     bad((v) => (v.elements[0].state.extra = 1));
     bad((v) => (v.elements[0].extra = 1));
+    bad((v) => (v.elements[0].i = 99));
+    bad((v) => (v.elements[0].state.force[1] = 7));
+    bad((v) => (v.elements[0].state.tangent[1] = 9));
+    bad((v) => (v.elements[0].state.cForce[1] = 7));
+    bad((v) => (v.elements[0].state.cTangent[1] = 9));
+
+    // 3D 缺省方向 + vecxz 平行：JSON 恢复入口拒绝（合法 base 往返通过）
+    const m3 = new Model({ ndm: 3, ndf: 6 });
+    const b1 = m3.addNode(1, 0, 0, 0);
+    const b2 = m3.addNode(2, 0, 0, 2);
+    m3.addElement(
+      new TwoNodeLink({
+        i: b1,
+        j: b2,
+        materials: [new Elastic({ E: 1 }), new Elastic({ E: 2 }), new Elastic({ E: 3 })],
+        orientation: [0, 0, 1],
+        vecxz: [0, 1, 0],
+      }),
+    );
+    const base3 = m3.toJSON();
+    expect(Model.fromJSON(base3).toJSON()).toBe(base3);
+    const j3 = JSON.parse(base3);
+    j3.elements[0].orientation = null;
+    j3.elements[0].vecxz = [0, 0, 1];
+    expectFeaError(() => Model.fromJSON(JSON.stringify(j3)), "badArgs", "parallel");
+    j3.elements[0].vecxz = null;
+    expectFeaError(() => Model.fromJSON(JSON.stringify(j3)), "badArgs", "parallel");
+    j3.elements[0].vecxz = [0, 1, 0];
+    expect(Model.fromJSON(JSON.stringify(j3)).toJSON()).toContain('"orientation": null');
+  });
+});
+
+describe("M7-11 · TwoNodeLink golden 对拍 / 大有限数缩放归一化", () => {
+  it("线性 7 协议（含非重合 2d_ndf3_noncoincident / 3d_6slot_noncoincident）与 OpenSees 3.8 golden 一致", () => {
+    const rtol: number = golden.tolerance.rtol;
+    const atol: number = golden.tolerance.atol;
+    const closeG = (got: ArrayLike<number>, want: number[], what: string) => {
+      expect(got.length, `${what} length`).toBe(want.length);
+      for (let i = 0; i < want.length; i++) {
+        const d = Math.abs(got[i] - want[i]);
+        expect(d, `${what}[${i}]: got ${got[i]}, want ${want[i]}`).toBeLessThanOrEqual(atol + rtol * Math.max(Math.abs(got[i]), Math.abs(want[i])));
+      }
+    };
+    const lin = golden.values.protocols.filter((p: any) => p.name !== "2d_steel01_cycle");
+    expect(lin.length).toBe(7);
+    const dofKeys = ["ux", "uy", "uz", "rx", "ry", "rz"];
+    const loadKeys = ["fx", "fy", "mz"];
+    const loadKeys3 = ["fx", "fy", "fz", "mx", "my", "mz"];
+    const names = new Set<string>();
+    for (const p of lin) {
+      const m = new Model({ ndm: p.ndm, ndf: p.ndf });
+      const n1 = m.addNode(1, ...p.coords[0]);
+      const n2 = m.addNode(2, ...p.coords[1]);
+      n1.fix("all");
+      const fix2: string[] = [];
+      p.fix2.forEach((f: number, i: number) => {
+        if (f === 1) fix2.push(dofKeys[i]);
+      });
+      if (fix2.length > 0) n2.fix(...fix2);
+      const mats = p.materials.map((mv: any) =>
+        mv === null ? null : new Elastic({ E: mv.params.E }),
+      );
+      const opts: any = { i: n1, j: n2, materials: mats };
+      if (p.orientation !== null) opts.orientation = p.orientation;
+      if (p.vecxz !== null) opts.vecxz = p.vecxz;
+      const el = m.addElement(new TwoNodeLink(opts));
+      const keys = p.ndf === 3 ? loadKeys : p.ndf === 6 ? loadKeys3 : ["fx", "fy"];
+      const load: any = {};
+      p.load.forEach((v: number, i: number) => (load[keys[i]] = v));
+      m.plainPattern().nodalLoad(n2, load);
+      m.analysis("static", { integrator: new LoadControl({ stepSize: 1 }), algorithm: new Linear() }).run(1);
+      closeG(n2.disp(), p.disp, `${p.name} disp`);
+      closeG(el.basicDeformation(), p.basicDeformation, `${p.name} basicDeformation`);
+      closeG(el.basicForce(), p.basicForce, `${p.name} basicForce`);
+      const coincident = JSON.stringify(p.coords[0]) === JSON.stringify(p.coords[1]);
+      if (coincident || p.ndf === 2) closeG(el.force(), p.eleForce, `${p.name} eleForce`);
+      names.add(p.name);
+    }
+    expect(names.has("2d_ndf3_noncoincident")).toBe(true);
+    expect(names.has("3d_6slot_noncoincident")).toBe(true);
+  });
+
+  it("大有限数 orientation / vecxz（1e308）缩放归一化与普通同方向向量等价", () => {
+    const solve2d = (ori: number[]) => {
+      const m = new Model({ ndm: 2, ndf: 2 });
+      const n1 = m.addNode(1, 0, 0);
+      const n2 = m.addNode(2, 0, 0);
+      n1.fix("all");
+      const el = m.addElement(
+        new TwoNodeLink({
+          i: n1,
+          j: n2,
+          materials: [new Elastic({ E: 100 }), new Elastic({ E: 200 })],
+          orientation: ori,
+        }),
+      );
+      m.plainPattern().nodalLoad(n2, { fx: 1, fy: 2 });
+      runStatic(m);
+      return { u: Array.from(n2.disp()), bf: Array.from(el.basicForce()) };
+    };
+    const a2 = solve2d([1e308, 1e308]);
+    const b2 = solve2d([1, 1]);
+    closeVec(a2.u, b2.u, 1e-14, "2D big orientation u");
+    closeVec(a2.bf, b2.bf, 1e-14, "2D big orientation bf");
+
+    const solve3d = (ori: number[] | null, vecxz: number[] | null) => {
+      const m = new Model({ ndm: 3, ndf: 6 });
+      const n1 = m.addNode(1, 0, 0, 0);
+      const n2 = m.addNode(2, 0, 0, 2);
+      n1.fix("all");
+      n2.fix("rx", "ry", "rz");
+      const opts: any = {
+        i: n1,
+        j: n2,
+        materials: [new Elastic({ E: 100 }), new Elastic({ E: 200 }), new Elastic({ E: 300 })],
+      };
+      if (ori !== null) opts.orientation = ori;
+      if (vecxz !== null) opts.vecxz = vecxz;
+      const el = m.addElement(new TwoNodeLink(opts));
+      m.plainPattern().nodalLoad(n2, { fx: 1, fy: 2, fz: 3 });
+      runStatic(m);
+      return { u: Array.from(n2.disp()), bf: Array.from(el.basicForce()) };
+    };
+    const ao = solve3d([1e308, 1e308, 0], null);
+    const bo = solve3d([1, 1, 0], null);
+    closeVec(ao.u, bo.u, 1e-14, "3D big orientation u");
+    closeVec(ao.bf, bo.bf, 1e-14, "3D big orientation bf");
+    const av = solve3d([0, 0, 1], [1e308, 1e308, 0]);
+    const bv = solve3d([0, 0, 1], [1, 1, 0]);
+    closeVec(av.u, bv.u, 1e-14, "3D big vecxz u");
+    closeVec(av.bf, bv.bf, 1e-14, "3D big vecxz bf");
   });
 });

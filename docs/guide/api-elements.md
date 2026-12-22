@@ -485,10 +485,10 @@ const link = m.addElement(new TwoNodeLink({
 
 | 选项 | 类型 | 说明 |
 |---|---|---|
-| `i`, `j` | `Node` | 两端节点（`i !== j`，可坐标重合）；不存在 → `notFound`，`i === j` → `badArgs` |
+| `i`, `j` | `Node` | 两端节点（`i !== j`，可坐标重合；节点非重合时仍按零长度弹簧取相对位移/转角，不引入刚体臂/长度修正，等价于 OpenSees `-shearDist 1.0`）；创建时不存在 → `notFound`，快照恢复引用不存在节点 → `badArgs`；`i === j` → `badArgs` |
 | `materials` | `Array<UniaxialMaterial \| null>` | 槽位数组（长度 `1..=ndf`，至少一个非 `null`）；`null`/`undefined` 表示该方向不耦合（无刚度/无内力）；2D `ndm=2, ndf=2` 仅槽 0/1，`ndf=3` 槽 0/1/2；3D 槽 0..5 |
 | `orientation` | `number[] \| Float64Array` | 可选，局部 x 向量（2D 2 分量 / 3D 3 分量；非零有限）；缺省 `(p_j − p_i)/|p_j − p_i|`，节点重合回退 `[1, 0]` / `[1, 0, 0]` |
-| `vecxz` | `number[] \| Float64Array` | 仅 3D（2D 传入 → `badArgs`）：局部 xz 平面向量，缺省 `[0, 0, 1]`；与 x 平行 → `badArgs` |
+| `vecxz` | `number[] \| Float64Array` | 仅 3D（2D 传入 → `badArgs`）：z 参考向量，缺省 `[0, 0, 1]`；局部轴 `z = normalize(vecxz − (vecxz·x)x)`、`y = z × x`（等价 OpenSees `-orient` 第二向量（y 参考）取 `y_ops = normalize(vecxz × x)`）；与解析出的 x（含缺省 `j − i`）平行 → `badArgs`；`1e308` 级大有限数按缩放范数归一化 |
 
 **模型维度**：2D `ndm=2, ndf=2|3`；3D `ndm=3, ndf=6`；其它 `(ndm, ndf)` → `badArgs`。
 
@@ -497,12 +497,12 @@ const link = m.addElement(new TwoNodeLink({
 - 3D 槽 0..2 = 局部 x/y/z 平动、槽 3..5 = 局部 rx/ry/rz 转动（`d_k = t_k·(θ_j − θ_i)`）；局部轴 `y = normalize(vecxz × x)`、`z = x × y`（与 `ElasticBeamColumn3D` 的 `vecxz` 约定一致）；
 - 零长度连接：平动 `d_k = t_k·(u_j − u_i)`；`q_k = σ_k(d_k)`（单轴材料 `stress`）；`K = Σ k_k b_k b_kᵀ`；i 端节点力 `−Σ q_k t_k`、j 端 `+Σ q_k t_k`；
 - 材料 trial / commit / revert 级联；单元自身零质量（时程/eigen 需节点质量或其它单元质量）；
-- 查询：`force()` = `[f_i, f_j]`（长度 `2·ndf`）；`basicForce()` = 各槽位 `q_k`（长度 = 槽位数，空槽 0）；`basicDeformation()` = 各槽位 `d_k`（长度 = 槽位数）；`axialForce()` 仅槽 0 有材料时返回 `q_0`（否则 `unimplemented`）；`stress()` / `strain()` / `sectionForce()` / `sectionDeformation()` → `unimplemented`；
-- recorder：`basicForce` / `basicDeformation` 支持全部槽位分量；`axialForce` 需槽 0 有材料（旧形态 `{field:"axialForce"}` 槽 0 空 → `unimplemented`，显式 `component` 新形态 → `badArgs`）；
+- 查询：`force()` = `[f_i, f_j]`（长度 `2·ndf`）；`basicForce()` = 各槽位 `q_k`（长度 = 槽位数，空槽恒 0）；`basicDeformation()` = 各槽位 `d_k`（长度 = 槽位数，所有槽位保留几何投影，含空槽）；`axialForce()` 仅槽 0 有材料时返回 `q_0`（否则 `unimplemented`）；`stress()` / `strain()` / `sectionForce()` / `sectionDeformation()` → `unimplemented`；
+- recorder：`basicForce` / `basicDeformation` 支持全部槽位分量；`axialForce` 需槽 0 有材料（槽 0 为 `null` 时：旧形态 `{field:"axialForce"}` 或显式 `component: 0` 仍走旧路径 → `unimplemented`；`component ≥ 1` → `badArgs`）；
 - 分析路径：静力 `LoadControl` 7 算法 / `DisplacementControl` 6 非线性算法 / `ArcLength` / `MinUnbalDispNorm`、时程 5 积分器、`eigen`、recorder/envelope 均可用（随通用路径）；与约束组合未专门限制；
-- 快照：`toJSON()` / `saveBinary()` 保存配置 + 材料状态 + 单元缓存（`materials` 槽位数组、`orientation` / `vecxz` 原样 `null` 或数组、`state: { deformation, force, tangent }`）；恢复严格校验；旧快照兼容；Steel01 中途恢复续算逐字节一致。
+- 快照：`toJSON()` / `saveBinary()` 保存配置 + 材料状态 + 单元缓存（`materials` 槽位数组、`orientation` / `vecxz` 原样 `null` 或数组、`state: { deformation, force, tangent, cDeformation, cForce, cTangent }`）；恢复严格校验（含以节点坐标解析局部轴校验 `vecxz` 平行、空槽 `force/tangent/cForce/cTangent` 必须为 0、元素/约束缺失节点 → `badArgs`）；旧快照兼容；Steel01 中途恢复续算逐字节一致。
 
-**错误**：`i === j`、空/全 `null`/超 `ndf` 槽位、`orientation` 零/长度错、2D `vecxz`、`vecxz` 零/平行、未知选项键、非法材料、`i`/`j` 非 `Node` 句柄 → `badArgs`；`orientation`/`vecxz` 含 `NaN`/±Infinity → `nonFinite`；失败不改模型状态。
+**错误**：`i === j`、空/全 `null`/超 `ndf` 槽位、`orientation` 零/长度错、2D `vecxz`、`vecxz` 零/平行（含 3D 缺省方向沿 z + 缺省 `vecxz`）、未知选项键、非法材料、`i`/`j` 非 `Node` 句柄 → `badArgs`；`orientation`/`vecxz` 含 `NaN`/±Infinity → `nonFinite`；失败不改模型状态。
 
 ```js
 // 3D 六槽 + vecxz（x=(0,0,1)、vecxz=(−1,0,0) → y=(0,1,0)、z=(−1,0,0)）

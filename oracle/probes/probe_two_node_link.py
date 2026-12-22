@@ -8,15 +8,21 @@
   1. 语法要求 `-mat matTags` 与 `-dir dirs` 显式给出（缺任一 → 参数不足/告警）；`-orient`
      需 6 个数 `<x1 x2 x3 y1 y2 y3>`（2D 只取 x；y 由 x 逆时针旋转 90°；3D 用 x 与 y，
      y 对 x 正交化并各自归一，`z = x × y`）。
-  2. 零长度连接语义：`d_k = t_k · (u_j − u_i)`（平动槽）/ `t_k · (θ_j − θ_i)`（3D 转动槽）/
-     `rz_j − rz_i`（2D 转动槽）；`q_k = σ_k(d_k)`；i 侧节点力 `−q_k t_k`、j 侧 `+q_k t_k`
-     （`eleForce` = `[−Σ q_k t_k; +Σ q_k t_k]`，与 fea.js 一致）。节点不重合不引入长度修正。
+  2. 零长度连接语义（fea.js 一致）：`d_k = t_k · (u_j − u_i)`（平动槽）/ `t_k · (θ_j − θ_i)`
+     （3D 转动槽）/ `rz_j − rz_i`（2D 转动槽）；`q_k = σ_k(d_k)`；i 侧节点力 `−q_k t_k`、j 侧
+     `+q_k t_k`（`eleForce` = `[−Σ q_k t_k; +Σ q_k t_k]`）。节点不重合时 OpenSees 默认
+     `shearDist = 0.5` 有转动-平动刚体臂耦合；显式 `-shearDist 1.0`（2D）/ `-shearDist 1.0 1.0`
+     （3D）退化为零长度弹簧，与 fea.js 等价（spec §7）。示例（2D ndf=3、节点 (0,0)-(1,0)、
+     x=(1,0)、Elastic [100,200,300]、Fy=1）：默认 `bd=[0,0.005,0.001666666667]`，
+     `-shearDist 1.0` `bd=[0,0.005,0]`；3D 同理默认 `bf=[0,1,0,0,0,0.5]`、
+     `-shearDist 1.0 1.0` `bf=[0,1,0,0,0,0]`。
   3. 缺省方向：节点不重合时局部 x = `(p_j − p_i)/|p_j − p_i|`（2D/3D 相同）；节点重合且
      未给 `-orient` → x=0 → 刚度/力为 NaN（fea.js 回退 `[1,0]` / `[1,0,0]`，见 spec §6）。
      3D 缺省 y = normalize(globalY − (globalY·x)x)、z = x × y（fea.js 按 beam3d 的 `vecxz`
-     缺省 `[0,0,1]` 取 z 投影，固定 x 时两者可能相差绕 x 的 90°；显式给 `vecxz` 可复现）。
+     缺省 `[0,0,1]` 取 z 投影，固定 x 时两者可能相差绕 x 的 90°；OpenSees `-orient` 第二向量
+     是 y 参考，golden 映射 `y_ops = normalize(vecxz × x)`，显式给出即可复现）。
   4. `basicDeformation`/`basicForce` 在 `-dir` 列出的方向上返回（按 `-dir` 顺序）；fea.js 按槽位
-     数组返回并在无材料槽填 0（见 spec §3）。
+     数组返回：空槽 `basicForce = 0`，`basicDeformation` 保留几何投影（见 spec §3）。
   5. 2D `basicForce` 与 `eleResponse(1, "basicDeformation")` 可用于对拍；golden
      `tests/golden/M7_two_node_link.json` 由 `oracle/cases/M7_two_node_link.py` 生成。
 """
@@ -37,10 +43,10 @@ def ops_mod():
     return ops
 
 
-def lin_2d(coords, mats, dirs, orient, load, fix2=None):
+def lin_2d(coords, mats, dirs, orient, load, fix2=None, ndf=2, shear_dist=None):
     ops = ops_mod()
     ops.wipe()
-    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    ops.model("basic", "-ndm", 2, "-ndf", ndf)
     ops.node(1, *coords[0])
     ops.node(2, *coords[1])
     for k, e in enumerate(mats, 1):
@@ -48,10 +54,12 @@ def lin_2d(coords, mats, dirs, orient, load, fix2=None):
     args = ["-mat"] + list(range(1, len(mats) + 1)) + ["-dir"] + list(dirs)
     if orient is not None:
         args += ["-orient"] + list(orient)
+    if shear_dist is not None:
+        args += ["-shearDist"] + list(shear_dist)
     ops.element("twoNodeLink", 1, 1, 2, *args)
-    ops.fix(1, 1, 1)
+    ops.fix(1, *([1] * ndf))
     if fix2 is None:
-        fix2 = [0, 0]
+        fix2 = [0] * ndf
     ops.fix(2, *fix2)
     ops.timeSeries("Linear", 1)
     ops.pattern("Plain", 1, 1)
@@ -74,17 +82,21 @@ def lin_2d(coords, mats, dirs, orient, load, fix2=None):
     return out
 
 
-def lin_3d(mats, dirs, orient, load, fix2=None):
+def lin_3d(mats, dirs, orient, load, fix2=None, coords=None, shear_dist=None):
     ops = ops_mod()
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 6)
-    ops.node(1, 0.0, 0.0, 0.0)
-    ops.node(2, 0.0, 0.0, 0.0)
+    if coords is None:
+        coords = [(0.0, 0.0, 0.0), (0.0, 0.0, 0.0)]
+    ops.node(1, *coords[0])
+    ops.node(2, *coords[1])
     for k, e in enumerate(mats, 1):
         ops.uniaxialMaterial("Elastic", k, float(e))
     args = ["-mat"] + list(range(1, len(mats) + 1)) + ["-dir"] + list(dirs)
     if orient is not None:
         args += ["-orient"] + list(orient)
+    if shear_dist is not None:
+        args += ["-shearDist"] + list(shear_dist)
     ops.element("twoNodeLink", 1, 1, 2, *args)
     ops.fix(1, *([1] * 6))
     if fix2 is None:
@@ -106,10 +118,9 @@ def lin_3d(mats, dirs, orient, load, fix2=None):
         list(ops.eleForce(1)),
         list(ops.eleResponse(1, "basicDeformation")),
         list(ops.eleResponse(1, "basicForce")),
-        [ops.eleResponse(1, "basicDeformation")],
     )
     ops.wipe()
-    return out[:4]
+    return out
 
 
 def close(a, b, tol=1e-10):
@@ -259,6 +270,35 @@ def main() -> int:
     assert errs == 3, errs
     print("9) -mat & -dir are required by OpenSees 3.8: OK (3/3 rejected)")
     ops.wipe()
+
+    # 10) non-coincident nodes: default shearDist=0.5 has rigid-arm coupling; -shearDist 1.0
+    #     degenerates to zero-length spring semantics (matches fea.js)
+    u, ef, bd, bf = lin_2d([(0.0, 0.0), (1.0, 0.0)], (100, 200, 300), (1, 2, 3),
+                          (1, 0, 0, 0, 1, 0), (0, 1, 0), ndf=3)
+    assert close(u[1], 0.005833333333) and close(bd[1], 0.005) and close(bd[2], 0.001666666667)
+    assert close(bf[1], 1.0) and close(bf[2], 0.5)
+    u_sd, ef_sd, bd_sd, bf_sd = lin_2d(
+        [(0.0, 0.0), (1.0, 0.0)], (100, 200, 300), (1, 2, 3),
+        (1, 0, 0, 0, 1, 0), (0, 1, 0), ndf=3, shear_dist=(1.0,))
+    assert close(u_sd[1], 0.005) and close(bd_sd[1], 0.005) and close(bd_sd[2], 0.0)
+    assert close(bf_sd[1], 1.0) and close(bf_sd[2], 0.0)
+    print("10) 2D non-coincident: default shearDist=0.5 bd =",
+          [round(v, 12) for v in bd], "vs -shearDist 1.0 bd =",
+          [round(v, 12) for v in bd_sd], ": OK")
+
+    # 11) 3D non-coincident: default bf=[0,1,0,0,0,0.5] vs -shearDist 1.0 1.0 bf=[0,1,0,0,0,0]
+    u3, ef3, bd3, bf3 = lin_3d(
+        (100, 200, 300, 400, 500, 600), (1, 2, 3, 4, 5, 6), (1, 0, 0, 0, 1, 0),
+        (0, 1, 0, 0, 0, 0), coords=[(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)])
+    assert close(bf3[1], 1.0) and close(bf3[5], 0.5)
+    u3s, ef3s, bd3s, bf3s = lin_3d(
+        (100, 200, 300, 400, 500, 600), (1, 2, 3, 4, 5, 6), (1, 0, 0, 0, 1, 0),
+        (0, 1, 0, 0, 0, 0), coords=[(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)],
+        shear_dist=(1.0, 1.0))
+    assert close(bf3s[1], 1.0) and close(bf3s[5], 0.0) and close(bd3s[1], 0.005)
+    bf3r = [round(v, 12) for v in bf3]
+    bf3sr = [round(v, 12) for v in bf3s]
+    print("11) 3D non-coincident: default bf =", bf3r, "vs -shearDist 1.0 1.0 bf =", bf3sr, ": OK")
 
     # golden reproduction
     spec = importlib.util.spec_from_file_location("m7_tnl_case", CASE)

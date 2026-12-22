@@ -169,6 +169,7 @@ fn golden_linear_protocols_match_opensees() {
     let tol = rtol.max(g["tolerance"]["atol"].as_f64().unwrap());
     let mut max_d = 0.0f64;
     let mut n = 0usize;
+    let mut n_ef = 0usize;
     for p in g["values"]["protocols"].as_array().unwrap() {
         let name = p["name"].as_str().unwrap();
         if name == "2d_steel01_cycle" {
@@ -229,12 +230,20 @@ fn golden_linear_protocols_match_opensees() {
             tol,
             &format!("{name} disp"),
         ));
-        max_d = max_d.max(assert_vec_close(
-            &m.element_force(1).unwrap(),
-            &vec_f64(&p["eleForce"]),
-            tol,
-            &format!("{name} eleForce"),
-        ));
+        // 非重合节点且含转动 dof：OpenSees `eleForce` 的端力变换含局部 x 臂长 L 的力矩项
+        // （`M_i += −L·(x×F_j)`），fea.js `force()` = K_e·d 为零长度弹簧节点力；
+        // 两者 `disp` / `basicForce` / `basicDeformation` 一致，`eleForce` 仅重合节点（及
+        // ndf=2 无转动 dof 的协议）对拍（见 spec §7）。
+        let coincident = p["coords"][0] == p["coords"][1];
+        if coincident || ndf == 2 {
+            max_d = max_d.max(assert_vec_close(
+                &m.element_force(1).unwrap(),
+                &vec_f64(&p["eleForce"]),
+                tol,
+                &format!("{name} eleForce"),
+            ));
+            n_ef += 1;
+        }
         max_d = max_d.max(assert_vec_close(
             &m.basic_force(1).unwrap(),
             &vec_f64(&p["basicForce"]),
@@ -254,9 +263,12 @@ fn golden_linear_protocols_match_opensees() {
         );
         n += 1;
     }
-    assert_eq!(n, 5, "linear golden protocols");
+    assert_eq!(n, 7, "linear golden protocols");
+    assert_eq!(n_ef, 5, "coincident/ndf=2 protocols compared on eleForce");
     assert!(max_d <= 1e-10, "golden max diff {max_d:e}");
-    eprintln!("TwoNodeLink linear golden: {n} protocols, max|diff| = {max_d:.3e}");
+    eprintln!(
+        "TwoNodeLink linear golden: {n} protocols ({n_ef} eleForce), max|diff| = {max_d:.3e}"
+    );
 }
 
 #[test]
@@ -1223,6 +1235,19 @@ fn creation_validation_errors_leave_state_unchanged() {
     let mut sp = mk3([0.0, 0.0, 0.0], [0.0, 0.0, 2.0]);
     let r = sp.add_two_node_link(1, 2, mats3(), None, Some([0.0, 0.0, 1.0]));
     expect_err(r, "badArgs", "vecxz parallel to default orientation");
+    // 3D 缺省方向沿 z + 缺省 vecxz=[0,0,1] → 创建期 badArgs（不再等到 systemMatrix）
+    let mut defz = mk3([0.0, 0.0, 0.0], [0.0, 0.0, 2.0]);
+    let r = defz.add_two_node_link(1, 2, mats3(), None, None);
+    let msg = expect_err(
+        r,
+        "badArgs",
+        "3D default orientation along z + default vecxz",
+    );
+    assert!(msg.contains("parallel"), "{msg}");
+    // 合法缺省：节点沿 x，缺省方向 + 缺省 vecxz → 通过
+    let mut defx = mk3([0.0, 0.0, 0.0], [2.0, 0.0, 0.0]);
+    defx.add_two_node_link(1, 2, mats3(), None, None).unwrap();
+    assert!(defx.basic_force(1).is_ok());
     let mut ok3 = mk3([0.0, 0.0, 0.0], [0.0, 0.0, 2.0]);
     ok3.add_two_node_link(1, 2, mats3(), None, Some([0.0, 1.0, 0.0]))
         .unwrap();
@@ -1501,6 +1526,19 @@ fn snapshot_malformed_json_rejected() {
     check_bad_json("unknown element key", |v| {
         v["elements"][0]["extra"] = serde_json::json!(1.0);
     });
+    check_bad_json("missing node i=99", |v| {
+        v["elements"][0]["i"] = serde_json::json!(99);
+    });
+    for (field, val) in [
+        ("force", 7.0),
+        ("tangent", 9.0),
+        ("cForce", 7.0),
+        ("cTangent", 9.0),
+    ] {
+        check_bad_json(&format!("null slot {field} nonzero"), |v| {
+            v["elements"][0]["state"][field][1] = serde_json::json!(val);
+        });
+    }
 
     let mut m3 = Session::new(3, 6).unwrap();
     m3.add_node(1, &[0.0, 0.0, 0.0]).unwrap();
@@ -1612,6 +1650,36 @@ fn snapshot_malformed_binary_rejected() {
                 assert!(set_field(st, "state", state));
             }),
         ),
+        (
+            "missing node i=99",
+            Box::new(|st| {
+                assert!(set_field(st, "i", StateValue::int(99)));
+            }),
+        ),
+        (
+            "null slot force nonzero",
+            Box::new(|st| {
+                let mut state = st.get("state").unwrap().clone();
+                assert!(set_field(
+                    &mut state,
+                    "force",
+                    StateValue::Arr(vec![StateValue::num(0.0), StateValue::num(7.0)]),
+                ));
+                assert!(set_field(st, "state", state));
+            }),
+        ),
+        (
+            "null slot tangent nonzero",
+            Box::new(|st| {
+                let mut state = st.get("state").unwrap().clone();
+                assert!(set_field(
+                    &mut state,
+                    "tangent",
+                    StateValue::Arr(vec![StateValue::num(0.0), StateValue::num(9.0)]),
+                ));
+                assert!(set_field(st, "state", state));
+            }),
+        ),
     ];
     for (what, f) in mutations {
         let (header, mut recs) = feajs_io::decode_snapshot(&good).unwrap();
@@ -1626,4 +1694,290 @@ fn snapshot_malformed_binary_rejected() {
             .unwrap_or_else(|| panic!("{what}: accepted"));
         assert_eq!(e.code(), "badArgs", "{what}: {e}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// 9. 独立审查修订回归（空槽几何投影、默认轴校验、大有限数范数、快照错误码）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn null_slot_keeps_geometric_projection_with_rotated_orientation() {
+    let mut m = Session::new(2, 2).unwrap();
+    m.add_node(1, &[0.0, 0.0]).unwrap();
+    m.add_node(2, &[0.0, 0.0]).unwrap();
+    m.fix_node(1, &[0, 1]).unwrap();
+    m.fix_node(2, &[0]).unwrap();
+    m.add_two_node_link(
+        1,
+        2,
+        vec![None, Some(elastic(500.0))],
+        Some(&[0.6, 0.8]),
+        None,
+    )
+    .unwrap();
+    let pat = m.plain_pattern();
+    m.nodal_load(pat, 2, vec![0.0, 2.0]).unwrap();
+    m.run_static_with(BG, 1, 1.0, Algorithm::Linear).unwrap();
+    let u = m.node_disp(2).unwrap();
+    assert_close(u[0], 0.0, 1e-12, "ux fixed");
+    assert_close(u[1], 0.011111111111111112, 1e-12, "uy = 2/(500*0.6^2)");
+    let bd = m.basic_deformation(1).unwrap();
+    assert_close(
+        bd[0],
+        0.008888888888888889,
+        1e-12,
+        "null slot bd0 (geometric projection)",
+    );
+    assert_close(bd[1], 0.006666666666666667, 1e-12, "bd1");
+    let bf = m.basic_force(1).unwrap();
+    assert_eq!(bf[0], 0.0);
+    assert_close(bf[1], 3.3333333333333335, 1e-12, "bf1");
+    // 快照往返保留空槽 deformation/cDeformation 几何投影（非零），force/tangent 为 0
+    let json = m.to_json_string().unwrap();
+    let r = Session::from_json_str(&json).unwrap();
+    assert_eq!(r.basic_deformation(1).unwrap(), bd);
+    assert_eq!(r.basic_force(1).unwrap(), bf);
+    assert_eq!(r.to_json_string().unwrap(), json);
+    let rb = Session::from_binary(&m.to_binary().unwrap()).unwrap();
+    assert_eq!(rb.to_json_string().unwrap(), json);
+}
+
+fn build_3d_link_z_valid() -> Session {
+    let mut m = Session::new(3, 6).unwrap();
+    m.add_node(1, &[0.0, 0.0, 0.0]).unwrap();
+    m.add_node(2, &[0.0, 0.0, 2.0]).unwrap();
+    m.fix_node(1, &[0, 1, 2, 3, 4, 5]).unwrap();
+    m.fix_node(2, &[3, 4, 5]).unwrap();
+    m.add_two_node_link(
+        1,
+        2,
+        vec![
+            Some(elastic(100.0)),
+            Some(elastic(200.0)),
+            Some(elastic(300.0)),
+        ],
+        Some(&[0.0, 0.0, 1.0]),
+        Some([0.0, 1.0, 0.0]),
+    )
+    .unwrap();
+    m
+}
+
+#[test]
+fn default_3d_axes_validation_creation_and_snapshot_paths() {
+    let mats = || {
+        vec![
+            Some(elastic(100.0)),
+            Some(elastic(200.0)),
+            Some(elastic(300.0)),
+        ]
+    };
+    let mk3 = |c1: [f64; 3], c2: [f64; 3]| {
+        let mut s = Session::new(3, 6).unwrap();
+        s.add_node(1, &c1).unwrap();
+        s.add_node(2, &c2).unwrap();
+        s
+    };
+    // 创建：3D 缺省方向沿 z + 缺省 vecxz → badArgs；显式 vecxz 平行 → badArgs；沿 x 合法
+    let mut m = mk3([0.0, 0.0, 0.0], [0.0, 0.0, 2.0]);
+    let json0 = m.to_json_string().unwrap();
+    let tag0 = m.next_elem_tag();
+    let msg = expect_err(
+        m.add_two_node_link(1, 2, mats(), None, None),
+        "badArgs",
+        "3D default along z + default vecxz",
+    );
+    assert!(msg.contains("parallel"), "{msg}");
+    assert_eq!(m.to_json_string().unwrap(), json0);
+    assert_eq!(m.next_elem_tag(), tag0);
+    let msg = expect_err(
+        m.add_two_node_link(1, 2, mats(), Some(&[0.0, 0.0, 1.0]), Some([0.0, 0.0, 1.0])),
+        "badArgs",
+        "explicit orientation + parallel vecxz",
+    );
+    assert!(msg.contains("parallel"), "{msg}");
+    let mut okx = mk3([0.0, 0.0, 0.0], [2.0, 0.0, 0.0]);
+    okx.fix_node(1, &[0, 1, 2, 3, 4, 5]).unwrap();
+    okx.fix_node(2, &[3, 4, 5]).unwrap();
+    okx.add_two_node_link(1, 2, mats(), None, None).unwrap();
+    let pat = okx.plain_pattern();
+    okx.nodal_load(pat, 2, vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0])
+        .unwrap();
+    okx.run_static_with(BG, 1, 1.0, Algorithm::Linear).unwrap();
+    assert!(okx.basic_force(1).unwrap().iter().all(|v| v.is_finite()));
+
+    // JSON 快照：合法模型（显式 orientation [0,0,1] + vecxz [0,1,0]，节点沿 z）
+    let m = build_3d_link_z_valid();
+    let src = m.to_json_string().unwrap();
+    let try_json = |mutate: &dyn Fn(&mut Value)| -> Result<Session, FeaError> {
+        let mut v: Value = serde_json::from_str(&src).unwrap();
+        mutate(&mut v);
+        Session::from_json_str(&v.to_string())
+    };
+    // orientation 改 null 后解析 x=(0,0,1)；vecxz 改 [0,0,1] 平行 → badArgs
+    let e = try_json(&|v| {
+        v["elements"][0]["orientation"] = Value::Null;
+        v["elements"][0]["vecxz"] = serde_json::json!([0.0, 0.0, 1.0]);
+    })
+    .err()
+    .unwrap();
+    assert_eq!(e.code(), "badArgs", "{e}");
+    assert!(e.to_string().contains("parallel"), "{e}");
+    // orientation null + vecxz null（缺省 [0,0,1]）→ badArgs
+    let e = try_json(&|v| {
+        v["elements"][0]["orientation"] = Value::Null;
+        v["elements"][0]["vecxz"] = Value::Null;
+    })
+    .err()
+    .unwrap();
+    assert_eq!(e.code(), "badArgs", "{e}");
+    // orientation [0,0,1] + vecxz [0,0,1] 平行 → badArgs
+    let e = try_json(&|v| {
+        v["elements"][0]["vecxz"] = serde_json::json!([0.0, 0.0, 1.0]);
+    })
+    .err()
+    .unwrap();
+    assert_eq!(e.code(), "badArgs", "{e}");
+    // orientation null + 原 vecxz [0,1,0] 不平行 → 合法（解析 x 仍为 (0,0,1)）
+    let mut ok_v: Value = serde_json::from_str(&src).unwrap();
+    ok_v["elements"][0]["orientation"] = Value::Null;
+    let rj = Session::from_json_str(&ok_v.to_string()).unwrap();
+    let ok_json = rj.to_json_string().unwrap();
+    assert!(ok_json.contains("\"orientation\": null"), "{ok_json}");
+    assert!(
+        ok_json.contains("\"vecxz\": [\n          0.0,\n          1.0,\n          0.0\n        ]")
+            || ok_json.contains("\"vecxz\": [0.0, 1.0, 0.0]"),
+        "{ok_json}"
+    );
+
+    // 二进制：同一变异（重算 FNV）→ loadBinary 等价的 from_binary → badArgs
+    let bin = m.to_binary().unwrap();
+    let (header, recs) = feajs_io::decode_snapshot(&bin).unwrap();
+    let idx = recs
+        .iter()
+        .position(|r| r.type_name == "TwoNodeLink")
+        .unwrap();
+    let mut recs_bad = recs.clone();
+    {
+        let st = &mut recs_bad[idx].state;
+        assert!(set_field(st, "orientation", StateValue::Null));
+        assert!(set_field(
+            st,
+            "vecxz",
+            StateValue::Arr(vec![
+                StateValue::num(0.0),
+                StateValue::num(0.0),
+                StateValue::num(1.0)
+            ])
+        ));
+    }
+    let bad_bin = feajs_io::encode_snapshot(&header, &recs_bad).unwrap();
+    let e = Session::from_binary(&bad_bin).err().unwrap();
+    assert_eq!(e.code(), "badArgs", "{e}");
+    assert!(e.to_string().contains("parallel"), "{e}");
+    // 二进制：orientation null + vecxz [0,1,0] → 合法
+    let mut recs_ok = recs.clone();
+    assert!(set_field(
+        &mut recs_ok[idx].state,
+        "orientation",
+        StateValue::Null
+    ));
+    let ok_bin = feajs_io::encode_snapshot(&header, &recs_ok).unwrap();
+    let rb = Session::from_binary(&ok_bin).unwrap();
+    assert_eq!(rb.to_json_string().unwrap(), ok_json);
+    // 二进制：orientation null + vecxz null（缺省平行）→ badArgs
+    let mut recs_bad2 = recs.clone();
+    {
+        let st = &mut recs_bad2[idx].state;
+        assert!(set_field(st, "orientation", StateValue::Null));
+        assert!(set_field(st, "vecxz", StateValue::Null));
+    }
+    let bad_bin2 = feajs_io::encode_snapshot(&header, &recs_bad2).unwrap();
+    let e = Session::from_binary(&bad_bin2).err().unwrap();
+    assert_eq!(e.code(), "badArgs", "{e}");
+}
+
+#[test]
+fn large_finite_orientation_and_vecxz_are_scale_invariant() {
+    fn solve_2d(ori: &[f64]) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+        let mut m = Session::new(2, 2).unwrap();
+        m.add_node(1, &[0.0, 0.0]).unwrap();
+        m.add_node(2, &[0.0, 0.0]).unwrap();
+        m.fix_node(1, &[0, 1]).unwrap();
+        m.add_two_node_link(
+            1,
+            2,
+            vec![Some(elastic(100.0)), Some(elastic(200.0))],
+            Some(ori),
+            None,
+        )
+        .unwrap();
+        let p = m.plain_pattern();
+        m.nodal_load(p, 2, vec![1.0, 2.0]).unwrap();
+        m.run_static_with(BG, 1, 1.0, Algorithm::Linear).unwrap();
+        (
+            m.node_disp(2).unwrap(),
+            m.basic_force(1).unwrap(),
+            m.basic_deformation(1).unwrap(),
+        )
+    }
+    assert_eq!(solve_2d(&[1e308, 1e308]), solve_2d(&[1.0, 1.0]));
+
+    fn solve_3d_ori(ori: &[f64]) -> (Vec<f64>, Vec<f64>) {
+        let mut m = Session::new(3, 6).unwrap();
+        m.add_node(1, &[0.0, 0.0, 0.0]).unwrap();
+        m.add_node(2, &[0.0, 0.0, 0.0]).unwrap();
+        m.fix_node(1, &[0, 1, 2, 3, 4, 5]).unwrap();
+        m.fix_node(2, &[3, 4, 5]).unwrap();
+        m.add_two_node_link(
+            1,
+            2,
+            vec![
+                Some(elastic(100.0)),
+                Some(elastic(200.0)),
+                Some(elastic(300.0)),
+            ],
+            Some(ori),
+            None,
+        )
+        .unwrap();
+        let p = m.plain_pattern();
+        m.nodal_load(p, 2, vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0])
+            .unwrap();
+        m.run_static_with(BG, 1, 1.0, Algorithm::Linear).unwrap();
+        (m.node_disp(2).unwrap(), m.basic_force(1).unwrap())
+    }
+    assert_eq!(
+        solve_3d_ori(&[1e308, 1e308, 0.0]),
+        solve_3d_ori(&[1.0, 1.0, 0.0])
+    );
+
+    fn solve_3d_vecxz(vx: [f64; 3]) -> (Vec<f64>, Vec<f64>) {
+        let mut m = Session::new(3, 6).unwrap();
+        m.add_node(1, &[0.0, 0.0, 0.0]).unwrap();
+        m.add_node(2, &[0.0, 0.0, 0.0]).unwrap();
+        m.fix_node(1, &[0, 1, 2, 3, 4, 5]).unwrap();
+        m.fix_node(2, &[3, 4, 5]).unwrap();
+        m.add_two_node_link(
+            1,
+            2,
+            vec![
+                Some(elastic(100.0)),
+                Some(elastic(200.0)),
+                Some(elastic(300.0)),
+            ],
+            Some(&[0.0, 0.0, 1.0]),
+            Some(vx),
+        )
+        .unwrap();
+        let p = m.plain_pattern();
+        m.nodal_load(p, 2, vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0])
+            .unwrap();
+        m.run_static_with(BG, 1, 1.0, Algorithm::Linear).unwrap();
+        (m.node_disp(2).unwrap(), m.basic_force(1).unwrap())
+    }
+    assert_eq!(
+        solve_3d_vecxz([1e308, 1e308, 0.0]),
+        solve_3d_vecxz([1.0, 1.0, 0.0])
+    );
 }

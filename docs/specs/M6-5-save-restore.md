@@ -24,10 +24,11 @@
 > [`docs/specs/M7-10-imposed-motion.md`](M7-10-imposed-motion.md)。`uniformExcitation` 仍 `unimplemented`。
 >
 > **M7-11 更新（2026-12-22）**：内置单元由 12 种增至 **13 种**——新增 `TwoNodeLink`（两节点连接单元，2D/3D，按局部方向配单轴材料，槽位可 `null` 不耦合）：
-> JSON 元素条目 `{type:"TwoNodeLink", tag, i, j, materials:[材料快照|null], orientation:[…]|null, vecxz:[…]|null, state:{deformation,force,tangent}}`；
+> JSON 元素条目 `{type:"TwoNodeLink", tag, i, j, materials:[材料快照|null], orientation:[…]|null, vecxz:[…]|null, state:{deformation,force,tangent,cDeformation,cForce,cTangent}}`；
 > 二进制记录类型 `TwoNodeLink`（payload 同构）；旧快照不含该类型不受影响（`ELEMENT_TYPE_NAMES` 12→13，旧类型全部保留）；恢复走 `TwoNodeLink::new` 校验 +
-> 材料槽位逐项 `uniaxial_from_state` + `restore_state`（槽位数量/材料类型/空槽 `null` 严格一致，未知键/畸形 → `badArgs`）。详见 §4.11 与
-> [`docs/specs/M7-11-two-node-link.md`](M7-11-two-node-link.md)。
+> 以节点坐标 `validate_axes`（含 3D 缺省方向 + 有效 `vecxz` 平行 → `badArgs`）+ 材料槽位逐项 `uniaxial_from_state` + `restore_state`（槽位数量/材料类型/空槽 `null`
+> 严格一致；空槽 `force/tangent/cForce/cTangent` 必须为 0，`deformation/cDeformation` 保留几何投影；未知键/畸形 → `badArgs`）。恢复路径中元素/约束引用缺失节点
+> 统一包装为 `badArgs`（模式荷载引用缺失节点沿用既有 `notFound`）。详见 §4.11 与 [`docs/specs/M7-11-two-node-link.md`](M7-11-two-node-link.md)。
 >
 > **M7-08 更新（2026-12-22）**：会话启用 `modalDamping`（模态阻尼，`C = M Φ diag(2 ζ_i ω_i) Φᵀ M`）期间，`toJSON()` / `toBinary()` / `saveBinary()` 明确拒绝 → `unimplemented`（消息含 `modal damping`）；`clearModalDamping()` 后恢复；模态基（`Φ`/`ω`）不序列化、不新增快照字段（version 1 schema 不变）。
 > [`docs/specs/M7-07-recorders-snapshot.md`](M7-07-recorders-snapshot.md)。
@@ -215,7 +216,7 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 | `DispBeamColumn2D` | `tag`, `i`, `j`, `pdelta`, `rho`, `consistent`, `integration: {type:"Legendre"|"Lobatto", points}`, `sections: [FiberSection2D …]` | `points`, `weights`, `basicDeformation`, `basicForce`, `forceGlobal`, `tangentGlobal`, `sectionDeformations`, `sectionForces` + 同名 `c*` 副本 |
 | `ForceBeamColumn2D` | `tag`, `i`, `j`, `pdelta`, `rho`, `consistent`, `integration: {type, points}`, `sections: [FiberSection2D …]` | 与 `DispBeamColumn2D` 同套 `points`, `weights`, `basicDeformation`, `basicForce`, `forceGlobal`, `tangentGlobal`, `sectionDeformations`, `sectionForces` + `kB`, `cKb`（力法基本切线/收敛缓存）及同名 `c*` 副本 |
 | `ZeroLengthSection` | `tag`, `i`, `j`, `section: FiberSection2D`（或兼容截面） | `deformation`, `force`, `tangent`, `cDeformation`, `cForce`, `cTangent` |
-| `TwoNodeLink`（M7-11） | `tag`, `i`, `j`, `materials: [单轴材料快照 \| null]`（长度 = 槽位数 1..=ndf）, `orientation: [f64] \| null`, `vecxz: [f64;3] \| null` | `deformation`, `force`, `tangent`（各长度 = 槽位数） |
+| `TwoNodeLink`（M7-11） | `tag`, `i`, `j`, `materials: [单轴材料快照 \| null]`（长度 = 槽位数 1..=ndf）, `orientation: [f64] \| null`, `vecxz: [f64;3] \| null` | `deformation`, `force`, `tangent`, `cDeformation`, `cForce`, `cTangent`（各长度 = 槽位数） |
 | `FourNodeQuad` | `tag`, `nodes: [4]`, `thickness`, `form`, `materials: [ND × 4]` | `strain`, `stress`, `resisting` + `c*` |
 | `Tri31` | `tag`, `nodes: [3]`, `thickness`, `form`, `material: ND` | `strain`, `stress`, `resisting` + `c*` |
 | `SSPquad` | `tag`, `nodes: [4]`, `thickness`, `form`, `material: ND` | `strain`, `stress`, `resisting` + `c*` |
@@ -295,13 +296,13 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 
 | 对象 | 字段 | 说明 |
 |---|---|---|
-| `elements[k]`（JSON，`type:"TwoNodeLink"`）/ `TwoNodeLink` 记录（二进制） | `tag`, `i`, `j`, `materials`, `orientation`, `vecxz`, `state` | 两节点连接单元（2D `ndm=2, ndf=2\|3`；3D `ndm=3, ndf=6`）；`materials` 长度 = 槽位数（1..=ndf），元素为单轴材料快照或 `null`（不耦合）；`orientation` 为 `null`（缺省，按节点 `j−i` 或 `[1,0]`/`[1,0,0]`）或 `ndm` 个分量；`vecxz` 为 `null`（缺省 `[0,0,1]`）或 3 分量（2D 必须 `null`）；`state` 含 `deformation` / `force` / `tangent`（长度均 = 槽位数） |
+| `elements[k]`（JSON，`type:"TwoNodeLink"`）/ `TwoNodeLink` 记录（二进制） | `tag`, `i`, `j`, `materials`, `orientation`, `vecxz`, `state` | 两节点连接单元（2D `ndm=2, ndf=2\|3`；3D `ndm=3, ndf=6`）；`materials` 长度 = 槽位数（1..=ndf），元素为单轴材料快照或 `null`（不耦合）；`orientation` 为 `null`（缺省，按节点 `j−i` 或 `[1,0]`/`[1,0,0]`）或 `ndm` 个分量；`vecxz` 为 `null`（缺省 `[0,0,1]`）或 3 分量（2D 必须 `null`）；`state` 含 `deformation` / `force` / `tangent` / `cDeformation` / `cForce` / `cTangent`（长度均 = 槽位数；空槽 `force/tangent/cForce/cTangent` 必须为 0，`deformation/cDeformation` 为几何投影可非零） |
 
-- **恢复校验**：元素键白名单 `type`/`tag`/`i`/`j`/`materials`/`orientation`/`vecxz`/`state`（未知键 → `badArgs`）；`(ndm, ndf)` 须为 `(2,2)`/`(2,3)`/`(3,6)`（否则 `badArgs`）；`materials` 必须为数组且槽位数与 `state` 数组长度一致、非空、至少一个非 `null`；非 `null` 槽位按 `uniaxial_from_state` 重建并校验材料类型与 `state` 键白名单（路径含 `TwoNodeLink material slot k`），`null` 槽位必须为 `null`；`orientation` 非 `null` 时长度 = `ndm`、有限、非零；`vecxz` 非 `null` 时长度 = 3、有限、非零且不与局部 x 平行；`i != j`；节点存在；最后 `restore_state` 写入 `deformation`/`force`/`tangent` 与材料状态。
+- **恢复校验**：元素键白名单 `type`/`tag`/`i`/`j`/`materials`/`orientation`/`vecxz`/`state`（未知键 → `badArgs`）；`(ndm, ndf)` 须为 `(2,2)`/`(2,3)`/`(3,6)`（否则 `badArgs`）；`materials` 必须为数组且槽位数与 `state` 数组长度一致、非空、至少一个非 `null`；非 `null` 槽位按 `uniaxial_from_state` 重建并校验材料类型与 `state` 键白名单（路径含 `TwoNodeLink material slot k`），`null` 槽位必须为 `null` 且 `state.force/tangent/cForce/cTangent` 均为 0（否则 `badArgs`）；`orientation` 非 `null` 时长度 = `ndm`、有限、非零；`vecxz` 非 `null` 时长度 = 3、有限、非零；**以节点坐标解析局部 x（`orientation` 为 `null` 时 `j−i` / 重合回退）后校验 `vecxz`（缺省 `[0,0,1]`）不与 x 平行**（3D 缺省方向沿 z + 缺省 `vecxz` → `badArgs`）；`i != j`；节点存在（引用缺失节点 → `badArgs`，恢复路径统一包装；模式荷载引用缺失节点沿用既有 `notFound`）；最后 `restore_state` 写入 `deformation`/`force`/`tangent`/`cDeformation`/`cForce`/`cTangent` 与材料状态。
 - **二进制记录**：`TwoNodeLink`（`tag` = 单元 tag；payload 与 JSON 条目同构）；按单元 tag 升序与其他内置单元混排。
 - **旧快照兼容**：旧 JSON / 二进制快照无 `TwoNodeLink` 记录时不受影响（`ELEMENT_TYPE_NAMES` 12→13，旧类型名全部保留）；既有模型 `toJSON()` / `saveBinary()` 逐位不变。
 - **续算**：Steel01 12 步循环第 4 步快照 → JSON / 二进制恢复 → 续 8 步与连续运行逐字节一致（`toJSON()` / `saveBinary()` / `basicForce()`）；`fromJSON(m.toJSON()).toJSON() === m.toJSON()`、`loadBinary(m.saveBinary()).toJSON() === m.toJSON()`、`loadBinary` 后 `saveBinary()` 字节一致。
-- **畸形**：`i == j`、`orientation` 零/长度错/非数、2D 带 `vecxz`、`vecxz` 零/平行/长度错、`materials` 缺失/空/全 `null`/槽位过多/非数组/非法材料类型、`state` 缺失/长度错/非数/未知键 → `badArgs`（JSON 与二进制均覆盖）。
+- **畸形**：`i == j`、`i = 99`（缺失节点）、`orientation` 零/长度错/非数、2D 带 `vecxz`、`vecxz` 零/平行/长度错（含 `orientation=null` 缺省方向与 `vecxz` 均 `null`）、`materials` 缺失/空/全 `null`/槽位过多/非数组/非法材料类型、`state` 缺失/长度错/非数/未知键、空槽 `state.force/tangent/cForce/cTangent` 非零 → `badArgs`（JSON 与二进制均覆盖，二进制变异后重算 FNV 校验和）。
 - 详见 `docs/specs/M7-11-two-node-link.md` §4。
 
 ## 5. API 签名

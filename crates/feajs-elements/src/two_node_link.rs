@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! `TwoNodeLink` — 两节点连接单元（2D / 3D，按局部方向配单轴材料；M7-11）。
 //!
-//! 两节点 `i` / `j`（`i != j`，可重合——零长度连接语义）：
+//! 两节点 `i` / `j`（`i != j`，可重合——零长度连接语义，等价于 OpenSees `twoNodeLink`
+//! `-shearDist 1.0`（3D 为 `-shearDist 1.0 1.0`）：不引入刚体臂/长度修正；与 OpenSees
+//! 默认 `shearDist = 0.5` 的转动-平动耦合不同，详见 spec §7）：
 //! - 2D（`ndm = 2, ndf = 2 | 3`）：局部轴 `x` 由 `orientation = [ux, uy]`（缺省取节点
 //!   `j − i` 方向，长度 0 时 `[1, 0]`）；`y = [-x_y, x_x]`。槽位 0/1/2 = 局部 x 平动 /
 //!   局部 y 平动 / 转动（`rz_j − rz_i`，仅 `ndf = 3`）。
@@ -9,10 +11,11 @@
 //!   `[1, 0, 0]`）；`z = normalize(vecxz − (vecxz·x)x)`、`y = z × x`（与 `beam3d.rs` 的
 //!   `vecxz` 约定一致；默认 `vecxz = [0, 0, 1]`；与 x 平行 → `badArgs`）。槽位 0..2 = 局部
 //!   x/y/z 平动，3..5 = 绕局部 x/y/z 的转动（`d_k = t_k · (θ_j − θ_i)`）。
-//! - 每槽为 `Option<Box<dyn UniaxialMaterial>>`：`None`（JS `null`/缺省）表示该方向不耦合；
-//!   至少一个非 `None`；`d_k = t_k · (u_j − u_i)`，`q_k = σ_k(d_k)`，`K = Σ k_k b_k b_kᵀ`，
-//!   节点 i 抗力 `−q_k t_k`、节点 j `+q_k t_k`（相对位移正伸长 → 拉力正）。
-//! - `basic_force()` / `basic_deformation()` 长度 = 槽位数（`materials` 数组长度），无材料槽为 0；
+//! - 每槽为 `Option<Box<dyn UniaxialMaterial>>`：`None`（JS `null`/缺省）表示该方向不耦合
+//!   （`q = 0, k = 0`，不调用材料）；至少一个非 `None`；`d_k = t_k · (u_j − u_i)`，`q_k = σ_k(d_k)`，
+//!   `K = Σ k_k b_k b_kᵀ`，节点 i 抗力 `−q_k t_k`、节点 j `+q_k t_k`（相对位移正伸长 → 拉力正）。
+//! - `basic_force()` 长度 = 槽位数（`materials` 数组长度），无材料槽恒 `0`；
+//!   `basic_deformation()` 长度 = 槽位数，**所有槽位（含无材料槽）保留几何投影**；
 //!   `axial_force()` 仅槽 0 有材料时返回 `Some(q_0)`；`stress/strain/section_*` 为 `None`；
 //!   单元自身无质量。
 //!
@@ -47,23 +50,65 @@ pub struct TwoNodeLink {
     c_tan: Vec<f64>,
 }
 
-/// 3D 局部轴校验与构造：`x` 已单位化；返回 `[x, y, z]`（`z` 由 `vecxz` 投影归一，
-/// `y = z × x`，与 `beam3d.rs` 一致）。
+/// 缩放归一化（先除以最大分量求模，避免大有限数平方/乘方溢出）；返回单位向量。
+/// 非有限分量 → `nonFinite`；零向量或归一化后非有限 → `badArgs`。
+fn normalized(tag: Tag, v: [f64; 3], ndm: usize, what: &str) -> Result<[f64; 3], FeaError> {
+    let mut scale = 0.0f64;
+    for k in 0..ndm {
+        if !v[k].is_finite() {
+            return Err(FeaError::NonFinite(format!(
+                "TwoNodeLink {tag}: {what} = {v:?}"
+            )));
+        }
+        scale = scale.max(v[k].abs());
+    }
+    if scale == 0.0 {
+        return Err(FeaError::bad_args(format!(
+            "TwoNodeLink {tag}: {what} must be a non-zero vector"
+        )));
+    }
+    let mut out = [0.0f64; 3];
+    let mut s2 = 0.0f64;
+    for k in 0..ndm {
+        out[k] = v[k] / scale;
+        s2 += out[k] * out[k];
+    }
+    let l = s2.sqrt();
+    if !l.is_finite() || l <= 0.0 {
+        return Err(FeaError::bad_args(format!(
+            "TwoNodeLink {tag}: {what} must be a non-zero vector"
+        )));
+    }
+    for out_k in out.iter_mut().take(ndm) {
+        *out_k /= l;
+        if !out_k.is_finite() {
+            return Err(FeaError::NonFinite(format!(
+                "TwoNodeLink {tag}: {what} = {v:?}"
+            )));
+        }
+    }
+    Ok(out)
+}
+
+/// 3D 局部轴校验与构造：`x` 已单位化；`vecxz` 为 z 参考向量（内部缩放归一化，避免大有限数
+/// 溢出）。返回 `[x, y, z]`：`z = normalize(vecxz − (vecxz·x)x)`、`y = z × x`（与 `beam3d.rs`
+/// 一致）；`vecxz` 与 x 平行（`‖z‖ ≤ 1e-10`）→ `badArgs`。
 pub fn axes_3d(tag: Tag, x: [f64; 3], vecxz: [f64; 3]) -> Result<[[f64; 3]; 3], FeaError> {
-    let vx = vecxz[0] * x[0] + vecxz[1] * x[1] + vecxz[2] * x[2];
-    let mut z = [
-        vecxz[0] - vx * x[0],
-        vecxz[1] - vx * x[1],
-        vecxz[2] - vx * x[2],
-    ];
+    let u = normalized(tag, vecxz, 3, "vecxz")?;
+    let vx = u[0] * x[0] + u[1] * x[1] + u[2] * x[2];
+    let mut z = [u[0] - vx * x[0], u[1] - vx * x[1], u[2] - vx * x[2]];
     let zn = (z[0] * z[0] + z[1] * z[1] + z[2] * z[2]).sqrt();
-    let vn = (vecxz[0] * vecxz[0] + vecxz[1] * vecxz[1] + vecxz[2] * vecxz[2]).sqrt();
-    if zn <= 1e-10 * vn {
+    if zn <= 1e-10 {
         return Err(FeaError::bad_args(format!(
             "TwoNodeLink {tag}: vecxz is parallel to the local x axis"
         )));
     }
     z = [z[0] / zn, z[1] / zn, z[2] / zn];
+    if z.iter().any(|c| !c.is_finite()) {
+        return Err(FeaError::bad_args(format!(
+            "TwoNodeLink {tag}: vecxz is parallel to the local x axis"
+        )));
+    }
     let y = [
         z[1] * x[2] - z[2] * x[1],
         z[2] * x[0] - z[0] * x[2],
@@ -72,7 +117,7 @@ pub fn axes_3d(tag: Tag, x: [f64; 3], vecxz: [f64; 3]) -> Result<[[f64; 3]; 3], 
     Ok([x, y, z])
 }
 
-/// 缺省局部 x：节点 `j − i` 方向（长度 > 0）否则 `[1, 0, 0]`。
+/// 缺省局部 x：节点 `j − i` 方向（长度 > 0）否则 `[1, 0, 0]`；缩放归一化避免大坐标溢出。
 pub fn default_x(tag: Tag, pi: &[f64], pj: &[f64], ndm: usize) -> Result<[f64; 3], FeaError> {
     if pi.len() < ndm || pj.len() < ndm {
         return Err(FeaError::bad_args(format!(
@@ -80,26 +125,47 @@ pub fn default_x(tag: Tag, pi: &[f64], pj: &[f64], ndm: usize) -> Result<[f64; 3
         )));
     }
     let mut d = [0.0f64; 3];
-    let mut l2 = 0.0;
+    let mut scale = 0.0f64;
     for k in 0..ndm {
-        d[k] = pj[k] - pi[k];
-        l2 += d[k] * d[k];
-    }
-    if l2 > 0.0 {
-        let l = l2.sqrt();
-        for dk in d.iter_mut().take(ndm) {
-            *dk /= l;
+        let dk = pj[k] - pi[k];
+        if !dk.is_finite() {
+            return Err(FeaError::bad_args(format!(
+                "TwoNodeLink {tag}: node coordinates produce a non-finite direction"
+            )));
         }
-    } else {
-        d = [1.0, 0.0, 0.0];
+        d[k] = dk;
+        scale = scale.max(dk.abs());
+    }
+    if scale == 0.0 {
+        return Ok([1.0, 0.0, 0.0]);
+    }
+    let mut s2 = 0.0f64;
+    for dk in d.iter_mut().take(ndm) {
+        *dk /= scale;
+        s2 += *dk * *dk;
+    }
+    let l = s2.sqrt();
+    if !l.is_finite() || l <= 0.0 {
+        return Err(FeaError::bad_args(format!(
+            "TwoNodeLink {tag}: node coordinates produce a non-finite direction"
+        )));
+    }
+    for dk in d.iter_mut().take(ndm) {
+        *dk /= l;
+        if !dk.is_finite() {
+            return Err(FeaError::bad_args(format!(
+                "TwoNodeLink {tag}: node coordinates produce a non-finite direction"
+            )));
+        }
     }
     Ok(d)
 }
 
 impl TwoNodeLink {
     /// 构造（校验：`i != j`；`(ndm, ndf) ∈ {(2,2), (2,3), (3,6)}`；`materials` 非空、长度 ≤ ndf、
-    /// 至少一个非 `None`；`orientation` 有限且非零；3D `vecxz` 有限非零且（给定 orientation 时）
-    /// 不与 x 平行；2D 不接受 `vecxz`）。失败不改状态。
+    /// 至少一个非 `None`；`orientation` 有限且非零（缩放归一化）；3D `vecxz` 有限非零且（给定
+    /// orientation 时）不与 x 平行；2D 不接受 `vecxz`）。缺省方向与有效 `vecxz` 的平行校验在
+    /// 节点坐标可用时由 [`TwoNodeLink::validate_axes`] 完成（创建/快照恢复入口调用）。失败不改状态。
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         tag: Tag,
@@ -145,38 +211,13 @@ impl TwoNodeLink {
                 )));
             }
         } else if let Some(v) = vecxz {
-            if v.iter().any(|c| !c.is_finite()) {
-                return Err(FeaError::NonFinite(format!(
-                    "TwoNodeLink {tag}: vecxz = {v:?}"
-                )));
-            }
-            let n2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
-            if n2 <= 0.0 {
-                return Err(FeaError::bad_args(format!(
-                    "TwoNodeLink {tag}: vecxz must be a non-zero vector"
-                )));
-            }
+            normalized(tag, v, 3, "vecxz")?;
         }
         if let Some(v) = orientation {
-            let mut n2 = 0.0;
-            for k in 0..ndm {
-                if !v[k].is_finite() {
-                    return Err(FeaError::NonFinite(format!(
-                        "TwoNodeLink {tag}: orientation = {v:?}"
-                    )));
-                }
-                n2 += v[k] * v[k];
-            }
-            if n2 <= 0.0 {
-                return Err(FeaError::bad_args(format!(
-                    "TwoNodeLink {tag}: orientation must be a non-zero vector"
-                )));
-            }
+            let x = normalized(tag, v, ndm, "orientation")?;
             if ndm == 3 {
-                let vv = vecxz.unwrap_or([0.0, 0.0, 1.0]);
-                let l = n2.sqrt();
-                let x = [v[0] / l, v[1] / l, v[2] / l];
-                axes_3d(tag, x, vv)?;
+                // 与有效 vecxz（缺省 [0, 0, 1]）校验非平行
+                axes_3d(tag, x, vecxz.unwrap_or([0.0, 0.0, 1.0]))?;
             }
         }
         let n = mats.len();
@@ -224,35 +265,32 @@ impl TwoNodeLink {
         Ok(())
     }
 
-    /// 局部轴 `[x, y, z]`（由 `orientation` 或节点坐标 + `vecxz`；节点缺失 → `NotFound`）。
-    fn axes(&self, ctx: &ElemCtx) -> Result<[[f64; 3]; 3], FeaError> {
-        let x = if let Some(v) = self.orientation {
-            let l = if self.ndm == 2 {
-                (v[0] * v[0] + v[1] * v[1]).sqrt()
-            } else {
-                (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
-            };
-            let mut x = [0.0; 3];
-            for k in 0..self.ndm {
-                x[k] = v[k] / l;
-            }
-            x
-        } else {
-            let ni = ctx.nodes.get(&self.i).ok_or(FeaError::NotFound {
-                kind: "node",
-                tag: self.i,
-            })?;
-            let nj = ctx.nodes.get(&self.j).ok_or(FeaError::NotFound {
-                kind: "node",
-                tag: self.j,
-            })?;
-            default_x(self.tag, &ni.coords, &nj.coords, self.ndm)?
+    /// 用节点坐标解析局部轴并校验（创建与快照恢复入口在节点坐标可用时调用）：`orientation`
+    /// 缺省取 `p_j − p_i`（重合回退 `[1,0]` / `[1,0,0]`）；3D 以有效 `vecxz`（缺省 `[0,0,1]`）
+    /// 校验非零/非平行；2D 返回 `[x, y, z]`（y 为 x 逆时针 90°）。平行 → `badArgs`。
+    pub fn validate_axes(&self, pi: &[f64], pj: &[f64]) -> Result<[[f64; 3]; 3], FeaError> {
+        let x = match self.orientation {
+            Some(v) => normalized(self.tag, v, self.ndm, "orientation")?,
+            None => default_x(self.tag, pi, pj, self.ndm)?,
         };
         if self.ndm == 2 {
             Ok([x, [-x[1], x[0], 0.0], [0.0, 0.0, 1.0]])
         } else {
             axes_3d(self.tag, x, self.vecxz.unwrap_or([0.0, 0.0, 1.0]))
         }
+    }
+
+    /// 局部轴 `[x, y, z]`（由 `orientation` 或节点坐标 + `vecxz`；节点缺失 → `NotFound`）。
+    fn axes(&self, ctx: &ElemCtx) -> Result<[[f64; 3]; 3], FeaError> {
+        let ni = ctx.nodes.get(&self.i).ok_or(FeaError::NotFound {
+            kind: "node",
+            tag: self.i,
+        })?;
+        let nj = ctx.nodes.get(&self.j).ok_or(FeaError::NotFound {
+            kind: "node",
+            tag: self.j,
+        })?;
+        self.validate_axes(&ni.coords, &nj.coords)
     }
 
     /// 槽 k 的线性行向量 `b_k`（长度 `num_dof()`）：`d_k = b_k · u`；i 侧 −，j 侧 +。
@@ -587,12 +625,28 @@ impl Element for TwoNodeLink {
             ],
         )?;
         let n = self.mats.len();
-        self.def = read_vec_exact(st.req("deformation")?, "TwoNodeLink deformation", n)?;
-        self.force = read_vec_exact(st.req("force")?, "TwoNodeLink force", n)?;
-        self.tan = read_vec_exact(st.req("tangent")?, "TwoNodeLink tangent", n)?;
-        self.c_def = read_vec_exact(st.req("cDeformation")?, "TwoNodeLink cDeformation", n)?;
-        self.c_force = read_vec_exact(st.req("cForce")?, "TwoNodeLink cForce", n)?;
-        self.c_tan = read_vec_exact(st.req("cTangent")?, "TwoNodeLink cTangent", n)?;
+        let def = read_vec_exact(st.req("deformation")?, "TwoNodeLink deformation", n)?;
+        let force = read_vec_exact(st.req("force")?, "TwoNodeLink force", n)?;
+        let tan = read_vec_exact(st.req("tangent")?, "TwoNodeLink tangent", n)?;
+        let c_def = read_vec_exact(st.req("cDeformation")?, "TwoNodeLink cDeformation", n)?;
+        let c_force = read_vec_exact(st.req("cForce")?, "TwoNodeLink cForce", n)?;
+        let c_tan = read_vec_exact(st.req("cTangent")?, "TwoNodeLink cTangent", n)?;
+        // null 材料槽位不耦合：力/切线缓存必须恒 0（deformation/cDeformation 保留几何投影，允许非零）
+        for k in 0..n {
+            if self.mats[k].is_none()
+                && (force[k] != 0.0 || tan[k] != 0.0 || c_force[k] != 0.0 || c_tan[k] != 0.0)
+            {
+                return Err(FeaError::bad_args(format!(
+                    "TwoNodeLink null material slot {k}: force/tangent/cForce/cTangent must be 0"
+                )));
+            }
+        }
+        self.def = def;
+        self.force = force;
+        self.tan = tan;
+        self.c_def = c_def;
+        self.c_force = c_force;
+        self.c_tan = c_tan;
         Ok(())
     }
 }
@@ -806,5 +860,145 @@ mod tests {
         el2.restore_state(&snap).unwrap();
         assert_eq!(el2.snapshot().unwrap(), snap);
         assert_eq!(el2.basic_force().unwrap(), vec![1.0, 0.0]);
+    }
+
+    fn set_state_field(v: &mut StateValue, key: &str, val: StateValue) -> bool {
+        if let StateValue::Obj(pairs) = v {
+            if let Some((_, slot)) = pairs.iter_mut().find(|(k, _)| k == key) {
+                *slot = val;
+                return true;
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn axes_validation_scaled_norm_and_parallel_default() {
+        // 大有限数缩放归一化：与同方向普通向量等价（不误判平行/不产生零刚度）
+        let big = normalized(1, [1e308, 1e308, 0.0], 2, "orientation").unwrap();
+        let small = normalized(1, [1.0, 1.0, 0.0], 2, "orientation").unwrap();
+        assert!((big[0] - small[0]).abs() < 1e-15);
+        assert!((big[1] - small[1]).abs() < 1e-15);
+        let a = axes_3d(1, [0.0, 0.0, 1.0], [1e308, 1e308, 0.0]).unwrap();
+        let b = axes_3d(1, [0.0, 0.0, 1.0], [1.0, 1.0, 0.0]).unwrap();
+        for k in 0..3 {
+            for c in 0..3 {
+                assert!((a[k][c] - b[k][c]).abs() < 1e-15, "axis {k}[{c}]");
+            }
+        }
+        // 3D 缺省方向沿 z + 缺省 vecxz=[0,0,1] 平行 → badArgs；沿 x 合法
+        let el = TwoNodeLink::new(1, 1, 2, 3, 6, vec![elastic(100.0)], None, None).unwrap();
+        assert!(matches!(
+            el.validate_axes(&[0.0, 0.0, 0.0], &[0.0, 0.0, 2.0]),
+            Err(FeaError::BadArgs(_))
+        ));
+        assert!(el.validate_axes(&[0.0, 0.0, 0.0], &[2.0, 0.0, 0.0]).is_ok());
+        // 2D 大有限数 orientation 与普通方向等价
+        let e2 = TwoNodeLink::new(
+            1,
+            1,
+            2,
+            2,
+            2,
+            vec![elastic(100.0), elastic(200.0)],
+            Some([1e308, 1e308, 0.0]),
+            None,
+        )
+        .unwrap();
+        let ax = e2.validate_axes(&[0.0, 0.0], &[0.0, 0.0]).unwrap();
+        assert!((ax[0][0] - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-15);
+        assert!((ax[0][1] - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-15);
+    }
+
+    #[test]
+    fn null_slot_state_must_be_zero_on_restore() {
+        let mut ns = nodes([0.0, 0.0], 2);
+        let mut el = TwoNodeLink::new(
+            1,
+            1,
+            2,
+            2,
+            2,
+            vec![elastic(100.0), None],
+            Some([1.0, 0.0, 0.0]),
+            None,
+        )
+        .unwrap();
+        let mut ctx = ElemCtx {
+            nodes: &mut ns,
+            ndm: 2,
+            ndf: 2,
+        };
+        el.update(&mut ctx).unwrap();
+        let snap = el.snapshot().unwrap();
+        for (field, val) in [
+            ("force", 7.0),
+            ("tangent", 9.0),
+            ("cForce", 7.0),
+            ("cTangent", 9.0),
+        ] {
+            let mut bad = snap.clone();
+            let mut st = bad.get("state").unwrap().clone();
+            let mut arr = match st.get(field).unwrap() {
+                StateValue::Arr(a) => a.clone(),
+                _ => panic!("state.{field} must be an array"),
+            };
+            arr[1] = StateValue::num(val);
+            assert!(set_state_field(&mut st, field, StateValue::Arr(arr)));
+            assert!(set_state_field(&mut bad, "state", st));
+            let mut el2 = TwoNodeLink::new(
+                1,
+                1,
+                2,
+                2,
+                2,
+                vec![elastic(100.0), None],
+                Some([1.0, 0.0, 0.0]),
+                None,
+            )
+            .unwrap();
+            assert!(
+                matches!(el2.restore_state(&bad), Err(FeaError::BadArgs(_))),
+                "state.{field}[1] = {val} must be rejected"
+            );
+        }
+
+        // 正例：空槽 deformation/cDeformation 保留几何投影（可非零），force/tangent 为 0，往返通过
+        let mut ns2 = nodes([0.0, 0.0], 2);
+        ns2.get_mut(&2).unwrap().disp = vec![0.0, 2.0 / 180.0];
+        let mut el3 = TwoNodeLink::new(
+            1,
+            1,
+            2,
+            2,
+            2,
+            vec![None, elastic(500.0)],
+            Some([0.6, 0.8, 0.0]),
+            None,
+        )
+        .unwrap();
+        let mut ctx2 = ElemCtx {
+            nodes: &mut ns2,
+            ndm: 2,
+            ndf: 2,
+        };
+        el3.update(&mut ctx2).unwrap();
+        el3.commit_state().unwrap();
+        let snap3 = el3.snapshot().unwrap();
+        let mut el4 = TwoNodeLink::new(
+            1,
+            1,
+            2,
+            2,
+            2,
+            vec![None, elastic(500.0)],
+            Some([0.6, 0.8, 0.0]),
+            None,
+        )
+        .unwrap();
+        el4.restore_state(&snap3).unwrap();
+        assert_eq!(el4.snapshot().unwrap(), snap3);
+        assert!((el4.basic_deformation().unwrap()[0] - 0.8 * 2.0 / 180.0).abs() < 1e-15);
+        assert_eq!(el4.basic_force().unwrap()[0], 0.0);
     }
 }

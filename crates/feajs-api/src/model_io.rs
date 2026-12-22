@@ -74,8 +74,8 @@ use std::collections::HashSet;
 use std::path::Path as FsPath;
 
 use feajs_core::{
-    Constant, Element, FeaError, Linear, NDMaterial, Node, Path as CorePath, RigidLinkKind,
-    Section2D, StateValue, StressForm, Tag, TimeSeries, Trig, UniaxialMaterial,
+    Constant, Element, FeaError, Linear, NDMaterial, Node, NodeMap, Path as CorePath,
+    RigidLinkKind, Section2D, StateValue, StressForm, Tag, TimeSeries, Trig, UniaxialMaterial,
 };
 use feajs_elements::{
     Brick, DispBeamColumn2D, ElasticBeamColumn2D, ElasticBeamColumn3D, ElasticMembranePlateSection,
@@ -913,7 +913,7 @@ fn integration_from_state(v: &StateValue) -> Result<IntegrationRule, FeaError> {
 }
 
 // ---------------------------------------------------------------------------
-// 单元（12 种内置；type_name 路由）
+// 单元（13 种内置；type_name 路由）
 // ---------------------------------------------------------------------------
 
 /// 由快照构造内置单元（`type_name` 路由：`ELEMENT_TYPE_NAMES`，含子材料/截面）并回填状态。
@@ -921,6 +921,15 @@ pub fn element_from_state(
     v: &StateValue,
     ndm: usize,
     ndf: usize,
+) -> Result<Box<dyn Element>, FeaError> {
+    element_from_state_impl(v, ndm, ndf, None)
+}
+
+fn element_from_state_impl(
+    v: &StateValue,
+    ndm: usize,
+    ndf: usize,
+    nodes: Option<&NodeMap>,
 ) -> Result<Box<dyn Element>, FeaError> {
     v.as_obj("element")?;
     let ty = v.req_str("type")?;
@@ -1102,16 +1111,15 @@ pub fn element_from_state(
                     Some([vals[0], vals[1], vals[2]])
                 }
             };
-            let mut el = TwoNodeLink::new(
-                tag,
-                v.req_i32("i")?,
-                v.req_i32("j")?,
-                ndm,
-                ndf,
-                mats,
-                orientation,
-                vecxz,
-            )?;
+            let i_node = v.req_i32("i")?;
+            let j_node = v.req_i32("j")?;
+            let mut el = TwoNodeLink::new(tag, i_node, j_node, ndm, ndf, mats, orientation, vecxz)?;
+            if let Some(nodes) = nodes {
+                if let (Some(ni), Some(nj)) = (nodes.get(&i_node), nodes.get(&j_node)) {
+                    // 节点坐标可用时统一解析局部轴并校验（含 3D 缺省方向 + 有效 vecxz 平行）
+                    el.validate_axes(&ni.coords, &nj.coords)?;
+                }
+            }
             el.restore_state(v).map_err(|e| add_ctx(e, &ctx))?;
             Box::new(el)
         }
@@ -1436,6 +1444,11 @@ fn spec_restore_error(e: FeaError, what: &str) -> FeaError {
         }
         other => other,
     }
+}
+
+/// 快照恢复统一错误包装：先加路径上下文，再把 `NotFound` 包装为 `badArgs`（消息保留原因）。
+fn restore_ctx(e: FeaError, what: &str) -> FeaError {
+    spec_restore_error(add_ctx(e, what), what)
 }
 
 fn recorder_spec_from_state(
@@ -1868,8 +1881,8 @@ fn assemble_session(
                 "snapshot: element record type_name {name:?} (tag {tag}) does not match payload type {payload_type:?}"
             )));
         }
-        let el = element_from_state(sv, ndm, ndf)
-            .map_err(|e| add_ctx(e, &format!("elements[{i}] (type {name} tag {tag})")))?;
+        let el = element_from_state_impl(sv, ndm, ndf, Some(&session.domain.nodes))
+            .map_err(|e| restore_ctx(e, &format!("elements[{i}] (type {name} tag {tag})")))?;
         if el.tag() != *tag {
             return Err(FeaError::bad_args(format!(
                 "snapshot: element record tag {tag} does not match element tag {}",
@@ -1878,10 +1891,9 @@ fn assemble_session(
         }
         for nt in el.node_tags() {
             if !session.domain.nodes.contains_key(&nt) {
-                return Err(FeaError::NotFound {
-                    kind: "node",
-                    tag: nt,
-                });
+                return Err(FeaError::bad_args(format!(
+                    "elements[{i}] (type {name} tag {tag}): node {nt} not found"
+                )));
             }
         }
         session.domain.elements.insert(*tag, el);
@@ -1902,7 +1914,7 @@ fn assemble_session(
         session
             .domain
             .add_diaphragm(axis, master, &slaves)
-            .map_err(|e| add_ctx(e, &format!("diaphragms[{i}]")))?;
+            .map_err(|e| restore_ctx(e, &format!("diaphragms[{i}]")))?;
     }
 
     // equalDOF（M7-09）：逐条走创建校验（节点存在 / 自约束 / dof 范围与重复 / 冲突 → badArgs）
@@ -1918,7 +1930,7 @@ fn assemble_session(
         session
             .domain
             .add_equal_dof(master, slave, &dofs)
-            .map_err(|e| add_ctx(e, &what))?;
+            .map_err(|e| restore_ctx(e, &what))?;
     }
 
     // rigidLink（M7-09）：逐条走创建校验（未知 type / beam 的 ndf 要求 / 冲突 → badArgs）
@@ -1934,7 +1946,7 @@ fn assemble_session(
         session
             .domain
             .add_rigid_link(kind, master, slave)
-            .map_err(|e| add_ctx(e, &what))?;
+            .map_err(|e| restore_ctx(e, &what))?;
     }
 
     // imposedMotion（M7-10）：逐条走创建校验（节点存在 / dof 范围 / 重复 / 与约束冲突 → badArgs；
@@ -1950,7 +1962,7 @@ fn assemble_session(
         let (node, dof, series) = imposed_motion_from_state(sv, &what)?;
         session
             .restore_imposed_motion(node, dof, series)
-            .map_err(|e| add_ctx(e, &what))?;
+            .map_err(|e| restore_ctx(e, &what))?;
     }
 
     parts.pattern_states.sort_by_key(|(tag, _)| *tag);

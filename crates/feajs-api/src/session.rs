@@ -828,7 +828,8 @@ impl Session {
     ///
     /// `materials` 每项 `Some` 或 `None`（该方向不耦合）；`orientation` 局部 x 向量（`[ux, uy]` 或
     /// `[ux, uy, uz]`；缺省取节点 `j − i` 方向，长度 0 时 `[1, 0]` / `[1, 0, 0]`）；
-    /// `vecxz` 仅 3D（默认 `[0, 0, 1]`；与局部 x 平行 → `badArgs`）。校验失败不改状态。
+    /// `vecxz` 仅 3D（默认 `[0, 0, 1]`；与解析出的局部 x 平行 → `badArgs`，含缺省方向沿 z 的
+    /// 3D 模型）。节点不存在 → `notFound`。校验失败不改状态。
     pub fn add_two_node_link(
         &mut self,
         i: Tag,
@@ -855,20 +856,19 @@ impl Session {
             }
         };
         let tag = self.next_elem_tag;
-        // 3D 缺省 orientation + vecxz：用节点坐标解析的 x 做平行校验（节点缺失由 Domain 报 NotFound）
-        if ndm == 3 && orient.is_none() && i != j {
-            if let (Some(ni), Some(nj), Some(vv)) =
-                (self.domain.nodes.get(&i), self.domain.nodes.get(&j), vecxz)
-            {
-                let n2 = vv[0] * vv[0] + vv[1] * vv[1] + vv[2] * vv[2];
-                if vv.iter().all(|c| c.is_finite()) && n2 > 0.0 {
-                    let x =
-                        feajs_elements::two_node_link::default_x(tag, &ni.coords, &nj.coords, 3)?;
-                    feajs_elements::two_node_link::axes_3d(tag, x, vv)?;
-                }
-            }
-        }
         let el = TwoNodeLink::new(tag, i, j, ndm, ndf, materials, orient, vecxz)?;
+        // 节点存在性（创建 API 保持 notFound）与解析局部轴校验（3D 缺省方向 + 有效 vecxz 平行 → badArgs）
+        {
+            let pi = self.domain.nodes.get(&i).ok_or(FeaError::NotFound {
+                kind: "node",
+                tag: i,
+            })?;
+            let pj = self.domain.nodes.get(&j).ok_or(FeaError::NotFound {
+                kind: "node",
+                tag: j,
+            })?;
+            el.validate_axes(&pi.coords, &pj.coords)?;
+        }
         self.domain.add_element(Box::new(el))?;
         self.next_elem_tag += 1;
         Ok(tag)

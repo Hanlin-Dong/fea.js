@@ -354,12 +354,12 @@ a.run(1);
 
 - **2D 三槽解析**（`E=[1000,500,300]`、`orientation=[0.6,0.8]`、`F=[1.2,−0.6,0.3]`）：`bd = [0.00024, −0.00264, 0.001]`、`bf = [0.24, −1.32, 0.3]`、`u2 = [0.002256, −0.001392, 0.001]`、`force = [−1.2, 0.6, −0.3, 1.2, −0.6, 0.3]`。
 - **45° 解耦**（`orientation=[1,1]`、`k=[100,200]`）：`d = [1/(100√2), −1/(200√2)]`、`K00=K11=150`、`K01=−50`；默认方向 `(3,4)→(0,0)` → `bd = [−0.022, −0.002]`。
-- **null 槽位 / 平行 / 等效 Truss**：`[null, 200, 300]` → `bf = [0, 2, 0.6]`、`u2 = [0, 0.01, 0.002]`；槽 0 空 `axialForce` → `unimplemented`；两平行单元 `u2 = [0.01, 0.03]`；等效 Truss 5 步位移/轴力/杆端力逐位一致（`N = 10s`）。
+- **null 槽位 / 平行 / 等效 Truss**：`[null, 200, 300]` → `bf = [0, 2, 0.6]`、`u2 = [0, 0.01, 0.002]`（空槽 `basicDeformation` 保留几何投影）；槽 0 空 `axialForce` → `unimplemented`；两平行单元 `u2 = [0.01, 0.03]`；等效 Truss 5 步位移/轴力/杆端力逐位一致（`N = 10s`）。
 - **3D 6 槽 + vecxz**：`x=(0,0,1), vecxz=(−1,0,0)` → `bf = [3, 2, −1, 0.6, 0.5, −0.4]`、`u = [1/300, 0.01, 0.03, 0.4/600, 0.001, 0.0015]`；缺省方向 `x=(0,0.6,0.8), vecxz=[0,0,1]` → `bd = [0.036, −0.005, 0.0006667]`。
 - **Steel01 循环**（`Fy=2, E=100, b=0.05`，9 步 DC）：与等效 Truss Steel01 轴力逐位一致（序列 `1, 2, 2.05, 1.05, −0.95, −1.95, −0.95, 1.05, 2.15`）。
 - **分析路径**：LoadControl 7 算法、DC 6 非线性算法、ArcLength 3 步 `N=6`、MinUnbal 3 步 `N=P(t)`；时程 Newmark 自由振动 `max|u−cos(10t)| = 1.003e-3`；eigen `λ=100, ω=10`；recorder/envelope `absMax=3`。
-- **校验 / 快照**：未知键 / `i==j` / 空或全 null / `NaN` orientation / 零 orientation / 2D vecxz / 3D vecxz 平行 → `badArgs`/`nonFinite`；Steel01 第 4 步快照 → JSON/二进制恢复续算 == 连续 9 步（逐字节）；畸形快照 → `badArgs`。
-- 验证：`tests/js/m7_two_node_link.test.ts` 9 tests + Rust `m7_two_node_link.rs` 19；完整公式/校验/支持矩阵/限制见 [`../specs/M7-11-two-node-link.md`](../specs/M7-11-two-node-link.md)。
+- **校验 / 快照**：未知键 / `i==j` / 空或全 null / `NaN` orientation / 零 orientation / 2D vecxz / 3D vecxz 平行（含 3D 缺省方向沿 z + 缺省 vecxz）→ `badArgs`/`nonFinite`；Steel01 第 4 步快照 → JSON/二进制恢复续算 == 连续 9 步（逐字节）；畸形快照（缺节点、空槽 state 非零）→ `badArgs`。
+- 验证：`tests/js/m7_two_node_link.test.ts` 12 tests + Rust `m7_two_node_link.rs` 22（golden 8 协议，含非重合 2D/3D 显式 `-shearDist 1.0`；等价 OpenSees 零长度弹簧语义）；完整公式/校验/支持矩阵/限制见 [`../specs/M7-11-two-node-link.md`](../specs/M7-11-two-node-link.md)。
 
 ## 17. 这些数字怎么来的
 

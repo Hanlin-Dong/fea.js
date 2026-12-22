@@ -317,14 +317,14 @@ const link = m.addElement(new TwoNodeLink({
 | `i`, `j` | 两端 `Node` 句柄（`i !== j`，可坐标重合） |
 | `materials` | 槽位数组（长度 `1..=ndf`，至少一个非 `null`；`null`/`undefined` = 该方向不耦合）：2D 槽 0/1/2 = 局部 x 平动 / y 平动 / 转动（`ndf=3`）；3D 槽 0..2 = x/y/z 平动、3..5 = rx/ry/rz 转动 |
 | `orientation` | 可选，局部 x 向量（2D 2 分量 / 3D 3 分量，非零有限）；缺省 `j − i` 方向，节点重合回退 `[1,0]` / `[1,0,0]` |
-| `vecxz` | 可选，仅 3D（2D 传入 → `badArgs`）：缺省 `[0,0,1]`；局部 `y = normalize(vecxz × x)`、`z = x × y` |
+| `vecxz` | 可选，仅 3D（2D 传入 → `badArgs`）：z 参考向量，缺省 `[0,0,1]`；局部 `z = normalize(vecxz − (vecxz·x)x)`、`y = z × x`；与解析出的 x 平行（含 3D 缺省方向沿 z + 缺省 `vecxz`）→ `badArgs` |
 
 - 模型维度：2D `ndm=2, ndf=2|3`；3D `ndm=3, ndf=6`；其它 → `badArgs`。
 - 2D 局部 y 恒为局部 x 逆时针 90°（与 `orientation` 的 y 分量无关）。
-- 零长度连接语义：平动 `d_k = t_k·(u_j − u_i)`；3D 转动 `d_k = t_k·(θ_j − θ_i)`；2D 转动 `d_2 = rz_j − rz_i`；`q_k = σ_k(d_k)`；`K = Σ k_k b_k b_kᵀ`；i 端 `−q_k t_k`、j 端 `+q_k t_k`。
-- 查询：`force()` = `[f_i, f_j]`；`basicForce()` / `basicDeformation()` 长度 = 槽位数（空槽 0）；`axialForce()` 仅槽 0 有材料时可用；`stress()` / `strain()` / `sectionForce()` / `sectionDeformation()` 不支持（`unimplemented`）。
+- 零长度连接语义：平动 `d_k = t_k·(u_j − u_i)`；3D 转动 `d_k = t_k·(θ_j − θ_i)`；2D 转动 `d_2 = rz_j − rz_i`；`q_k = σ_k(d_k)`；`K = Σ k_k b_k b_kᵀ`；i 端 `−q_k t_k`、j 端 `+q_k t_k`。节点坐标不重合时同样按零长度弹簧计算（不引入刚体臂/长度修正）。
+- 查询：`force()` = `[f_i, f_j]`；`basicForce()` 长度 = 槽位数（空槽恒 0）；`basicDeformation()` 长度 = 槽位数（所有槽位保留几何投影，含空槽）；`axialForce()` 仅槽 0 有材料时可用；`stress()` / `strain()` / `sectionForce()` / `sectionDeformation()` 不支持（`unimplemented`）。
 - 单元零质量、无几何非线性；支持静力各积分器、时程、`eigen`、recorder 与 `toJSON()/fromJSON()` / `saveBinary()/loadBinary()` 快照。
-- 错误：`i === j`、空/全 `null`/超槽位、`orientation` 零/长度错、2D `vecxz`、`vecxz` 零/平行、未知键、非法材料 → `badArgs`；`orientation`/`vecxz` 含 `NaN`/±Infinity → `nonFinite`；失败不改状态。
+- 错误：`i === j`、空/全 `null`/超槽位、`orientation` 零/长度错、2D `vecxz`、`vecxz` 零/平行（含 3D 缺省方向沿 z + 缺省 `vecxz`）、未知键、非法材料 → `badArgs`；`orientation`/`vecxz` 含 `NaN`/±Infinity → `nonFinite`；失败不改状态。
 
 ## `ElementRef` — 单元查询
 

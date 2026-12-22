@@ -242,7 +242,12 @@ console.log("4) Steel01 循环（DisplacementControl）vs 等效 Truss Steel01")
     q.push(Number(A.el.axialForce().toFixed(6)));
   }
   check("9 步循环：TwoNodeLink 与 Truss Steel01 轴力逐位一致", ok);
-  check("循环轴力序列（含屈服/反向/再加载）", q.every((x) => Number.isFinite(x)), q.join(", "));
+  const wantQ = [1, 2, 2.05, 1.05, -0.95, -1.95, -0.95, 1.05, 2.15];
+  check(
+    "循环轴力序列（含屈服/反向/再加载）",
+    q.length === wantQ.length && q.every((x, i) => near(x, wantQ[i], 1e-6)),
+    q.join(", "),
+  );
   check("空槽位 basicForce[1] = basicDeformation[1] = 0", A.el.basicForce()[1] === 0 && A.el.basicDeformation()[1] === 0);
 }
 
