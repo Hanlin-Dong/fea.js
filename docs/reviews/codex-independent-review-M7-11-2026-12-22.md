@@ -59,4 +59,4 @@
 - `cargo fmt --all -- --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓ · `cargo test --workspace` **575 passed / 0 failed / 2 ignored**（`two_node_link.rs` 单元 5 + `m7_two_node_link.rs` 集成 + 既有）· `pnpm test` **40 files / 313 tests**（`m7_two_node_link.test.ts` 12）· examples **38/38**（`two_node_link.js` 31/31）· `pnpm docs:build` ✓ · `site/` 无 `codex`/`审查`/`M[0-9]-`。
 - 宿主 release wasm raw **1,388,308 B** / gzip-9 **475,823 B**（预算 1,572,864 / 512,000 B；gzip 余量 36,177 B ≈7.1%，风险已在 spec/MILESTONE 记录）；`pnpm --filter feajs-web build` + `test:e2e` **11 passed**（3.1 min）。
 - 说明：首次并发跑 `pnpm test` 时既有 `m6_5_save_restore.test.ts` 的 `saveBinary/loadBinary` 用例出现一次 5000 ms 超时（机器负载），单独复跑通过（40·313），与该修订无关。
-- 审查报告入库 `docs/reviews/codex-independent-review-M7-11-2026-12-22.md`；审查修订提交紧随 `024cfb3`（见 `git log`）。
+- 审查报告入库 `docs/reviews/codex-independent-review-M7-11-2026-12-22.md`；审查修订提交 `de41cab`（`M7-11 审查修订`，紧随 `024cfb3`）。

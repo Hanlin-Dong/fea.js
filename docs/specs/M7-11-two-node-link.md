@@ -1,6 +1,6 @@
 # M7-11 · `TwoNodeLink` 两节点连接单元（2D / 3D，按局部方向配单轴材料）
 
-> 里程碑：`docs/02-feajs-开发计划.md` §M7 优先级 11 第一批 · 状态：**完成**（clean-room，无新外部依赖；提交 `024cfb3`（独立审查：不通过 0 Blocker / 2 Major / 8 Minor / 3 Nit → 修订完成；报告 `docs/reviews/codex-independent-review-M7-11-2026-12-22.md`））· 日期：2026-12-22
+> 里程碑：`docs/02-feajs-开发计划.md` §M7 优先级 11 第一批 · 状态：**完成**（clean-room，无新外部依赖；提交 `024cfb3`（独立审查：不通过 0 Blocker / 2 Major / 8 Minor / 3 Nit → 修订完成，修订提交 `de41cab`；报告 `docs/reviews/codex-independent-review-M7-11-2026-12-22.md`））· 日期：2026-12-22
 > 代码：`crates/feajs-elements/src/two_node_link.rs`（单元实现 / 轴系与 `validate_axes` / 校验 / 快照 / 5 单元测试）· `crates/feajs-elements/src/lib.rs`（导出）· `crates/feajs-api/src/session.rs`（`Session::add_two_node_link`）· `crates/feajs-api/src/lib.rs`（重导出）· `crates/feajs-api/src/model_io.rs`（快照 `"TwoNodeLink"` 分支 / 恢复期 `badArgs` 包装）· `crates/feajs-wasm/src/classes.rs`（`Model.addTwoNodeLink` / `Model.addElement`）· `crates/feajs-wasm/src/js_element.rs`（类型名表）· `packages/fea.js/scripts/build.mjs`（facade `TwoNodeLink` / `addElement` 分派 / d.ts）
 > 测试：`crates/feajs-api/tests/m7_two_node_link.rs`（22）· `tests/js/m7_two_node_link.test.ts`（12）· 示例 `examples/two_node_link.js`（31/31 checks）· golden `tests/golden/M7_two_node_link.json`（OpenSeesPy 3.8.0，8 协议）· 探针 `oracle/probes/probe_two_node_link.py` / 协议 `oracle/cases/M7_two_node_link.py`
 
