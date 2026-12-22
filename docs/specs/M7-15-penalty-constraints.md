@@ -1,6 +1,6 @@
 # M7-15 · Penalty 罚函数约束法（`equalDOF` / `rigidLink` 可选 `method: "penalty"` + `alpha`）
 
-> 里程碑：`docs/02` §M7 优先级 8 第三批（M7-15）· 日期 2026-12-22 · 状态：**已交付**（提交 `6f01c64`；独立审查：通过 0 Blocker / 0 Major / 4 Minor / 2 Nit → 修订完成；报告 `docs/reviews/codex-independent-review-M7-15-2026-12-22.md`）。
+> 里程碑：`docs/02` §M7 优先级 8 第三批（M7-15）· 日期 2026-12-22 · 状态：**已交付**（提交 `6f01c64`；独立审查：通过 0 Blocker / 0 Major / 4 Minor / 2 Nit → 修订完成，修订提交 ``；报告 `docs/reviews/codex-independent-review-M7-15-2026-12-22.md`）。
 > 关联：`docs/specs/M7-09-constraints-equal-dof-rigid-link.md`（主从变换法默认路径）· `docs/specs/M7-10-imposed-motion.md`（与主从约束互斥）· `docs/specs/M6-5-save-restore.md`（快照 §4.9）· `docs/specs/M7-04-solvers.md`（算法支持矩阵）。
 
 ## 1. 目标与范围
