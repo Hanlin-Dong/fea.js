@@ -1,6 +1,6 @@
 # M7-14 · `CorotationalBeam2D` 共旋弹性梁单元（2D 有限转动几何非线性）
 
-> 里程碑：`docs/02` §M7 优先级 11 第二批（M7-14）· 日期 2026-12-22 · 状态：**已交付** · 提交 `5a84f40`（独立审查：不通过 0 Blocker / 1 Major / 4 Minor / 3 Nit → 修订完成；报告 `docs/reviews/codex-independent-review-M7-14-2026-12-22.md`）。
+> 里程碑：`docs/02` §M7 优先级 11 第二批（M7-14）· 日期 2026-12-22 · 状态：**已交付** · 提交 `5a84f40`（独立审查：不通过 0 Blocker / 1 Major / 4 Minor / 3 Nit → 修订完成（修订提交 ``）；报告 `docs/reviews/codex-independent-review-M7-14-2026-12-22.md`）。
 > 关联：`docs/specs/M2-01-elastic-beam-2d.md`（线性弹性梁）· `docs/specs/M2-05b-force-beam-and-pdelta.md`（P-Δ 变换）· `docs/specs/M6-5-save-restore.md`（第 14 种内置单元）· `docs/specs/M7-11-two-node-link.md`（最近一批单元范式）。
 
 ## 1. 目标与范围
