@@ -35,6 +35,7 @@ node examples/arc_length_pushover.js
 node examples/modal_analysis.js
 node examples/two_node_link.js
 node examples/recorder_sampling.js
+node examples/vector_recorder.js
 ```
 
 | 示例 | 内容 | 测试（读同一个 golden） | golden |
@@ -368,6 +369,14 @@ a.run(1);
 - **相位 / `run(1)` vs `run(n)` / 校验**：`rec.every` / `rec.stepsSinceRecord` / `env.every` / `env.stepsSinceRecord` 反映相位；`run(1)×7 == run(7)`（JSON 字节一致）；`every` `0`/`-1`/`1.5`/`"2"`/`true`/`2^32` → `badArgs`（消息含 `every`），`NaN`/`±Infinity` → `nonFinite`，`null` 默认 1；未知键仍 `badArgs`。
 - **快照相位**：连续 6 步 vs cut=1..5（奇/偶中途）`toJSON`/`saveBinary` → 恢复续跑：`every`/`stepsSinceRecord` 保留（`cut % every`）、JSON 往返 / 二进制往返逐字节一致、恢复续跑 `toJSON()` 与二进制 == 连续运行；旧快照（删 `every`/`stepsSinceRecord`）按 1/0 兼容且重发逐字节一致；畸形快照（`every=0` / `phase>=every` / `every=1.5`）→ `badArgs`。
 - 验证：`tests/js/m7_recorder_sampling.test.ts` 13 tests + Rust `m7_recorder_sampling.rs` 17；示例 `24/24 checks`；完整语义/字段/校验见 [`../specs/M7-12-recorder-sampling.md`](../specs/M7-12-recorder-sampling.md)。
+
+## 16g. `vector_recorder.js` · 多节点/多自由度向量 recorder（M7-13）
+
+- **布局 / 宽度**：2D 三节点悬臂梁（2 单元，`ElasticBeamColumn2D`）10 步，`m.recorder({ nodes: [n2, n3], dofs: [1, 2], response: "disp" })` → `width = 2×2 = 4`、`values().length = 10×4 = 40`、`times` 10 个；通道 `c = node_idx*dofs.len() + dof_idx`，第 s 样本第 c 通道 = `values[s*width + c]`；4 通道逐一与对应标量 recorder `Object.is` 逐位一致；非排序 `nodes=[n3,n2], dofs=[2,1]` 通道顺序保持输入顺序；重复 `nodes=[n3,n3], dofs=[2,2]` → 4 个相同通道；`n1` 固定 → 通道 2/3 为 0。
+- **四响应 / every**：时程（Newmark 8 步）`disp`/`vel`/`accel`/`reaction` 向量 4 通道均与标量逐位一致且非零；静力 `every=2` → `times=[2,4,6,8,10]`、`every=3` → `[3,6,9]`、`every=20 > 步数` → 空样本（相位 10）；`values == filterVector(every=1)` 逐位；向量 `every=2` 通道 3 与标量 `every=2` 逐位一致。
+- **快照**：`spec = {kind:"nodeSet", nodes:[2,3], dofs:[0,1], response:"disp"}`；连续 6 步 vs cut=1..5（奇/偶）静态 `every=2` 与连续 6 步 transient `every=2`（disp/accel）→ `toJSON`/`saveBinary` 往返逐字节、恢复续算与连续运行逐字节一致、相位 `cut % 2`；畸形 JSON（空 nodes / 缺 dofs / 越界 / 非整数 / 未知 response / 长度不符 / 未知键 / envelope nodeSet）→ `badArgs`；旧标量快照（删 `every`/`stepsSinceRecord`）默认 1/0 重发逐字节。
+- **校验 / toCSV**：缺/空/非数组/非 Node 句柄/越界/0/小数/字符串/`NaN`/`Infinity`/混用键/未知键/非法 `every` → `badArgs`/`nonFinite` 且不追加；`envelopeRecorder({nodes,dofs})` → `badArgs`（含 `envelopeRecorder`/`nodeSet`）；`toCSV()` `width=4` → 表头 `time,c0,c1,c2,c3` + 每样本 5 列，`width=1` 保持 `time,value`。
+- 验证：`tests/js/m7_recorder_vector.test.ts` 16 tests + Rust `m7_recorder_vector.rs` 13；示例 `34/34 checks`；完整语义/布局/校验见 [`../specs/M7-13-vector-recorder.md`](../specs/M7-13-vector-recorder.md)。
 
 ## 17. 这些数字怎么来的
 

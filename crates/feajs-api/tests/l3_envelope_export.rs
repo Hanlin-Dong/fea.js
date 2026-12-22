@@ -52,7 +52,7 @@ fn envelope_tracks_extremes_and_times_like_recorder_history() {
         dof: 0,
         response: NodeResponse::Disp,
     };
-    let r = m.add_recorder(spec).unwrap();
+    let r = m.add_recorder(spec.clone()).unwrap();
     let e = m.add_envelope_recorder(spec).unwrap();
     m.run_transient(
         SolverKind::BandGeneral,

@@ -251,12 +251,22 @@ impl ElementField {
     }
 }
 
-/// 记录器规格（M3-04；M7-07 泛化单元字段）：节点标量响应，或单元响应字段 + 分量。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// 记录器规格（M3-04；M7-07 泛化单元字段；M7-13 多节点/多自由度向量 `NodeSet`）：
+/// 节点标量响应、节点集合 × 自由度集合向量响应，或单元响应字段 + 分量。
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecorderSpec {
     Node {
         node: Tag,
         dof: usize,
+        response: NodeResponse,
+    },
+    /// 多节点/多 dof 向量记录器（M7-13）：每次采样按 `nodes` 外层、`dofs` 内层读取
+    /// `response`；通道宽度 `width = nodes.len() * dofs.len()`（第 c 通道 = 节点
+    /// `nodes[c / dofs.len()]` 的 `dofs[c % dofs.len()]`）；`values` 扁平存储
+    /// （第 s 个样本第 c 通道 = `values[s * width + c]`）。`every` 在 `Recorder` 外层（同 M7-12）。
+    NodeSet {
+        nodes: Vec<Tag>,
+        dofs: Vec<usize>,
         response: NodeResponse,
     },
     /// 旧版单元轴力规格（兼容保留；等价 `Element { field: AxialForce, component: 0 }`）。
@@ -267,6 +277,17 @@ pub enum RecorderSpec {
         field: ElementField,
         component: usize,
     },
+}
+
+impl RecorderSpec {
+    /// 通道宽度（M7-13）：标量规格（`Node`/`ElementAxial`/`Element`）为 1；
+    /// `NodeSet` 为 `nodes.len() * dofs.len()`。`Recorder.values.len() == samples * width`。
+    pub fn width(&self) -> usize {
+        match self {
+            RecorderSpec::NodeSet { nodes, dofs, .. } => nodes.len() * dofs.len(),
+            _ => 1,
+        }
+    }
 }
 
 /// 单元字段完整响应（校验用）：`AxialForce` 包装为长度 1；其余字段直接取 `Option<Vec<f64>>`。
@@ -345,6 +366,13 @@ pub struct Recorder {
     pub values: Vec<f64>,
 }
 
+impl Recorder {
+    /// 通道宽度（M7-13）：标量记录器 1，`NodeSet` 向量 `nodes.len() * dofs.len()`。
+    pub fn width(&self) -> usize {
+        self.spec.width()
+    }
+}
+
 /// 包络记录器（M3-06；M7-12 采样定时器）：每 `every` 个成功步更新一次极值（`max` / `min` /
 /// `absMax` 及**首次**达到时刻）。未记录到任何有限样本时各 getter 为 `f64::NAN`；`NaN` 样本计入
 /// `count` 但不参与极值比较。`count` = 采样样本数（M7-12 起）。
@@ -411,7 +439,7 @@ impl Envelope {
     /// 清空（`count = 0`，全部 getter 回到 NaN，采样相位 `steps_since_record` 归零；`every` 保持不变；
     /// 记录器仍挂在模型上）。
     pub fn clear(&mut self) {
-        let (spec, every) = (self.spec, self.every);
+        let (spec, every) = (self.spec.clone(), self.every);
         *self = Self::with_every(spec, every);
     }
 }
@@ -1669,6 +1697,29 @@ impl Session {
                     )));
                 }
             }
+            RecorderSpec::NodeSet { nodes, dofs, .. } => {
+                if nodes.is_empty() {
+                    return Err(FeaError::bad_args(format!(
+                        "{label}: nodes must not be empty"
+                    )));
+                }
+                if dofs.is_empty() {
+                    return Err(FeaError::bad_args(format!(
+                        "{label}: dofs must not be empty"
+                    )));
+                }
+                for &node in nodes {
+                    let n = self.domain.node(node)?;
+                    for &dof in dofs {
+                        if dof >= n.ndf {
+                            return Err(FeaError::bad_args(format!(
+                                "{label}: node {node} dof {dof} out of range (ndf = {})",
+                                n.ndf
+                            )));
+                        }
+                    }
+                }
+            }
             RecorderSpec::ElementAxial { element } => {
                 // 兼容保留（M3-04/M3-06）：旧路径保持 `Session::axial_force` 的旧错误码/消息
                 // （不支持轴向力的元素 → `unimplemented`），不走新字段的通用 `badArgs`。
@@ -1718,32 +1769,50 @@ impl Session {
         Ok(())
     }
 
-    /// 读取当前（已提交）状态的一个样本：节点 disp/vel/accel/reaction 或单元字段分量；
-    /// 缺失 / 不支持 / 分量越界（记录时长度变化）→ `NaN`。
-    fn sample_value(&self, spec: RecorderSpec) -> f64 {
+    /// 读取当前（已提交）状态的一个节点标量响应；缺失 → `NaN`。
+    fn node_response_value(&self, node: Tag, dof: usize, response: NodeResponse) -> f64 {
+        match self.domain.node(node) {
+            Ok(n) => match response {
+                NodeResponse::Disp => n.disp[dof],
+                NodeResponse::Vel => n.vel[dof],
+                NodeResponse::Accel => n.accel[dof],
+                NodeResponse::Reaction => n.reaction[dof],
+            },
+            Err(_) => f64::NAN,
+        }
+    }
+
+    /// 读取当前（已提交）状态的一个标量样本：节点 disp/vel/accel/reaction 或单元字段分量；
+    /// 缺失 / 不支持 / 分量越界（记录时长度变化）→ `NaN`。`NodeSet` 走 [`Self::sample_nodeset`]。
+    fn sample_value(&self, spec: &RecorderSpec) -> f64 {
         match spec {
             RecorderSpec::Node {
                 node,
                 dof,
                 response,
-            } => match self.domain.node(node) {
-                Ok(n) => match response {
-                    NodeResponse::Disp => n.disp[dof],
-                    NodeResponse::Vel => n.vel[dof],
-                    NodeResponse::Accel => n.accel[dof],
-                    NodeResponse::Reaction => n.reaction[dof],
-                },
-                Err(_) => f64::NAN,
-            },
+            } => self.node_response_value(*node, *dof, *response),
+            RecorderSpec::NodeSet { .. } => f64::NAN,
             RecorderSpec::ElementAxial { element } => {
-                self.element_sample_value(element, ElementField::AxialForce, 0)
+                self.element_sample_value(*element, ElementField::AxialForce, 0)
             }
             RecorderSpec::Element {
                 element,
                 field,
                 component,
-            } => self.element_sample_value(element, field, component),
+            } => self.element_sample_value(*element, *field, *component),
         }
+    }
+
+    /// 读取一个 `NodeSet` 向量样本（M7-13）：`nodes` 外层、`dofs` 内层，
+    /// 长度 = `nodes.len() * dofs.len()`。
+    fn sample_nodeset(&self, nodes: &[Tag], dofs: &[usize], response: NodeResponse) -> Vec<f64> {
+        let mut out = Vec::with_capacity(nodes.len() * dofs.len());
+        for &node in nodes {
+            for &dof in dofs {
+                out.push(self.node_response_value(node, dof, response));
+            }
+        }
+        out
     }
 
     /// 单元字段样本：元素缺失 / 响应 `None` / `component` 越界 → `NaN`（不 panic）。
@@ -1793,6 +1862,13 @@ impl Session {
         spec: RecorderSpec,
         every: usize,
     ) -> Result<usize, FeaError> {
+        // M7-13：包络不支持多节点/多自由度向量记录器（badArgs；不追加条目）。
+        if matches!(spec, RecorderSpec::NodeSet { .. }) {
+            return Err(FeaError::bad_args(
+                "envelopeRecorder: multi-node vector recorder (nodeSet) is not supported"
+                    .to_string(),
+            ));
+        }
         self.validate_recorder_spec(&spec, "envelopeRecorder")?;
         validate_recorder_every(every, "envelopeRecorder")?;
         self.envelopes.push(Envelope::with_every(spec, every));
@@ -1809,29 +1885,42 @@ impl Session {
             return;
         }
         let t = self.time;
-        let mut rdue: Vec<(usize, RecorderSpec)> = Vec::new();
+        let mut rdue: Vec<usize> = Vec::new();
         for (i, r) in self.recorders.iter_mut().enumerate() {
             r.steps_since_record += 1;
             if r.steps_since_record >= r.every {
                 r.steps_since_record = 0;
-                rdue.push((i, r.spec));
+                rdue.push(i);
             }
         }
-        for (i, spec) in rdue {
-            let v = self.sample_value(spec);
-            self.recorders[i].times.push(t);
-            self.recorders[i].values.push(v);
+        for i in rdue {
+            if let RecorderSpec::NodeSet {
+                nodes,
+                dofs,
+                response,
+            } = &self.recorders[i].spec
+            {
+                let vals = self.sample_nodeset(nodes, dofs, *response);
+                let r = &mut self.recorders[i];
+                r.times.push(t);
+                r.values.extend_from_slice(&vals);
+            } else {
+                let v = self.sample_value(&self.recorders[i].spec);
+                let r = &mut self.recorders[i];
+                r.times.push(t);
+                r.values.push(v);
+            }
         }
-        let mut edue: Vec<(usize, RecorderSpec)> = Vec::new();
+        let mut edue: Vec<usize> = Vec::new();
         for (i, e) in self.envelopes.iter_mut().enumerate() {
             e.steps_since_record += 1;
             if e.steps_since_record >= e.every {
                 e.steps_since_record = 0;
-                edue.push((i, e.spec));
+                edue.push(i);
             }
         }
-        for (i, spec) in edue {
-            let v = self.sample_value(spec);
+        for i in edue {
+            let v = self.sample_value(&self.envelopes[i].spec);
             self.envelopes[i].update(t, v);
         }
     }

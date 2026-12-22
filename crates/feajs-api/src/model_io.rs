@@ -1309,22 +1309,39 @@ fn finite_times_state(times: &[f64], what: &str) -> Result<StateValue, FeaError>
     Ok(StateValue::f64s(times))
 }
 
-/// 记录器规格 → 规范 JSON 形态（`ElementAxial` 规范化为 `{kind:"element", field:"axialForce", component:0}`）。
+/// 记录器规格 → 规范 JSON 形态（`ElementAxial` 规范化为 `{kind:"element", field:"axialForce", component:0}`；
+/// M7-13 `nodeSet`：`{kind:"nodeSet", nodes:[...], dofs:[0-based...], response}`）。
 fn recorder_spec_state(spec: &RecorderSpec) -> StateValue {
-    match *spec {
+    match spec {
         RecorderSpec::Node {
             node,
             dof,
             response,
         } => StateValue::obj(vec![
             ("kind", StateValue::str("node")),
-            ("node", StateValue::int(node as i64)),
-            ("dof", StateValue::uint(dof)),
-            ("response", StateValue::str(node_response_name(response))),
+            ("node", StateValue::int(*node as i64)),
+            ("dof", StateValue::uint(*dof)),
+            ("response", StateValue::str(node_response_name(*response))),
+        ]),
+        RecorderSpec::NodeSet {
+            nodes,
+            dofs,
+            response,
+        } => StateValue::obj(vec![
+            ("kind", StateValue::str("nodeSet")),
+            (
+                "nodes",
+                StateValue::Arr(nodes.iter().map(|&n| StateValue::int(n as i64)).collect()),
+            ),
+            (
+                "dofs",
+                StateValue::Arr(dofs.iter().map(|&d| StateValue::uint(d)).collect()),
+            ),
+            ("response", StateValue::str(node_response_name(*response))),
         ]),
         RecorderSpec::ElementAxial { element } => StateValue::obj(vec![
             ("kind", StateValue::str("element")),
-            ("element", StateValue::int(element as i64)),
+            ("element", StateValue::int(*element as i64)),
             ("field", StateValue::str(ElementField::AxialForce.as_str())),
             ("component", StateValue::int(0)),
         ]),
@@ -1334,9 +1351,9 @@ fn recorder_spec_state(spec: &RecorderSpec) -> StateValue {
             component,
         } => StateValue::obj(vec![
             ("kind", StateValue::str("element")),
-            ("element", StateValue::int(element as i64)),
+            ("element", StateValue::int(*element as i64)),
             ("field", StateValue::str(field.as_str())),
-            ("component", StateValue::uint(component)),
+            ("component", StateValue::uint(*component)),
         ]),
     }
 }
@@ -1509,6 +1526,32 @@ fn recorder_spec_from_state(
                 response,
             }
         }
+        "nodeSet" => {
+            // M7-13：多节点/多自由度向量记录器（nodes/dofs 0-based；重复允许）。
+            v.check_known_keys(what, &["kind", "nodes", "dofs", "response"])
+                .map_err(|e| add_ctx(e, what))?;
+            let nodes = v.req_tag_vec("nodes").map_err(|e| add_ctx(e, what))?;
+            let dofs_arr = v.req_arr("dofs").map_err(|e| add_ctx(e, what))?;
+            let mut dofs = Vec::with_capacity(dofs_arr.len());
+            for (k, item) in dofs_arr.iter().enumerate() {
+                dofs.push(
+                    item.to_usize(&format!("{what}.dofs[{k}]"))
+                        .map_err(|e| add_ctx(e, what))?,
+                );
+            }
+            let response_name = v.req_str("response").map_err(|e| add_ctx(e, what))?;
+            let response = node_response_from_name(response_name).ok_or_else(|| {
+                FeaError::bad_args(format!(
+                    "{what}: unknown response {response_name:?} \
+                     (supported: \"disp\", \"vel\", \"accel\", \"reaction\")"
+                ))
+            })?;
+            RecorderSpec::NodeSet {
+                nodes,
+                dofs,
+                response,
+            }
+        }
         "element" => {
             v.check_known_keys(what, &["kind", "element", "field", "component"])
                 .map_err(|e| add_ctx(e, what))?;
@@ -1529,8 +1572,8 @@ fn recorder_spec_from_state(
         }
         other => {
             return Err(FeaError::bad_args(format!(
-                "{what}: unknown spec kind {other:?} (supported: \"node\", \"element\")"
-            )))
+            "{what}: unknown spec kind {other:?} (supported: \"node\", \"nodeSet\", \"element\")"
+        )))
         }
     };
     session
@@ -1558,11 +1601,23 @@ fn recorder_from_state(
     )?;
     let times = v.req_f64_vec("times").map_err(|e| add_ctx(e, what))?;
     let values_arr = v.req_arr("values").map_err(|e| add_ctx(e, what))?;
-    if times.len() != values_arr.len() {
+    // M7-13：`values.len() == times.len() * width`（标量 width = 1 等价于等长）。
+    let width = spec.width();
+    let expected = times.len() * width;
+    if values_arr.len() != expected {
+        if width == 1 {
+            return Err(FeaError::bad_args(format!(
+                "{what}: times has {} entries, values has {} (must be equal)",
+                times.len(),
+                values_arr.len()
+            )));
+        }
         return Err(FeaError::bad_args(format!(
-            "{what}: times has {} entries, values has {} (must be equal)",
+            "{what}: times has {} entries (width {}), values has {} (expected {})",
             times.len(),
-            values_arr.len()
+            width,
+            values_arr.len(),
+            expected
         )));
     }
     let mut values = Vec::with_capacity(values_arr.len());
@@ -1609,6 +1664,12 @@ fn envelope_from_state(
         session,
         &format!("{what}.spec"),
     )?;
+    // M7-13：包络不支持向量 nodeSet 规格（畸形快照 → badArgs）。
+    if matches!(spec, RecorderSpec::NodeSet { .. }) {
+        return Err(FeaError::bad_args(format!(
+            "{what}: envelopeRecorder does not support nodeSet specs"
+        )));
+    }
     let count = v.req_usize("count").map_err(|e| add_ctx(e, what))?;
     let num = |key: &str| -> Result<f64, FeaError> {
         sample_value_from_state(

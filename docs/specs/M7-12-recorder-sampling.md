@@ -6,6 +6,9 @@
 > [`docs/specs/M6-5-save-restore.md`](M6-5-save-restore.md)（§4.8 由本片扩展）。
 > clean-room：仅按既有 recorder/Envelope 语义增加相位计数，无新依赖、无 version 升级（仍在 `version = 1`
 > 内向后兼容）、未参考/复制任何上游源码。
+> **后续关联（M7-13）**：多节点/多自由度向量 recorder（`RecorderSpec::NodeSet`、`kind:"nodeSet"`）复用本片
+> `every`/`stepsSinceRecord` 相位语义（每次到期采样追加 1 个时刻 + `width` 个扁平值）；Envelope 不支持向量规格。
+> 详见 [`docs/specs/M7-13-vector-recorder.md`](M7-13-vector-recorder.md)。
 
 ## 1. 范围与目标
 

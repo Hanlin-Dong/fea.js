@@ -1619,85 +1619,141 @@ impl Model {
                 "field",
                 "component",
                 "every",
+                "nodes",
+                "dofs",
             ],
         )
         .map_err(to_js_err)?;
         let node_js = get_prop(opts, "node");
         let el_js = get_prop(opts, "element");
-        let spec = match (node_js, el_js) {
-            (Some(_), Some(_)) | (None, None) => {
+        let nodes_js = get_prop(opts, "nodes");
+        let spec = if let Some(nj) = nodes_js {
+            // M7-13：多节点/多自由度向量记录器 `{ nodes: [Node...], dofs: [1-based...], response?, every? }`
+            if node_js.is_some()
+                || el_js.is_some()
+                || get_prop(opts, "dof").is_some()
+                || get_prop(opts, "field").is_some()
+                || get_prop(opts, "component").is_some()
+            {
                 return Err(to_js_err(FeaError::bad_args(format!(
-                    "{label}: give exactly one of \"node\" or \"element\""
-                ))))
+                    "{label}: \"nodes\"/\"dofs\" cannot be combined with \"node\", \"dof\", \"element\", \"field\" or \"component\""
+                ))));
             }
-            (Some(nj), None) => {
-                // `get_prop` 把 `null`/`undefined` 视同缺省：节点选项 `{ component: null }` 视同未给；
-                // 仅给出非 `null` 的 `field`/`component` 才按「只属 element」拒绝。
-                if get_prop(opts, "field").is_some() || get_prop(opts, "component").is_some() {
+            if !js_sys::Array::is_array(&nj) {
+                return Err(to_js_err(FeaError::bad_args(format!(
+                    "{label}: option \"nodes\" must be an array of Node handles"
+                ))));
+            }
+            let nodes_arr = js_sys::Array::from(&nj);
+            if nodes_arr.length() == 0 {
+                return Err(to_js_err(FeaError::bad_args(format!(
+                    "{label}: option \"nodes\" must not be empty"
+                ))));
+            }
+            let mut nodes = Vec::with_capacity(nodes_arr.length() as usize);
+            for i in 0..nodes_arr.length() {
+                let tag = node_tag_from(&nodes_arr.get(i), &format!("{label}: nodes[{i}]"))
+                    .map_err(to_js_err)?;
+                nodes.push(tag);
+            }
+            let dj = get_prop(opts, "dofs").ok_or_else(|| {
+                to_js_err(FeaError::bad_args(format!(
+                    "{label}: option \"dofs\" is required for a nodes recorder"
+                )))
+            })?;
+            if !js_sys::Array::is_array(&dj) {
+                return Err(to_js_err(FeaError::bad_args(format!(
+                    "{label}: option \"dofs\" must be an array of 1-based dofs"
+                ))));
+            }
+            let dofs_arr = js_sys::Array::from(&dj);
+            if dofs_arr.length() == 0 {
+                return Err(to_js_err(FeaError::bad_args(format!(
+                    "{label}: option \"dofs\" must not be empty"
+                ))));
+            }
+            let (ndm, ndf) = {
+                let b = self.inner.borrow();
+                (b.domain.ndm, b.domain.ndf)
+            };
+            let mut dofs = Vec::with_capacity(dofs_arr.length() as usize);
+            for i in 0..dofs_arr.length() {
+                let d = single_dof(&dofs_arr.get(i), ndm, ndf).map_err(to_js_err)?;
+                dofs.push(d);
+            }
+            let response = parse_node_response_option(opts, label).map_err(to_js_err)?;
+            RecorderSpec::NodeSet {
+                nodes,
+                dofs,
+                response,
+            }
+        } else if get_prop(opts, "dofs").is_some() {
+            return Err(to_js_err(FeaError::bad_args(format!(
+                "{label}: option \"dofs\" is only valid with \"nodes\""
+            ))));
+        } else {
+            match (node_js, el_js) {
+                (Some(_), Some(_)) | (None, None) => {
                     return Err(to_js_err(FeaError::bad_args(format!(
+                        "{label}: give exactly one of \"node\" or \"element\""
+                    ))))
+                }
+                (Some(nj), None) => {
+                    // `get_prop` 把 `null`/`undefined` 视同缺省：节点选项 `{ component: null }` 视同未给；
+                    // 仅给出非 `null` 的 `field`/`component` 才按「只属 element」拒绝。
+                    if get_prop(opts, "field").is_some() || get_prop(opts, "component").is_some() {
+                        return Err(to_js_err(FeaError::bad_args(format!(
                         "{label}: option \"field\"/\"component\" is only valid with \"element\""
                     ))));
-                }
-                let node = node_tag_from(&nj, &format!("{label}: node")).map_err(to_js_err)?;
-                let (ndm, ndf) = {
-                    let b = self.inner.borrow();
-                    (b.domain.ndm, b.domain.ndf)
-                };
-                let dof_js = get_prop(opts, "dof").ok_or_else(|| {
-                    to_js_err(FeaError::bad_args(format!(
-                        "{label}: option \"dof\" is required for a node recorder"
-                    )))
-                })?;
-                let dof = single_dof(&dof_js, ndm, ndf).map_err(to_js_err)?;
-                let response = match get_prop(opts, "response") {
-                    None => NodeResponse::Disp,
-                    Some(v) => match v.as_string().as_deref() {
-                        Some("disp") => NodeResponse::Disp,
-                        Some("vel") => NodeResponse::Vel,
-                        Some("accel") => NodeResponse::Accel,
-                        Some("reaction") => NodeResponse::Reaction,
-                        _ => {
-                            return Err(to_js_err(FeaError::bad_args(format!(
-                                "{label}: response must be \"disp\" | \"vel\" | \"accel\" | \"reaction\""
-                            ))))
-                        }
-                    },
-                };
-                RecorderSpec::Node {
-                    node,
-                    dof,
-                    response,
-                }
-            }
-            (None, Some(ej)) => {
-                if get_prop(opts, "dof").is_some() || get_prop(opts, "response").is_some() {
-                    return Err(to_js_err(FeaError::bad_args(format!(
-                        "{label}: \"dof\"/\"response\" are only valid with \"node\""
-                    ))));
-                }
-                let element =
-                    element_tag_from(&ej, &format!("{label}: element")).map_err(to_js_err)?;
-                let field_s = get_prop(opts, "field")
-                    .and_then(|f| f.as_string())
-                    .ok_or_else(|| {
+                    }
+                    let node = node_tag_from(&nj, &format!("{label}: node")).map_err(to_js_err)?;
+                    let (ndm, ndf) = {
+                        let b = self.inner.borrow();
+                        (b.domain.ndm, b.domain.ndf)
+                    };
+                    let dof_js = get_prop(opts, "dof").ok_or_else(|| {
                         to_js_err(FeaError::bad_args(format!(
-                            "{label}: option \"field\" is required for an element recorder"
+                            "{label}: option \"dof\" is required for a node recorder"
                         )))
                     })?;
-                let field = ElementField::parse(&field_s).ok_or_else(|| {
+                    let dof = single_dof(&dof_js, ndm, ndf).map_err(to_js_err)?;
+                    let response = parse_node_response_option(opts, label).map_err(to_js_err)?;
+                    RecorderSpec::Node {
+                        node,
+                        dof,
+                        response,
+                    }
+                }
+                (None, Some(ej)) => {
+                    if get_prop(opts, "dof").is_some() || get_prop(opts, "response").is_some() {
+                        return Err(to_js_err(FeaError::bad_args(format!(
+                            "{label}: \"dof\"/\"response\" are only valid with \"node\""
+                        ))));
+                    }
+                    let element =
+                        element_tag_from(&ej, &format!("{label}: element")).map_err(to_js_err)?;
+                    let field_s = get_prop(opts, "field")
+                        .and_then(|f| f.as_string())
+                        .ok_or_else(|| {
+                            to_js_err(FeaError::bad_args(format!(
+                                "{label}: option \"field\" is required for an element recorder"
+                            )))
+                        })?;
+                    let field = ElementField::parse(&field_s).ok_or_else(|| {
                     to_js_err(FeaError::bad_args(format!(
                         "{label}: unknown field {field_s:?} (supported: \"axialForce\", \"basicForce\", \
                          \"basicDeformation\", \"sectionForce\", \"sectionDeformation\", \"stress\", \"strain\")"
                     )))
                 })?;
-                let component = parse_component_option(opts, label).map_err(to_js_err)?;
-                if field == ElementField::AxialForce && component == 0 {
-                    RecorderSpec::ElementAxial { element }
-                } else {
-                    RecorderSpec::Element {
-                        element,
-                        field,
-                        component,
+                    let component = parse_component_option(opts, label).map_err(to_js_err)?;
+                    if field == ElementField::AxialForce && component == 0 {
+                        RecorderSpec::ElementAxial { element }
+                    } else {
+                        RecorderSpec::Element {
+                            element,
+                            field,
+                            component,
+                        }
                     }
                 }
             }
@@ -1705,6 +1761,23 @@ impl Model {
         // M7-12 审查修订：先校验记录器规格再解析 `every`（与 Rust `add_recorder` 校验顺序一致）。
         let every = parse_every_option(opts, label).map_err(to_js_err)?;
         Ok((spec, every))
+    }
+}
+
+/// 解析可选节点响应 `response`（M3-04）：缺省/`null`/`undefined` → `Disp`；
+/// `"disp"|"vel"|"accel"|"reaction"`，其余 → `badArgs`。
+fn parse_node_response_option(opts: &JsValue, label: &str) -> Result<NodeResponse, FeaError> {
+    match get_prop(opts, "response") {
+        None => Ok(NodeResponse::Disp),
+        Some(v) => match v.as_string().as_deref() {
+            Some("disp") => Ok(NodeResponse::Disp),
+            Some("vel") => Ok(NodeResponse::Vel),
+            Some("accel") => Ok(NodeResponse::Accel),
+            Some("reaction") => Ok(NodeResponse::Reaction),
+            _ => Err(FeaError::bad_args(format!(
+                "{label}: response must be \"disp\" | \"vel\" | \"accel\" | \"reaction\""
+            ))),
+        },
     }
 }
 
@@ -4018,15 +4091,26 @@ impl Recorder {
             .unwrap_or_default()
     }
 
-    /// `rec.length` → number（已记录样本数）
+    /// `rec.length` → number（已记录样本数 = `times.len()`；M7-13 起与 `values.len()/width` 一致）
     #[wasm_bindgen(getter)]
     pub fn length(&self) -> usize {
         self.model
             .borrow()
             .recorders
             .get(self.index)
-            .map(|r| r.values.len())
+            .map(|r| r.times.len())
             .unwrap_or(0)
+    }
+
+    /// `rec.width` → number（通道宽度；M7-13：标量 1，`nodes × dofs` 向量 = `nodes.len()*dofs.len()`）
+    #[wasm_bindgen(getter)]
+    pub fn width(&self) -> usize {
+        self.model
+            .borrow()
+            .recorders
+            .get(self.index)
+            .map(|r| r.width())
+            .unwrap_or(1)
     }
 
     /// `rec.every` → number（采样间隔；M7-12，默认 1）
@@ -4052,15 +4136,36 @@ impl Recorder {
     }
 
     /// `rec.toCSV() → string`：`time,value\n` 表头 + 每采样点一行（Rust `Display` 最短往返精度）。
+    /// M7-13：`width == 1` 逐位不变；`width > 1` 时表头 `time,c0,c1,...,c{width-1}`、每样本一行
+    /// width 个扁平值（第 s 行第 c 列 = `values[s*width + c]`）。
     #[wasm_bindgen(js_name = toCSV)]
     pub fn to_csv(&self) -> String {
         let b = self.model.borrow();
         let Some(r) = b.recorders.get(self.index) else {
             return String::new();
         };
-        let mut s = String::from("time,value\n");
-        for (t, v) in r.times.iter().zip(r.values.iter()) {
-            s.push_str(&format!("{t},{v}\n"));
+        let w = r.width();
+        if w == 1 {
+            let mut s = String::from("time,value\n");
+            for (t, v) in r.times.iter().zip(r.values.iter()) {
+                s.push_str(&format!("{t},{v}\n"));
+            }
+            return s;
+        }
+        let mut s = String::from("time");
+        for c in 0..w {
+            s.push_str(&format!(",c{c}"));
+        }
+        s.push('\n');
+        for (i, &t) in r.times.iter().enumerate() {
+            let Some(row) = r.values.get(i * w..(i + 1) * w) else {
+                break;
+            };
+            s.push_str(&format!("{t}"));
+            for v in row {
+                s.push_str(&format!(",{v}"));
+            }
+            s.push('\n');
         }
         s
     }

@@ -776,8 +776,8 @@ fn unsupported_fields_and_component_overflow_are_rejected_at_creation() {
 fn envelope_tracks_new_fields_and_nan_policy() {
     let mut m = build_disp_beam2d();
     let spec = elem(ElementField::SectionForce, 4);
-    let r = m.add_recorder(spec).unwrap();
-    let e = m.add_envelope_recorder(spec).unwrap();
+    let r = m.add_recorder(spec.clone()).unwrap();
+    let e = m.add_envelope_recorder(spec.clone()).unwrap();
     run_newton(&mut m, 4);
 
     let rec = &m.recorders[r];
@@ -937,7 +937,11 @@ fn snapshot_preserves_history_and_resume_matches_continuous() {
     for (i, idx) in ce.iter().enumerate() {
         let a = &mid.envelopes[*idx];
         let b = &rj.envelopes[i];
-        assert_eq!((b.spec, b.count), (a.spec, a.count), "env[{i}] spec/count");
+        assert_eq!(
+            (&b.spec, b.count),
+            (&a.spec, a.count),
+            "env[{i}] spec/count"
+        );
         assert_eq!(
             (
                 b.max,

@@ -16,6 +16,8 @@
 // M7-09: `Model.equalDOF(master, slave, dofs)`（1-based dofs）与 `Model.rigidLink("bar"|"beam", master, slave)` 约束。
 // M7-10: `Model.imposedMotion({ node, dof, series })`（规定节点位移时程 / 支座位移，静力 LoadControl；dof 1-based）。
 // M7-11: `TwoNodeLink` 两节点连接单元（2D/3D，按局部方向配单轴材料；materials 槽位可 null）。
+// M7-12: recorder/envelopeRecorder 采样间隔 `every`（每 k 个成功步采样，默认 1）、`Recorder.every`/`stepsSinceRecord`。
+// M7-13: 多节点/多自由面向量 recorder `m.recorder({ nodes, dofs, response?, every? })`（通道宽 nodes×dofs，values 扁平；`Recorder.width`；envelopeRecorder 不支持）。
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -1418,9 +1420,10 @@ export type ElementField =
   | "sectionDeformation"
   | "stress"
   | "strain";
-/** m.recorder / m.envelopeRecorder 选项（M3-04 / M3-06 / M7-07 / M7-12）：节点标量响应或单元字段分量；every = 采样间隔（正整数，默认 1；可选字段 null/undefined 视同缺省）。 */
+/** m.recorder / m.envelopeRecorder 选项（M3-04 / M3-06 / M7-07 / M7-12 / M7-13）：节点标量响应、多节点向量响应（nodes × dofs，仅 recorder；envelopeRecorder 不支持）或单元字段分量；every = 采样间隔（正整数，默认 1；可选字段 null/undefined 视同缺省）。 */
 export type RecorderOptions =
   | { node: Node; dof: string | number; response?: "disp" | "vel" | "accel" | "reaction"; every?: number }
+  | { nodes: Node[]; dofs: Array<string | number>; response?: "disp" | "vel" | "accel" | "reaction"; every?: number }
   | { element: ElementRef; field: ElementField; component?: number; every?: number };
 export declare class Recorder {
   values(): Float64Array;
@@ -1428,6 +1431,7 @@ export declare class Recorder {
   toCSV(): string;
   clear(): void;
   readonly length: number;
+  readonly width: number;
   readonly every: number;
   readonly stepsSinceRecord: number;
 }

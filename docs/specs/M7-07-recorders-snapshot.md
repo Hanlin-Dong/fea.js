@@ -9,6 +9,9 @@
 > `every` / `stepsSinceRecord`（旧快照缺字段按 1/0 兼容）；详见
 > [`docs/specs/M7-12-recorder-sampling.md`](M7-12-recorder-sampling.md)。本文 §3.2 的键白名单已包含这两个字段。
 > 提交 `46c2153`（初始实现）；独立审查结论 **不通过（0 Blocker / 1 Major / 6 Minor / 3 Nit）→ 审查修订完成**（本工作树修订：旧 `ElementAxial` 错误码兼容、envelope 时刻自洽校验、能力表/注释/文档与回归测试补强；待父代理提交）。
+> **后续关联（M7-13）**：recorder 规格新增 `kind:"nodeSet"`（多节点 × 多 dof 向量：`{kind, nodes:[tag...], dofs:[0-based...], response}`），
+> `values` 保持扁平且长度 = `times.len() * width`（`width = nodes.len()*dofs.len()`；标量 `width = 1` 等价旧等长校验）；
+> Envelope 不支持 `nodeSet`（创建/快照恢复 → `badArgs`）。详见 [`docs/specs/M7-13-vector-recorder.md`](M7-13-vector-recorder.md)。
 
 ## 1. 范围与目标
 

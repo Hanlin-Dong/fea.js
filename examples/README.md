@@ -42,6 +42,7 @@
 | [`constraints_equal_dof_rigid_link.js`](constraints_equal_dof_rigid_link.js) | **M7-09** · `equalDOF` 与 `rigidLink("bar"` / `"beam")`：equalDOF 1D 串联/主固定/链 + 2D 全 dof（`4PH³/(39EI)=0.0061538`）vs 部分 dof（`7PH³/(48EI)=0.00875`）+ 3D 双柱轴向并联；rigidLink bar 平动相等 + 转动独立（`rz2=−0.00075` / `rz3=+0.0015`）+ 从节点加载传递 + 反力平衡；beam 2D 偏心杠杆项（`ux2=0.0191667`、`ux3=0.0221667`、`uy3=−0.006`）+ 3D 刚体运动学 `u_s = u_m + θ_m × Δx` + 静力等效荷载对照；P-Delta `ux = 3/8.2`；校验错误（1-based / `NaN` → nonFinite / 冲突 / `beam+ndf=2`）与不支持路径（transient / eigen / DC → `unimplemented`）；快照往返/续算逐字节 + 旧快照兼容 + 畸形 `badArgs`；`35/35 checks` | `tests/js/m7_constraints.test.ts` | —（解析 / 刚体运动学 / 静力等效） |
 | [`imposed_motion.js`](imposed_motion.js) | **M7-10** · `imposedMotion`（规定节点位移时程 / 支座位移，静力 `LoadControl`）：轴向杆支座沉降（`u1=0.03`、`u2=0.015`、`N=−7.5`、`R=[+7.5,0,−7.5]`、`ΣR=0`、`disp==dispCommit`）；悬臂梁支座转动（`Trig` 刚体运动 `u2=[−0.1,0,0.01]`、内力/反力 0）/ 平动（`Path`）/ 转动沉降（`θ2=−0.005`、`M=600`、`V=60`）；P-Delta 顶节点规定位移（`R2x=0.164=8.2δ`、与等效荷载对照）；Steel01 `Path` 循环（与独立材料参考 `max|ΔN|=0.000e+0`、峰值 `|σ|=1.02`、屈服反向）；多 imposedMotion（固定+非固定 4 节点链 `u=[0.01..0.04]`）/ `Constant` 阶跃 / `Path` 首值 t=0；校验错误（1-based / `NaN` nonFinite / 约束冲突 / 约束共存 / 未知键）与不支持路径（`transient run(0)` / `DC` / `ArcLength` / `MinUnbal` / `eigen` / `modalDamping` / `responseSpectrum` → `unimplemented`）；快照往返/续算/旧快照/畸形/recorder+envelope；`34/34 checks` | `tests/js/m7_imposed_motion.test.ts` | —（解析 / 独立材料参考 / 静力等效） |
 | [`two_node_link.js`](two_node_link.js) | **M7-11** · `TwoNodeLink` 两节点连接单元（2D/3D，局部方向单轴材料槽位，`null` 不耦合）：2D 轴向/剪切/转动三槽解析（`bd=[0.00024,−0.00264,0.001]`、`bf=[0.24,−1.32,0.3]`）、45° `orientation` 解耦（`K00=K11=150, K01=−50`）、默认方向、`null` 槽位/平行单元/等效 `Truss` 逐位；3D 6 槽 + `vecxz`（`bf=[3,2,−1,0.6,0.5,−0.4]`）与缺省方向；Steel01 循环对等效 `Truss`（轴力序列 `1, 2, 2.05, 1.05, −0.95, −1.95, −0.95, 1.05, 2.15`）；LoadControl 7 算法 / DC 6 算法 / ArcLength / MinUnbalDispNorm、时程 Newmark（`max|u−cos(10t)|=1.003e-3`）、eigen、recorder/envelope；校验错误；快照往返/Steel01 中途恢复续算/畸形；`31/31 checks` | `tests/js/m7_two_node_link.test.ts` | —（OpenSees 3.8 golden `M7_two_node_link.json` 另由 Rust 测试对拍） |
+| [`vector_recorder.js`](vector_recorder.js) | **M7-13** · 多节点/多自由度向量 recorder：2D 三节点悬臂梁（2 单元）10 步 `m.recorder({ nodes:[n2,n3], dofs:[1,2] })` → `width=4`、`values` 扁平 `values[s*width+c]`、节点外层/dof 内层（非排序输入保持原顺序）、重复 nodes/dofs、通道逐一与标量 recorder 逐位一致；时程四响应（disp/vel/accel/reaction）逐通道一致；`every=2/3/20` 过滤逐位；静态 + transient 奇/偶中断 `toJSON`/`saveBinary` 恢复续算逐字节；畸形 JSON / 旧快照；JS 参数矩阵（缺/空/非数组/非句柄/越界/0/负/小数/字符串/NaN/Inf/混用/未知键/every）、`envelopeRecorder` 不支持向量、`toCSV` 多列格式；`34/34 checks` | `tests/js/m7_recorder_vector.test.ts` | —（与标量/连续路径逐位对照） |
 | [`recorder_sampling.js`](recorder_sampling.js) | **M7-12** · recorder 采样定时器 `every`（每 k 个成功步采样）：2D 悬臂梁 10 步 `every=1` 参考 + `every=2/3/20` recorder/envelope 过滤逐位对照（Envelope 手算、空样本/NaN）、单元分量 `every=2`、`run(1)×7 == run(7)`；6 步连续 vs cut=1..5（奇/偶中途）`toJSON`/`saveBinary` 快照相位续算逐字节一致；JS 选项校验（0/负/小数/字符串/布尔/2^32 → `badArgs`；`NaN`/±Inf → `nonFinite`；`null`→1）、畸形快照（`every=0`/`phase>=every`/`1.5`）与旧快照默认 1/0；`24/24 checks` | `tests/js/m7_recorder_sampling.test.ts` | —（与 every=1 过滤/手算对照） |
 
 ## 运行
@@ -85,6 +86,7 @@ node examples/advanced_algorithms.js
 node examples/transient_integrators.js
 node examples/recorders_snapshot.js
 node examples/recorder_sampling.js
+node examples/vector_recorder.js
 node examples/modal_damping.js
 node examples/constraints_equal_dof_rigid_link.js
 node examples/imposed_motion.js
@@ -744,6 +746,13 @@ $ node examples/recorder_sampling.js
   [OK] old snapshot without timing fields defaults 1/0 (re-emit byte-identical)
 
 OK: M7-12 recorder_sampling (24/24 checks).
+```
+
+```text
+$ node examples/vector_recorder.js
+...（1) 宽度/通道布局 vs 标量；2) 时程四响应；3) every 组合；4) 快照续算/畸形/旧快照；5) 参数矩阵/Envelope 不支持/toCSV）
+
+OK: M7-13 vector_recorder (34/34 checks).
 ```
 
 共 **39** 个示例（全部 `node examples/*.js` 可跑；`save_restore_pushover.js` 退出码 0 且末行 `PASS`）。

@@ -1014,17 +1014,21 @@ fn every_validation_and_boundaries() {
     let spec = node_ux(2);
     let before = m.recorders.len();
     for bad in [0usize, MAX_RECORDER_EVERY + 1] {
-        let e = m.add_recorder_with_every(spec, bad).unwrap_err();
+        let e = m.add_recorder_with_every(spec.clone(), bad).unwrap_err();
         assert_eq!(e.code(), "badArgs");
         assert!(e.to_string().contains("every"), "{e}");
-        let e = m.add_envelope_recorder_with_every(spec, bad).unwrap_err();
+        let e = m
+            .add_envelope_recorder_with_every(spec.clone(), bad)
+            .unwrap_err();
         assert_eq!(e.code(), "badArgs");
         assert!(e.to_string().contains("every"), "{e}");
     }
     assert_eq!(m.recorders.len(), before, "failed add must not append");
     assert!(m.envelopes.is_empty());
     // 上限接受；快照往返正常
-    let r = m.add_recorder_with_every(spec, MAX_RECORDER_EVERY).unwrap();
+    let r = m
+        .add_recorder_with_every(spec.clone(), MAX_RECORDER_EVERY)
+        .unwrap();
     let e = m
         .add_envelope_recorder_with_every(spec, MAX_RECORDER_EVERY)
         .unwrap();
