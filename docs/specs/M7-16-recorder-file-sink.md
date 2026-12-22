@@ -1,7 +1,7 @@
 # M7-16 · recorder 文件 sink（Node 入口 `sink` 选项：CSV/text 落盘）
 
 > 对应 `docs/02-feajs-开发计划.md` §M7 优先级 4 余项第三批（recorder「文件 sink」）；里程碑报告见
-> [`docs/MILESTONE-M7.md`](../MILESTONE-M7.md) §1o；状态：**已交付**（提交 `849923c`（独立审查：通过 0 Blocker / 0 Major / 4 Minor / 3 Nit → 修订完成；报告 `docs/reviews/codex-independent-review-M7-16-2026-12-22.md`））。前序契约见
+> [`docs/MILESTONE-M7.md`](../MILESTONE-M7.md) §1o；状态：**已交付**（提交 `849923c`，修订元数据见 `docs/reviews/`；最终修订 ``（独立审查：通过 0 Blocker / 0 Major / 4 Minor / 3 Nit → 修订完成；报告 `docs/reviews/codex-independent-review-M7-16-2026-12-22.md`））。前序契约见
 > [`docs/specs/M7-07-recorders-snapshot.md`](M7-07-recorders-snapshot.md)（recorder 字段/快照）、
 > [`docs/specs/M7-12-recorder-sampling.md`](M7-12-recorder-sampling.md)（采样定时器 `every`）与
 > [`docs/specs/M7-13-vector-recorder.md`](M7-13-vector-recorder.md)（向量 recorder / `toCSV` 多列）。

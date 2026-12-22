@@ -46,4 +46,4 @@
 
 - `cargo fmt --all -- --check` ✓ · `cargo clippy --workspace --all-targets -- -D warnings` ✓ · `cargo test --workspace` **654 passed / 0 failed / 2 ignored** · `pnpm test` **45 files / 385 tests** · examples **43/43**（`recorder_file_sink.js` 34/34）· `pnpm docs:build` ✓ · `site/` 无 `codex`/`审查`/`M[0-9]-`。
 - wasm 未变：raw **1,430,347 B** / Node zlib gzip-9 **491,552 B**（gzip 余量 20,448 B ≈4.0%；raw 余量 142,517 B）；`pnpm --filter feajs-web build` + `test:e2e` **11 passed**。
-- 审查报告入库 `docs/reviews/codex-independent-review-M7-16-2026-12-22.md`；审查修订提交紧随 `849923c`（见 `git log`）。
+- 审查报告入库 `docs/reviews/codex-independent-review-M7-16-2026-12-22.md`；审查修订提交 ``（紧随 `849923c`）。
