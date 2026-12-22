@@ -7,6 +7,7 @@ mod algorithms;
 mod diaphragm;
 pub mod eigen;
 pub mod modal_damping;
+mod penalty;
 pub mod response_spectrum;
 pub mod static_analysis;
 pub mod transient;

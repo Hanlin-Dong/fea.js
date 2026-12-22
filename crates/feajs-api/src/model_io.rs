@@ -78,8 +78,9 @@ use std::collections::HashSet;
 use std::path::Path as FsPath;
 
 use feajs_core::{
-    Constant, Element, FeaError, Linear, NDMaterial, Node, NodeMap, Path as CorePath,
-    RigidLinkKind, Section2D, StateValue, StressForm, Tag, TimeSeries, Trig, UniaxialMaterial,
+    Constant, ConstraintMethod, Element, FeaError, Linear, NDMaterial, Node, NodeMap,
+    Path as CorePath, RigidLinkKind, Section2D, StateValue, StressForm, Tag, TimeSeries, Trig,
+    UniaxialMaterial,
 };
 use feajs_elements::{
     Brick, CorotationalBeam2D, DispBeamColumn2D, ElasticBeamColumn2D, ElasticBeamColumn3D,
@@ -552,18 +553,24 @@ fn diaphragm_state(d: &feajs_core::Diaphragm) -> StateValue {
 }
 
 fn equal_dof_state(e: &feajs_core::EqualDof) -> StateValue {
-    StateValue::obj(vec![
+    let mut fields = vec![
         ("master", StateValue::int(e.master as i64)),
         ("slave", StateValue::int(e.slave as i64)),
         (
             "dofs",
             StateValue::Arr(e.dofs.iter().map(|&d| StateValue::uint(d)).collect()),
         ),
-    ])
+    ];
+    // M7-15：仅 penalty 条目追加 `method` / `alpha`；transform 条目形态与 M7-09 完全一致（不加字段）。
+    if let ConstraintMethod::Penalty { alpha } = e.method {
+        fields.push(("method", StateValue::str("penalty")));
+        fields.push(("alpha", StateValue::num(alpha)));
+    }
+    StateValue::obj(fields)
 }
 
 fn rigid_link_state(r: &feajs_core::RigidLink) -> StateValue {
-    StateValue::obj(vec![
+    let mut fields = vec![
         (
             "type",
             StateValue::str(match r.kind {
@@ -573,15 +580,76 @@ fn rigid_link_state(r: &feajs_core::RigidLink) -> StateValue {
         ),
         ("master", StateValue::int(r.master as i64)),
         ("slave", StateValue::int(r.slave as i64)),
-    ])
+    ];
+    if let ConstraintMethod::Penalty { alpha } = r.method {
+        fields.push(("method", StateValue::str("penalty")));
+        fields.push(("alpha", StateValue::num(alpha)));
+    }
+    StateValue::obj(fields)
 }
 
-/// 校验并读取一条 `equalDofs[i]`：`{master, slave, dofs}`（严格键白名单；`dofs` 每项为非负整数）；
-/// 结构与类型错误 → `badArgs`；语义校验（节点存在 / 自约束 / 范围 / 重复 / 冲突）由
-/// [`feajs_core::Domain::add_equal_dof`] 完成。
-fn equal_dof_from_state(sv: &StateValue, what: &str) -> Result<(Tag, Tag, Vec<usize>), FeaError> {
+/// 解析约束条目的可选 `method` / `alpha`（M7-15）：
+/// - 无 `method` → `Transformation`（旧快照兼容）；带 `alpha` → `badArgs`；
+/// - `"transformation"` → 不允许带 `alpha`；
+/// - `"penalty"` → 必须带有限 `alpha > 0`（快照写出总是显式）；缺 `alpha`/值非数/非有限/`<= 0` → `badArgs`；
+/// - 其它字符串 / 非字符串 → `badArgs`。
+fn constraint_method_from_state(sv: &StateValue, what: &str) -> Result<ConstraintMethod, FeaError> {
+    let Some(mv) = sv.get("method") else {
+        if sv.get("alpha").is_some() {
+            return Err(FeaError::bad_args(format!(
+                "{what}: alpha is only allowed with method \"penalty\""
+            )));
+        }
+        return Ok(ConstraintMethod::Transformation);
+    };
+    let name = mv.as_str("method").map_err(|e| add_ctx(e, what))?;
+    match name {
+        "transformation" => {
+            if sv.get("alpha").is_some() {
+                return Err(FeaError::bad_args(format!(
+                    "{what}: alpha is only allowed with method \"penalty\""
+                )));
+            }
+            Ok(ConstraintMethod::Transformation)
+        }
+        "penalty" => {
+            let av = sv.get("alpha").ok_or_else(|| {
+                FeaError::bad_args(format!(
+                    "{what}: method \"penalty\" requires field \"alpha\" (finite number > 0)"
+                ))
+            })?;
+            let alpha = match av {
+                StateValue::Num(x) => *x,
+                StateValue::Int(i) => *i as f64,
+                other => {
+                    return Err(FeaError::bad_args(format!(
+                        "{what}: alpha must be a finite number > 0, got {}",
+                        other.kind()
+                    )))
+                }
+            };
+            if !alpha.is_finite() || alpha <= 0.0 {
+                return Err(FeaError::bad_args(format!(
+                    "{what}: alpha must be a finite number > 0, got {alpha}"
+                )));
+            }
+            Ok(ConstraintMethod::Penalty { alpha })
+        }
+        other => Err(FeaError::bad_args(format!(
+            "{what}: unknown constraint method {other:?} (supported: transformation, penalty)"
+        ))),
+    }
+}
+
+/// 校验并读取一条 `equalDofs[i]`：`{master, slave, dofs, method?, alpha?}`（严格键白名单；
+/// `dofs` 每项为非负整数；`method`/`alpha` 见 [`constraint_method_from_state`]）；
+/// 结构与类型错误 → `badArgs`；语义校验由 [`feajs_core::Domain::add_equal_dof_with`] 完成。
+fn equal_dof_from_state(
+    sv: &StateValue,
+    what: &str,
+) -> Result<(Tag, Tag, Vec<usize>, ConstraintMethod), FeaError> {
     sv.as_obj(what)?;
-    sv.check_known_keys(what, &["master", "slave", "dofs"])?;
+    sv.check_known_keys(what, &["master", "slave", "dofs", "method", "alpha"])?;
     let master = sv.req_i32("master").map_err(|e| add_ctx(e, what))?;
     let slave = sv.req_i32("slave").map_err(|e| add_ctx(e, what))?;
     let arr = sv.req_arr("dofs").map_err(|e| add_ctx(e, what))?;
@@ -589,17 +657,18 @@ fn equal_dof_from_state(sv: &StateValue, what: &str) -> Result<(Tag, Tag, Vec<us
     for (k, dv) in arr.iter().enumerate() {
         dofs.push(dv.to_usize(&format!("{what}.dofs[{k}]"))?);
     }
-    Ok((master, slave, dofs))
+    let method = constraint_method_from_state(sv, what)?;
+    Ok((master, slave, dofs, method))
 }
 
-/// 校验并读取一条 `rigidLinks[i]`：`{type: "bar"|"beam", master, slave}`（严格键白名单；未知
-/// `type` → `badArgs`）；语义校验由 [`feajs_core::Domain::add_rigid_link`] 完成（含 beam 的 ndf 要求）。
+/// 校验并读取一条 `rigidLinks[i]`：`{type: "bar"|"beam", master, slave, method?, alpha?}`（严格键
+/// 白名单；未知 `type` → `badArgs`）；语义校验由 [`feajs_core::Domain::add_rigid_link_with`] 完成。
 fn rigid_link_from_state(
     sv: &StateValue,
     what: &str,
-) -> Result<(RigidLinkKind, Tag, Tag), FeaError> {
+) -> Result<(RigidLinkKind, Tag, Tag, ConstraintMethod), FeaError> {
     sv.as_obj(what)?;
-    sv.check_known_keys(what, &["type", "master", "slave"])?;
+    sv.check_known_keys(what, &["type", "master", "slave", "method", "alpha"])?;
     let ty = sv.req_str("type").map_err(|e| add_ctx(e, what))?;
     let kind = match ty {
         "bar" => RigidLinkKind::Bar,
@@ -612,7 +681,8 @@ fn rigid_link_from_state(
     };
     let master = sv.req_i32("master").map_err(|e| add_ctx(e, what))?;
     let slave = sv.req_i32("slave").map_err(|e| add_ctx(e, what))?;
-    Ok((kind, master, slave))
+    let method = constraint_method_from_state(sv, what)?;
+    Ok((kind, master, slave, method))
 }
 
 fn imposed_motion_state(m: &ImposedMotion) -> Result<StateValue, FeaError> {
@@ -2059,10 +2129,10 @@ fn assemble_session(
             )));
         }
         let what = format!("equalDofs[{i}]");
-        let (master, slave, dofs) = equal_dof_from_state(sv, &what)?;
+        let (master, slave, dofs, method) = equal_dof_from_state(sv, &what)?;
         session
             .domain
-            .add_equal_dof(master, slave, &dofs)
+            .add_equal_dof_with(master, slave, &dofs, method)
             .map_err(|e| restore_ctx(e, &what))?;
     }
 
@@ -2075,10 +2145,10 @@ fn assemble_session(
             )));
         }
         let what = format!("rigidLinks[{i}]");
-        let (kind, master, slave) = rigid_link_from_state(sv, &what)?;
+        let (kind, master, slave, method) = rigid_link_from_state(sv, &what)?;
         session
             .domain
-            .add_rigid_link(kind, master, slave)
+            .add_rigid_link_with(kind, master, slave, method)
             .map_err(|e| restore_ctx(e, &what))?;
     }
 

@@ -19,6 +19,7 @@
 // M7-12: recorder/envelopeRecorder 采样间隔 `every`（每 k 个成功步采样，默认 1）、`Recorder.every`/`stepsSinceRecord`。
 // M7-13: 多节点/多自由面向量 recorder `m.recorder({ nodes, dofs, response?, every? })`（通道宽 nodes×dofs，values 扁平；`Recorder.width`；envelopeRecorder 不支持）。
 // M7-14: `CorotationalBeam2D` 共旋弹性梁单元（2D 有限转动几何非线性；`new CorotationalBeam2D({...})` + `m.addElement` 分派 + `m.addCorotBeam2d(i, j, A, E, I, rho?, consistent?)`）。
+// M7-15: `equalDOF` / `rigidLink` 可选 `method: "penalty"` + `alpha`（`opts?: ConstraintOptions`；缺省 transformation、alpha 缺省 1e8；静态全路径、不可与 transform/隔板混用）。
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -61,6 +62,18 @@ Model_.prototype.addNode = function (tag, ...coords) {
   const arr = coords.length === 1 && (Array.isArray(coords[0]) || ArrayBuffer.isView(coords[0])) ? coords[0] : coords;
   return __addNode.call(this, tag, arr);
 };
+// facade: equalDOF / rigidLink 最多 4 个实参（多余实参 → FeaError("badArgs")；M7-15）
+for (const __cname of ["equalDOF", "rigidLink"]) {
+  const __cfn = Model_.prototype[__cname];
+  Model_.prototype[__cname] = function (...args) {
+    if (args.length > 4) {
+      const e = new Error(__cname + ": too many arguments (expected at most 4)");
+      e.name = "FeaError"; e.code = "badArgs";
+      throw e;
+    }
+    return __cfn.apply(this, args);
+  };
+}
 // facade: Model.loadBinary(bytes) 归一化 Uint8Array / ArrayBuffer / ArrayBufferView（尊重 byteOffset/byteLength）
 const __loadBinary = Model_.loadBinary;
 if (typeof __loadBinary === "function") {
@@ -970,6 +983,11 @@ export interface PluginElement {
   nodes: Node[];
   [key: string]: any;
 }
+/** 约束方法选项（M7-15）：omitted/null/{} → transformation；penalty 时 alpha 缺省 1e8（须有限 > 0）。 */
+export interface ConstraintOptions {
+  method?: "transformation" | "penalty";
+  alpha?: number;
+}
 export declare class Model {
   constructor(opts: { ndm: number; ndf: number });
   addNode(tag: number, ...coords: number[]): Node;
@@ -978,10 +996,12 @@ export declare class Model {
   addCorotBeam2d(i: Node, j: Node, A: number, E: number, I: number, rho?: number, consistent?: boolean): ElementRef;
   addShellMITC4(el: ShellMITC4): ElementRef;
   rigidDiaphragm(opts: { direction: 1 | 2 | 3 | "x" | "y" | "z"; master: Node; nodes: Node[] }): void;
-  /** 等自由度约束（M7-09）：从节点 slave 的 dofs（1-based 整数数组，非空、每项 1..=ndf）与主节点 master 的同号 dof 相等。静力（LoadControl 全算法 / MinUnbalDispNorm）可用；DisplacementControl / ArcLength / 时程 / eigen / modalDamping / responseSpectrum 遇约束 → FeaError("unimplemented")。错误：缺失/非 Node 句柄/非数组/空/非整数/越界 → FeaError("badArgs")；NaN/±Infinity → FeaError("nonFinite")；节点不存在/自约束/重复 dof/同一从 dof 重复约束 → FeaError("badArgs")。 */
+  /** 等自由度约束（M7-09 / M7-15）：从节点 slave 的 dofs（1-based 整数数组，非空、每项 1..=ndf）与主节点 master 的同号 dof 相等。opts 可选：{ method?: "transformation" | "penalty", alpha?: number }（省略/null/{} → transformation；penalty 时 alpha 缺省 1e8，须有限 > 0；未知键/非法 method/transform 带 alpha → FeaError("badArgs")；alpha 为 NaN/±Infinity → FeaError("nonFinite")）。变换法：静力 LoadControl 全算法 / MinUnbalDispNorm；罚函数法：静力全部路径（LoadControl / DisplacementControl / ArcLength / MinUnbalDispNorm），与 transformation 或 rigidDiaphragm 不可混用（FeaError("badArgs")）；存在约束时时程 / eigen / modalDamping / responseSpectrum → FeaError("unimplemented")。错误：缺失/非 Node 句柄/非数组/空/非整数/越界 → FeaError("badArgs")；dofs 为 NaN/±Infinity → FeaError("nonFinite")；节点不存在/自约束/重复 dof/同一从 dof 重复约束 → FeaError("badArgs")。 */
   equalDOF(master: Node, slave: Node, dofs: number[]): void;
-  /** 刚性连接约束（M7-09）："bar" = 从节点全部平动 dof 等于主节点（转动不约束）；"beam" = 从节点全部 dof 按主节点刚体运动学（2D ndm=2/ndf=3：ux_s = ux_m − Δy·rz_m、uy_s = uy_m + Δx·rz_m、rz_s = rz_m；3D ndm=3/ndf=6：u_s = u_m + θ_m × Δx、θ_s = θ_m；ndf=2 等无转动组合 → FeaError("badArgs")）。支持范围与 equalDOF 相同；未知 type/缺失参数/非 Node 句柄 → FeaError("badArgs")。 */
+  equalDOF(master: Node, slave: Node, dofs: number[], opts?: ConstraintOptions): void;
+  /** 刚性连接约束（M7-09 / M7-15）："bar" = 从节点全部平动 dof 等于主节点（转动不约束）；"beam" = 从节点全部 dof 按主节点刚体运动学（2D ndm=2/ndf=3：ux_s = ux_m − Δy·rz_m、uy_s = uy_m + Δx·rz_m、rz_s = rz_m；3D ndm=3/ndf=6：u_s = u_m + θ_m × Δx、θ_s = θ_m；ndf=2 等无转动组合 → FeaError("badArgs")）。opts 同 equalDOF（method/alpha；两者支持范围与混用限制相同）。未知 type/缺失参数/非 Node 句柄/多余实参（>4 个）→ FeaError("badArgs")。 */
   rigidLink(type: "bar" | "beam", master: Node, slave: Node): void;
+  rigidLink(type: "bar" | "beam", master: Node, slave: Node, opts?: ConstraintOptions): void;
   /** 规定节点位移时程（M7-10）：静力 LoadControl 每步末 t_new 把 node 的 dof（1-based 整数 1..=ndf）位移置为 series.factor_at(t_new)（支座沉降 / 规定位移；固定与未固定 dof 均可，t=0 初始值 series(0)）。支持 LoadControl 全部算法（Linear / NewtonRaphson / ModifiedNewton / NewtonLineSearch / Broyden / BFGS / KrylovNewton）。与 rigidDiaphragm/equalDOF/rigidLink 约束互斥（模型有约束 → FeaError("unimplemented")）；DisplacementControl / ArcLength / MinUnbalDispNorm / 时程 / eigen / modalDamping / responseSpectrum → FeaError("unimplemented")。未知键/缺项/非法 dof/非法 series → FeaError("badArgs")；dof 为 NaN/±Infinity → FeaError("nonFinite")；重复 (node, dof) 或被约束 dof → FeaError("badArgs")。 */
   imposedMotion(opts: { node: Node; dof: number; series: LinearSeries | ConstantSeries | Path | Trig }): void;
   plainPattern(series?: LinearSeries | ConstantSeries | Path | Trig): PlainPattern;

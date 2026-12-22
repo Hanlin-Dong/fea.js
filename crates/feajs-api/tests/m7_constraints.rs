@@ -1855,6 +1855,7 @@ fn direct_domain_injection_is_rejected_as_bad_args_not_panic() {
         master: 1,
         slave: 2,
         dofs: Vec::new(),
+        method: feajs_core::ConstraintMethod::Transformation,
     });
     let e = m.run_static(BG, 1, 1.0).unwrap_err();
     assert_eq!(e.code(), "badArgs", "{e}");
@@ -1866,6 +1867,7 @@ fn direct_domain_injection_is_rejected_as_bad_args_not_panic() {
         master: 2,
         slave: 2,
         dofs: vec![0],
+        method: feajs_core::ConstraintMethod::Transformation,
     });
     let e = m.run_static(BG, 1, 1.0).unwrap_err();
     assert_eq!(e.code(), "badArgs", "{e}");
@@ -1878,6 +1880,7 @@ fn direct_domain_injection_is_rejected_as_bad_args_not_panic() {
         kind: RigidLinkKind::Beam,
         master: 1,
         slave: 2,
+        method: feajs_core::ConstraintMethod::Transformation,
     });
     let e = m.run_static(BG, 1, 1.0).unwrap_err();
     assert_eq!(e.code(), "badArgs", "{e}");
@@ -1889,6 +1892,7 @@ fn direct_domain_injection_is_rejected_as_bad_args_not_panic() {
         kind: RigidLinkKind::Beam,
         master: 3,
         slave: 4,
+        method: feajs_core::ConstraintMethod::Transformation,
     });
     t.domain.equal_dofs.clear();
     let p = t.plain_pattern();

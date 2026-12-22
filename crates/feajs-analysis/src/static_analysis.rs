@@ -64,6 +64,11 @@ pub fn assemble_tangent(domain: &mut Domain) -> Result<Vec<(usize, usize, f64)>,
             }
         }
     }
+    // M7-15：罚函数约束切线 `K_pen = Σ α·b bᵀ`（不消去自由度；无罚约束时为空操作）
+    if domain.has_penalty_constraints() {
+        let rows = crate::penalty::build_penalty_rows(domain, &pos)?;
+        crate::penalty::add_penalty_tangent(&rows, &mut triplets);
+    }
     Ok(triplets)
 }
 
@@ -113,6 +118,15 @@ pub(crate) fn assemble_tangent_and_resisting(
                     }
                 }
             }
+        }
+    }
+    // M7-15：罚函数约束 — 保守力 `f_pen = α·g·b` 与切线 `K_pen = α·b bᵀ`
+    if domain.has_penalty_constraints() {
+        let rows = crate::penalty::build_penalty_rows(domain, pos)?;
+        if !rows.is_empty() {
+            let u = crate::penalty::gather_disp(domain, pos);
+            crate::penalty::add_penalty_force(&rows, &u, &mut f);
+            crate::penalty::add_penalty_tangent(&rows, &mut triplets);
         }
     }
     Ok((triplets, f))
@@ -360,6 +374,14 @@ fn assemble_internal_force_inner(
             }
         }
     }
+    // M7-15：罚函数约束内力 `f_pen = α·g·b`（反力 `R = f_int − P` 由此包含罚力）
+    if domain.has_penalty_constraints() {
+        let rows = crate::penalty::build_penalty_rows(domain, pos)?;
+        if !rows.is_empty() {
+            let u = crate::penalty::gather_disp(domain, pos);
+            crate::penalty::add_penalty_force(&rows, &u, &mut f);
+        }
+    }
     Ok(f)
 }
 
@@ -503,10 +525,10 @@ fn run_static_step_inner(
         return Err(FeaError::NonFinite("load vector".to_string()));
     }
     check_prescribed(prescribed, ndof)?;
-    if domain.has_constraints() {
+    if domain.has_transform_constraints() {
         if !prescribed.is_empty() {
             return Err(FeaError::Unimplemented(
-                "imposedMotion with rigidDiaphragm/equalDOF/rigidLink constraints is not supported"
+                "imposedMotion with rigidDiaphragm/equalDOF/rigidLink/penalty constraints is not supported"
                     .to_string(),
             ));
         }
@@ -707,7 +729,7 @@ fn run_newton_step_inner(
     check_prescribed(prescribed, ndof)?;
     if !prescribed.is_empty() && domain.has_constraints() {
         return Err(FeaError::Unimplemented(
-            "imposedMotion with rigidDiaphragm/equalDOF/rigidLink constraints is not supported"
+            "imposedMotion with rigidDiaphragm/equalDOF/rigidLink/penalty constraints is not supported"
                 .to_string(),
         ));
     }
@@ -716,8 +738,9 @@ fn run_newton_step_inner(
         algorithm,
         Algorithm::NewtonRaphson { .. } | Algorithm::ModifiedNewton { .. }
     ) {
-        // M7-04：四种新收敛算法（含主从约束投影路径；M7-09 起约束集合 = 隔板 / equalDOF / rigidLink）
-        if domain.has_constraints() {
+        // M7-04：四种新收敛算法（含主从约束投影路径；M7-09 起约束集合 = 隔板 / equalDOF / rigidLink；
+        // M7-15 起仅变换法走投影，纯罚函数约束走自由 dof 路径并由装配注入罚项）
+        if domain.has_transform_constraints() {
             let tr = build_transform(domain, &order, &pos)?;
             return run_load_algorithm(
                 domain,
@@ -744,7 +767,7 @@ fn run_newton_step_inner(
             },
         );
     }
-    if domain.has_constraints() {
+    if domain.has_transform_constraints() {
         return run_newton_step_with_constraints(
             domain,
             load_vector,
@@ -1275,7 +1298,7 @@ fn run_disp_ctrl_step_inner<F>(
 where
     F: Fn(f64) -> Result<(Vec<f64>, Vec<f64>), FeaError>,
 {
-    if domain.has_constraints() {
+    if domain.has_transform_constraints() {
         return Err(FeaError::Unimplemented(
             "DisplacementControl with rigidDiaphragm/equalDOF/rigidLink constraints is not supported (use LoadControl)"
                 .to_string(),
@@ -1688,7 +1711,7 @@ where
     if !t0.is_finite() {
         return Err(FeaError::NonFinite(format!("ArcLength: t0 = {t0}")));
     }
-    if domain.has_constraints() {
+    if domain.has_transform_constraints() {
         return Err(FeaError::Unimplemented(
             "ArcLength with rigidDiaphragm/equalDOF/rigidLink constraints is not supported (use LoadControl or DisplacementControl)"
                 .to_string(),

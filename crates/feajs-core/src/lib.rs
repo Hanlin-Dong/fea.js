@@ -18,8 +18,8 @@ pub mod traits;
 pub mod value;
 
 pub use domain::{
-    diaphragm_slave_dofs, rigid_link_slave_dofs, Diaphragm, Domain, EqualDof, NodeMap, RigidLink,
-    RigidLinkKind,
+    diaphragm_slave_dofs, rigid_link_slave_dofs, ConstraintMethod, Diaphragm, Domain, EqualDof,
+    NodeMap, RigidLink, RigidLinkKind,
 };
 pub use error::FeaError;
 pub use hash::{FxBuildHasher, FxHashMap, FxHasher};

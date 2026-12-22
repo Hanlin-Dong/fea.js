@@ -503,7 +503,7 @@ impl TransientContext {
     pub fn new(domain: &mut Domain) -> Result<Self, FeaError> {
         if domain.has_constraints() {
             return Err(FeaError::Unimplemented(
-                "transient analysis with rigidDiaphragm/equalDOF/rigidLink constraints is not supported (static LoadControl only)"
+                "transient analysis with rigidDiaphragm/equalDOF/rigidLink/penalty constraints is not supported (static analysis only)"
                     .to_string(),
             ));
         }

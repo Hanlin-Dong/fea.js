@@ -43,6 +43,15 @@
 > `with_mass` + 节点坐标零长度校验 + `restore_state`（键白名单、数组长度精确 3/3/6/3/3/6、全有限；`rho`/`consistent` 必填；`A/E/I>0`、`rho>=0`；
 > 未知键/畸形 → `badArgs`）。无额外历史状态（共旋几何完全由节点坐标 + 位移决定），大变形中途恢复续算与连续运行逐字节一致。详见 §4.12 与
 > [`docs/specs/M7-14-corot-beam2d.md`](M7-14-corot-beam2d.md)。
+>
+> **M7-15 更新（2026-12-22）**：`equalDofs[i]` / `rigidLinks[i]` 支持可选罚函数法字段——变换法条目**形态与字节完全不变**
+> （`{master, slave, dofs}` / `{type, master, slave}`，无 `method`/`alpha`；旧快照兼容）；罚函数条目追加
+> `method: "penalty"` + `alpha`（JSON 数值，有限且 `> 0`，快照必填）。恢复校验：键白名单加入 `method`/`alpha`；
+> 未知 `method` / 非字符串、`alpha` 缺省或非法（字符串/布尔/数组/`null`/`NaN`/`Inf`/`<=0`）、transform 条目带 `alpha`、
+> 同快照混用变换法与罚函数法、与 `diaphragms` 共存 → 一律 `badArgs`（混用消息含 `cannot mix`）。二进制复用同一
+> `EqualDof` / `RigidLink` 记录（位置/tag 不变），payload 增 `method`/`alpha` 键。存放位置仍在 `diaphragms` 之后、
+> `patterns` 之前；往返逐字节、中途恢复续算与连续运行逐字节一致。详见 §4.9 与
+> [`docs/specs/M7-15-penalty-constraints.md`](M7-15-penalty-constraints.md)。
 
 > **M7-08 更新（2026-12-22）**：会话启用 `modalDamping`（模态阻尼，`C = M Φ diag(2 ζ_i ω_i) Φᵀ M`）期间，`toJSON()` / `toBinary()` / `saveBinary()` 明确拒绝 → `unimplemented`（消息含 `modal damping`）；`clearModalDamping()` 后恢复；模态基（`Φ`/`ω`）不序列化、不新增快照字段（version 1 schema 不变）。
 > [`docs/specs/M7-07-recorders-snapshot.md`](M7-07-recorders-snapshot.md)。
@@ -246,8 +255,8 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 
 - `PlainPattern`：`loadFactor`（pattern 缩放因子）、`series`（见 §2）、`loads`（`[{node, values}]`，节点荷载与 `eleLoad` 折算后的等价节点荷载全部包含）、`frozen`（`loadConst` 冻结因子或 `null`）。
 - `diaphragms`：`[{axis, master, slaves}]`（`axis` 0-based：0=x、1=y、2=z 法向；恢复时经 `Domain::add_diaphragm` 重新校验同平面/去重/主从关系）。
-- `equalDofs`（M7-09）：`[{master, slave, dofs}]`；`dofs` 为 0-based 内部 dof 索引数组（非空、互异、每项 `< ndf`，按创建顺序保存）；恢复经 `Domain::add_equal_dof`（§4.9）。
-- `rigidLinks`（M7-09）：`[{type: "bar"|"beam", master, slave}]`；恢复经 `Domain::add_rigid_link`（§4.9）。
+- `equalDofs`（M7-09；M7-15 可选罚函数字段）：`[{master, slave, dofs}]`（变换法，形态/字节与 M7-09 一致）或追加 `method:"penalty", alpha`（罚函数法）；`dofs` 为 0-based 内部 dof 索引数组（非空、互异、每项 `< ndf`，按创建顺序保存）；恢复经 `Domain::add_equal_dof_with`（§4.9）。
+- `rigidLinks`（M7-09；M7-15 可选罚函数字段）：`[{type: "bar"|"beam", master, slave}]` 或追加 `method:"penalty", alpha`；恢复经 `Domain::add_rigid_link_with`（§4.9）。
 - `imposedMotions`（M7-10）：`[{node, dof, series}]`（`dof` 为 0-based 内部 dof 索引；`series` 见 §2；按创建顺序保存）；恢复经 `Session::restore_imposed_motion`（§4.10）。
 - `time`、`nextElemTag`、`stamp`（`Domain.stamp` 单调计数，恢复后保持；避免拓扑缓存误判）。
 - `rayleigh`：`{alphaM, betaK, betaKinit, betaKcomm}`；`rayleighK0`/`rayleighKc` 稀疏三元组或 `null`。
@@ -256,7 +265,7 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 
 ### 4.6 Registry 路由
 
-- **解码路由表**（`feajs-api::model_io`）：`UNIAXIAL_TYPE_NAMES`（8）· `ND_TYPE_NAMES`（`ElasticIsotropic`）· `SECTION_TYPE_NAMES`（`FiberSection2D`）· `ELEMENT_TYPE_NAMES`（13，见 §4.4；与 `Element::type_name()` 一致）· `SERIES_TYPE_NAMES`（`Linear`, `Constant`, `Path`, `Trig`）；记录类型另有 `Node`、`Diaphragm`、`EqualDof`（M7-09）、`RigidLink`（M7-09）、`ImposedMotion`（M7-10）、`PlainPattern`、`Session`。
+- **解码路由表**（`feajs-api::model_io`）：`UNIAXIAL_TYPE_NAMES`（8）· `ND_TYPE_NAMES`（`ElasticIsotropic`）· `SECTION_TYPE_NAMES`（`FiberSection2D`）· `ELEMENT_TYPE_NAMES`（14，见 §4.4；与 `Element::type_name()` 一致）· `SERIES_TYPE_NAMES`（`Linear`, `Constant`, `Path`, `Trig`）；记录类型另有 `Node`、`Diaphragm`、`EqualDof`（M7-09）、`RigidLink`（M7-09）、`ImposedMotion`（M7-10）、`PlainPattern`、`Session`。
 - **入口**：`uniaxial_from_state` / `nd_from_state` / `section_from_state` / `element_from_state`（`pub` 导出）；通过 `StateValue` 的 `type` 字段查表，命中后构造同参数实例并调用 `restore_state` 回填状态；子对象（材料/截面/纤维材料）同样按 `type` 校验一致。
 - **未知类型**：消息含未知 `type_name` 与支持名单（`unknown type_name "X" (supported: …)`）；插件/JS class 的自定义对象在**序列化**侧即失败（`unimplemented`），不会写出无法读回的记录。
 
@@ -288,14 +297,14 @@ FNV-1a-32：offset basis `0x811c9dc5`、prime `0x01000193`、逐字节 `h ^= b; 
 
 | 对象 | 字段 | 说明 |
 |---|---|---|
-| `equalDofs[i]` | `master`, `slave`, `dofs` | 等自由度：从节点 `slave` 的 `dofs`（**0-based** 内部 dof 索引；非空、互异、每项 `< ndf`）与主节点 `master` 同号 dof 相等；`master != slave` 且两节点均须存在 |
-| `rigidLinks[i]` | `type`, `master`, `slave` | 刚性连接：`type` ∈ `"bar"`（从节点平动 `0..min(ndm, ndf)` = 主节点，转动不约束）/ `"beam"`（从节点全部 dof 按主节点刚体运动学：2D `ndm=2, ndf=3` / 3D `ndm=3, ndf=6`；其它组合含 `ndf=2` → `badArgs`）；`master != slave` 且两节点均须存在 |
+| `equalDofs[i]` | `master`, `slave`, `dofs`, `method?`, `alpha?` | 等自由度：从节点 `slave` 的 `dofs`（**0-based** 内部 dof 索引；非空、互异、每项 `< ndf`）与主节点 `master` 同号 dof 相等；`master != slave` 且两节点均须存在。M7-15：`method?` ∈ `"transformation"`（缺省）/`"penalty"`；`"penalty"` 时 `alpha` 必填、有限 `> 0`（创建 API 缺省 `1e8`，快照总显式写出）；变换法条目不带 `method`/`alpha`（形态与旧版逐字节一致） |
+| `rigidLinks[i]` | `type`, `master`, `slave`, `method?`, `alpha?` | 刚性连接：`type` ∈ `"bar"`（从节点平动 `0..min(ndm, ndf)` = 主节点，转动不约束）/ `"beam"`（从节点全部 dof 按主节点刚体运动学：2D `ndm=2, ndf=3` / 3D `ndm=3, ndf=6`；其它组合含 `ndf=2` → `badArgs`）；`master != slave` 且两节点均须存在；`method?`/`alpha?` 同 `equalDofs[i]` |
 
 - **二进制记录**：`EqualDof`（`tag` = 序号、payload 同 `equalDofs[i]`）与 `RigidLink`（`tag` = 序号、payload 同 `rigidLinks[i]`）；写出顺序 `Diaphragm` → `EqualDof` → `RigidLink` → `PlainPattern` → `Session`；`tag` 必须等于序号（否则 `badArgs` `snapshot: equalDof record tag T must equal its index I` / `rigidLink record tag …`）。
 - **旧快照兼容**：缺 `equalDofs` / `rigidLinks` 字段（JSON）或无 `EqualDof` / `RigidLink` 记录（二进制）→ 空列表；字段存在时必须是数组（否则 `badArgs`）。
-- **恢复校验**（`fromJSON` / `fromJsonValue` / `fromBinary` / `loadBinary` 阶段即失败，统一 `badArgs`，含路径 `equalDofs[i]` / `rigidLinks[i]`）：键白名单（`master`/`slave`/`dofs`；`type`/`master`/`slave`）、缺字段、类型错（`dofs` 非整数 / 负数 / 非数组）、未知 `type`（消息 `unknown rigidLink type … (supported: bar, beam)`）；语义校验逐条走创建期 `Domain::add_equal_dof` / `add_rigid_link`：节点不存在、自约束、dof 越界 / 重复 / 空、同一从 dof 重复约束（`equalDOF` 之间、`equalDOF` ↔ `rigidLink`、与隔板从 dof 冲突）、`beam` 的 `(ndm, ndf)` 要求。恢复顺序 `diaphragms → equalDofs → rigidLinks`（冲突时错误落在后加入的条目上）。
-- **续算语义**：约束为主从变换（`u_full = T·u_retained`），随快照恢复后 `reactions()` / 位移 / 后续静力步与连续运行一致（多步静力中途快照 → 恢复 → 续算 `toJSON()` 逐字节相等）；时程 / `eigen` / `modalDamping` / `responseSpectrum` 遇恢复出的约束 → `unimplemented`（与隔板一致）；`uniformExcitation` 仍 `unimplemented`。
-- 详见 `docs/specs/M7-09-constraints-equal-dof-rigid-link.md` §5。
+- **恢复校验**（`fromJSON` / `fromJsonValue` / `fromBinary` / `loadBinary` 阶段即失败，统一 `badArgs`，含路径 `equalDofs[i]` / `rigidLinks[i]`）：键白名单（`master`/`slave`/`dofs`/`method`/`alpha`；`type`/`master`/`slave`/`method`/`alpha`）、缺字段、类型错（`dofs` 非整数 / 负数 / 非数组）、未知 `type`（消息 `unknown rigidLink type … (supported: bar, beam)`）；M7-15：未知/非字符串 `method`、`method:"penalty"` 缺 `alpha` 或 `alpha` 非数值/非有限/`<= 0`、变换法条目带 `alpha`（含显式 `"transformation"`）→ `badArgs`；语义校验逐条走创建期 `Domain::add_equal_dof_with` / `add_rigid_link_with`：节点不存在、自约束、dof 越界 / 重复 / 空、同一从 dof 重复约束（`equalDOF` 之间、`equalDOF` ↔ `rigidLink`、与隔板从 dof 冲突）、`beam` 的 `(ndm, ndf)` 要求、**变换法与罚函数法混用 / 与隔板共存**（`badArgs`，消息含 `cannot mix`）。恢复顺序 `diaphragms → equalDofs → rigidLinks`（冲突时错误落在后加入的条目上）。
+- **续算语义**：约束为变换法（`u_full = T·u_retained`）或罚函数法（`f_pen = α g b`、`K_pen = α b bᵀ`，走自由 dof 路径；可用静力 `LoadControl` 全算法 / `MinUnbalDispNorm` / `DisplacementControl` / `ArcLength`），随快照恢复后 `reactions()` / 位移 / 约束力 / 后续静力步与连续运行一致（多步静力中途快照 → 恢复 → 续算 `toJSON()` 逐字节相等）；时程 / `eigen` / `modalDamping` / `responseSpectrum` 遇恢复出的约束 → `unimplemented`（罚函数模型消息含 `penalty`）；`uniformExcitation` 仍 `unimplemented`。
+- 详见 `docs/specs/M7-09-constraints-equal-dof-rigid-link.md` §5 与 `docs/specs/M7-15-penalty-constraints.md` §5。
 
 ### 4.10 `imposedMotion` 规定节点位移（M7-10 新增支持）
 
@@ -407,7 +416,7 @@ interface Model {
 
 ## 7. 限制与已知行为
 
-- **不支持**：`uniformExcitation`；`modalDamping` 生效期间（M7-08，`clearModalDamping()` 后恢复）；插件（原生 dylib / WASM）与 JS class 自定义材料/单元；自定义 `impl` 对象（未覆盖 `snapshot`）；跨版本迁移（仅 version 1）。`recorders` / `envelopes` 自 M7-07 起支持（见 §4.8）；`equalDOF` / `rigidLink` 自 M7-09 起支持（见 §4.9）；`imposedMotion` 自 M7-10 起支持（见 §4.10；其 `TimeSeries` 须为内置四种之一）。
+- **不支持**：`uniformExcitation`；`modalDamping` 生效期间（M7-08，`clearModalDamping()` 后恢复）；插件（原生 dylib / WASM）与 JS class 自定义材料/单元；自定义 `impl` 对象（未覆盖 `snapshot`）；跨版本迁移（仅 version 1）。`recorders` / `envelopes` 自 M7-07 起支持（见 §4.8）；`equalDOF` / `rigidLink` 自 M7-09 起支持（见 §4.9；M7-15 起可选罚函数法 `method:"penalty"` + `alpha`，变换法条目字节不变）；`imposedMotion` 自 M7-10 起支持（见 §4.10；其 `TimeSeries` 须为内置四种之一）。
 - **`eleLoad`**：不保留原始 `bodyForce/surfaceLoad` 规格，只保留已折算的等价节点荷载条目（与 `PlainPattern.loads` 既有语义一致，继续求解与冻结行为完全一致）。
 - **`UniformExcitation`**：明确 `unimplemented`；需要地面运动时请重建模型或改用等效节点荷载。
 - **求解配置**：不保存；恢复后需重新调用 `analysis(...)`（`dt`、`integrator`、`algorithm`、`solver` 等）。`ArcLength` 方向状态 `arcLengthPrevDu` 例外：作为模型级跨步状态随快照保存（M7-01 修订）；`MinUnbalDispNorm` 自适应步长状态不保存。旧快照缺 `arcLengthPrevDu` 字段按 `null` 恢复（峰后恢复首步方向未知，可能回弹，见 §2）。
@@ -430,6 +439,7 @@ interface Model {
 - **二进制负载**采用紧凑 JSON 而非独立二进制布局：帧仍是二进制（魔数/版本/头/记录/校验和/LE），便于与 JSON 路由共享同一套 `StateValue` 校验与恢复代码，并保持 `loadBinary(bin).toJSON() === json` 与 `fromJSON(json).saveBinary() === bin` 逐字节一致；体积仍显著小于 pretty JSON（约 0.47×）。若未来需进一步压缩，可在 `version = 2` 换二进制 payload 而不改帧头语义。
 - **`recorders` 快照（M7-07 修订；M7-12 采样定时器；M7-13 向量 nodeSet）**：原「`recorders`/`envelopes` 非空直接拒绝」已改为支持序列化/恢复（规格 + 历史/包络；非有限样本字符串标签；旧快照缺字段按空列表兼容）；M7-12 起每个对象增 `every`（采样间隔，缺省 1）与 `stepsSinceRecord`（采样相位，缺省 0），旧快照缺字段按 1/0 兼容，非整/越界/类型错 → `badArgs`；M7-13 起 `spec.kind:"nodeSet"` 表示 `nodes × dofs` 向量 recorder（`nodes`/`dofs` 0-based 非空整数数组、重复允许），`values` 扁平且长度必须等于 `times.len()*width`（`width = nodes.len()*dofs.len()`；标量 `width=1` 等价旧等长），`envelopes` 不接受 `nodeSet`；含相位续算（奇/偶中途恢复与连续运行逐字节一致，静力 + transient）。`uniformExcitation` 仍直接拒绝（未提供静默丢弃路径）。详见 `docs/specs/M7-07-recorders-snapshot.md`、`docs/specs/M7-12-recorder-sampling.md` 与 `docs/specs/M7-13-vector-recorder.md`。
 - **M7-14 第 14 种单元**：`CorotationalBeam2D` 快照只保存配置（`A,E,I,rho,consistent`）与 6 个状态向量缓存；共旋几何由节点坐标 + 位移唯一决定，无材料历史/积分点，故恢复续算与连续运行逐字节一致；`rho`/`consistent` 必填（不提供缺省兼容，与 `ElasticBeamColumn2D` 一致）；新快照（含该类型）不能被旧解析器读取（version 仍 1）。
+- **M7-15 罚函数约束字段**：仅 `ConstraintMethod::Penalty { alpha }` 的 `equalDofs[i]` / `rigidLinks[i]` 追加 `method:"penalty"` 与 `alpha`；变换法条目完全不写这两个键 → 旧 M7-09 快照与新建变换法约束的快照逐字节一致。`alpha` 在快照中必须为有限数值且 `> 0`（不用创建 API 的缺省补全：缺 `alpha` → `badArgs`），`method` 仅接受 `"transformation"` / `"penalty"`；同模型混用两法或与 `diaphragms` 共存 → `badArgs`（`cannot mix`）。新快照（含 penalty 条目）不能被旧解析器读取（version 仍 1，旧解析器会因未知键 `method` 拒绝）。
 - **未提供 Node-only `saveBinary(path)`**：任务书列为可选；bytes API 已实现并覆盖 Node 与浏览器，`Session::save_binary/load_binary` 在原生 Rust 可用。
 - **`Model.node/element` 为 M6.5 新增便利方法**：便于恢复后的模型取句柄；d.ts 已声明，wasm 缺失时 `notFound`。
 - **独立审查与修订（历史记录）**：`25c9c0e` 已入库；独立审查报告归档于 `docs/reviews/codex-independent-review-M6.5-2026-12-21.md`（结论：1 Blocker / 1 Major / 4 Minor / 1 Nit，修复 B1 与 M1 后可通过）。该轮修订当时在工作树完成 B1/M1/m1–m4/n1：B1 恢复入口精确长度/索引/参数校验（`badArgs`，含上下文）、M1 逐积分点截面参数严格核验、m1 `Steel02.dir`、m2 `loadBinary` 视图归一化与 d.ts、m3 未知字段严格拒绝、m4 文档回填、n1 多步测试；随后已提交入库 **`9898532`**（docs 回填 `a696016`），当前工作树不再含该未提交修订。

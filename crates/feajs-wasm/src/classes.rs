@@ -12,8 +12,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use feajs_api::{
-    Algorithm, ElasticMembranePlateSection as CoreElasticMembranePlateSection, EleLoad,
-    ElementField, Envelope, ExplicitDifference as CoreExplicitDifference,
+    Algorithm, ConstraintMethod, ElasticMembranePlateSection as CoreElasticMembranePlateSection,
+    EleLoad, ElementField, Envelope, ExplicitDifference as CoreExplicitDifference,
     GeneralizedAlpha as CoreGeneralizedAlpha, GeneralizedAlphaOptions, Hht as CoreHht,
     IntegrationRule, Integrator, Linear3D as CoreLinear3D, Newmark as CoreNewmark, NodeResponse,
     Rayleigh as CoreRayleigh, RecorderSpec, ResponseSpectrumOptions, RigidLinkKind, RunStats,
@@ -577,17 +577,21 @@ impl Model {
             .map_err(to_js_err)
     }
 
-    /// `m.equalDOF(masterNode, slaveNode, dofs) → void`（M7-09；`dofs` 为 **1-based** 整数数组，
-    /// 非空、每项在 `1..=ndf`；从节点这些 dof 与主节点同号 dof 相等）。
+    /// `m.equalDOF(masterNode, slaveNode, dofs, opts?) → void`（M7-09；M7-15 增可选 `opts`；
+    /// `dofs` 为 **1-based** 整数数组，非空、每项在 `1..=ndf`；从节点这些 dof 与主节点同号 dof 相等）。
+    /// - `opts`：`{ method?: "transformation" | "penalty", alpha?: number }`；省略 / `undefined` / `null` /
+    ///   `{}` → 变换法；`method:"penalty"` 时 `alpha` 缺省 `1e8`（有限且 `> 0`；非数/`<=0` → `badArgs`，
+    ///   `NaN`/±Infinity → `nonFinite`）；未知键 / 非对象 / 数组 / 非法 method / transform 带 alpha → `badArgs`。
     /// - 缺失 / 非 Node 句柄 / 非数组 / 空 / 非数 / 非整数 / 越界 → FeaError("badArgs")；
     /// - `NaN` / `±Infinity` → FeaError("nonFinite")（与 `fix`/`nodalLoad` 的 dof 解析一致）；
-    /// - 语义校验（节点存在 / 自约束 / 重复 dof / 同一从 dof 重复约束）由 Rust 侧 `Domain::add_equal_dof`。
+    /// - 语义校验（节点存在 / 自约束 / 重复 dof / 同一从 dof 重复约束 / 方法混用）由 Rust 侧 `Domain`。
     #[wasm_bindgen(js_name = equalDOF)]
     pub fn equal_dof(
         &self,
         master: Option<JsValue>,
         slave: Option<JsValue>,
         dofs: Option<JsValue>,
+        opts: Option<JsValue>,
     ) -> Result<(), JsValue> {
         let master_js = match master {
             Some(v) if !v.is_undefined() && !v.is_null() => v,
@@ -654,16 +658,18 @@ impl Model {
             }
             zero_based.push(f as usize - 1);
         }
+        let method = parse_constraint_opts(opts, "equalDOF").map_err(to_js_err)?;
         self.inner
             .borrow_mut()
-            .equal_dof(master, slave, &zero_based)
+            .equal_dof_with(master, slave, &zero_based, method)
             .map_err(to_js_err)
     }
 
-    /// `m.rigidLink("bar" | "beam", masterNode, slaveNode) → void`（M7-09）
+    /// `m.rigidLink("bar" | "beam", masterNode, slaveNode, opts?) → void`（M7-09；M7-15 增可选 `opts`）
     /// - `"bar"`：从节点全部平动 dof = 主节点，转动不约束；
     /// - `"beam"`：从节点全部 dof 按主节点刚体运动学（2D `ndm=2, ndf=3`；3D `ndm=3, ndf=6`；
     ///   `ndf=2` → FeaError("badArgs")）；
+    /// - `opts` 同 `equalDOF`（`{ method?: "transformation" | "penalty", alpha?: number }`）；
     /// - 类型非字符串 / 未知字符串 / 缺失参数 / 非 Node 句柄 → FeaError("badArgs")。
     #[wasm_bindgen(js_name = rigidLink)]
     pub fn rigid_link(
@@ -671,6 +677,7 @@ impl Model {
         kind: Option<JsValue>,
         master: Option<JsValue>,
         slave: Option<JsValue>,
+        opts: Option<JsValue>,
     ) -> Result<(), JsValue> {
         let kind_js = match kind {
             Some(v) if !v.is_undefined() && !v.is_null() => v,
@@ -715,9 +722,10 @@ impl Model {
         };
         let master = node_tag_from(&master_js, "rigidLink: master").map_err(to_js_err)?;
         let slave = node_tag_from(&slave_js, "rigidLink: slave").map_err(to_js_err)?;
+        let method = parse_constraint_opts(opts, "rigidLink").map_err(to_js_err)?;
         self.inner
             .borrow_mut()
-            .rigid_link(kind, master, slave)
+            .rigid_link_with(kind, master, slave, method)
             .map_err(to_js_err)
     }
 
@@ -2700,6 +2708,62 @@ fn parse_mass_options(v: &JsValue, what: &str) -> Result<(f64, bool), FeaError> 
     let rho = opt_rho(v, what)?;
     let consistent = opt_bool(v, what, "consistent", false)?;
     Ok((rho, consistent))
+}
+
+/// 解析 `equalDOF` / `rigidLink` 的可选第 4 参数（M7-15）：
+/// `{ method?: "transformation" | "penalty", alpha?: number }`；省略 / `undefined` / `null` → 变换法。
+/// `method` 缺省 `"transformation"`；`"penalty"` 的 `alpha` 缺省 `1e8`（须有限且 `> 0`：`NaN`/±Infinity →
+/// `nonFinite`；`<= 0` / 非数 / 字符串 / 布尔 → `badArgs`）；未知键 / 非对象 / 数组 / 非法 method /
+/// 变换法带 `alpha` → `badArgs`。
+fn parse_constraint_opts(opts: Option<JsValue>, what: &str) -> Result<ConstraintMethod, FeaError> {
+    let Some(v) = opts else {
+        return Ok(ConstraintMethod::Transformation);
+    };
+    if v.is_undefined() || v.is_null() {
+        return Ok(ConstraintMethod::Transformation);
+    }
+    check_opts_keys(&v, what, &["method", "alpha"])?;
+    let method_name = match get_prop(&v, "method") {
+        None => "transformation".to_string(),
+        Some(mv) => mv.as_string().ok_or_else(|| {
+            FeaError::bad_args(format!(
+                "{what}: method must be \"transformation\" or \"penalty\""
+            ))
+        })?,
+    };
+    match method_name.as_str() {
+        "transformation" => {
+            if get_prop(&v, "alpha").is_some() {
+                return Err(FeaError::bad_args(format!(
+                    "{what}: alpha is only allowed with method \"penalty\""
+                )));
+            }
+            Ok(ConstraintMethod::Transformation)
+        }
+        "penalty" => {
+            let alpha = match get_prop(&v, "alpha") {
+                None => ConstraintMethod::DEFAULT_PENALTY_ALPHA,
+                Some(av) => {
+                    let f = av.as_f64().ok_or_else(|| {
+                        FeaError::bad_args(format!("{what}: alpha must be a finite number > 0"))
+                    })?;
+                    if !f.is_finite() {
+                        return Err(FeaError::NonFinite(format!("{what}: alpha = {f}")));
+                    }
+                    if f <= 0.0 {
+                        return Err(FeaError::bad_args(format!(
+                            "{what}: alpha must be > 0, got {f}"
+                        )));
+                    }
+                    f
+                }
+            };
+            Ok(ConstraintMethod::Penalty { alpha })
+        }
+        other => Err(FeaError::bad_args(format!(
+            "{what}: unknown method {other:?} (expected \"transformation\" or \"penalty\")"
+        ))),
+    }
 }
 
 fn element_tag_from(v: &JsValue, what: &str) -> Result<i32, FeaError> {

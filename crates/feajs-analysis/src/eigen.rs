@@ -251,7 +251,8 @@ pub fn solve_eigen(domain: &mut Domain, num_modes: usize) -> Result<EigenResult,
     }
     if domain.has_constraints() {
         return Err(FeaError::Unimplemented(
-            "eigen with rigidDiaphragm/equalDOF/rigidLink constraints is not supported".to_string(),
+            "eigen with rigidDiaphragm/equalDOF/rigidLink/penalty constraints is not supported"
+                .to_string(),
         ));
     }
     let ndf = domain.ndf;

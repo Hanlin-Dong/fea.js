@@ -37,6 +37,7 @@ node examples/two_node_link.js
 node examples/recorder_sampling.js
 node examples/vector_recorder.js
 node examples/corotational_beam.js
+node examples/penalty_constraints.js
 ```
 
 | 示例 | 内容 | 测试（读同一个 golden） | golden |
@@ -387,6 +388,15 @@ a.run(1);
 - **静力 / 质量时程**：LoadControl 7 算法 / DC 6 算法 / ArcLength / MinUnbalDispNorm；一致质量 `λ₁=3.744057646126`；时程 5 积分器（Newmark/HHT/TRBDF2/GeneralizedAlpha + ExplicitDifference 集中质量）、大变形 Newmark（`u0=−20`）、modalDamping（包络 `< 0.5×` 无阻尼）、responseSpectrum（2 模态 SRSS）。
 - **recorder / 校验 / 快照**：`basicForce[1]`/`basicDeformation[1]`/`axialForce` 逐位、envelope、`m.element(1)` 查询；校验错误（未知键/`A=0`/NaN/`i==j`/重合/`rho<0`/ndm 不符）失败不改状态；JSON/binary 往返逐字节、大变形第 4 步恢复续算 4 步 == 连续 8 步、旧快照兼容、畸形快照 → `badArgs`。
 - 验证：`tests/js/m7_corot_beam2d.test.ts` 10 tests + Rust `m7_corot_beam2d.rs` 17（+ 单元 4；golden 7 协议 / 65 步 `max|diff|=8.527e-11`）；示例 `31/31 checks`；完整公式/约定/支持矩阵/限制见 [`../specs/M7-14-corot-beam2d.md`](../specs/M7-14-corot-beam2d.md)。
+
+## 16i. `penalty_constraints.js` · Penalty 罚函数约束法（M7-15）
+
+- **α 扫描 / 对照**：equalDOF 1D（`k=500, P=30`）变换法 `u2=u3=1.2`；罚函数 `α=1e4/1e6/1e8` → `|g| = 2.993e-3 / 3.000e-5 / 3.000e-7`（误差比 `99.75 / 100.10`，`∝1/α`）；`α=1e8` 位移相对差 `2.50e-7`；`α·g` 与变换法约束力一致；缺省 `alpha=1e8`；主节点固定；链 2←3←4。
+- **2D/3D 与刚体运动学**：equalDOF 2D 全 dof `max rel = 2.00e-7`；3D 双柱 `1.31e-8`；bar 2D `1.31e-8`（转动自由）；beam 2D `2.32e-8`（杠杆项 `α·g_k =` 从节点外载）；beam 3D `9.44e-8`（6 约束、杠杆项、平衡）。
+- **静力路径**：`LoadControl` Linear/NewtonRaphson/Broyden 与变换法 `≤1e-6`；`DisplacementControl` `u2=0.4`、`t=1/3`、`u3=0.4000001`、`ΣR=−10`；`ArcLength` `t=5.892556e-2`、`‖Δu‖₂=0.1`；失败步回滚 `toJSON()` 逐字节。
+- **校验 / 混用 / 不支持**：未知 method、`alpha<=0`、`NaN`/`Inf`、transform 带 alpha、非对象/数组/多余实参 → `badArgs`/`nonFinite` 且状态不变；与变换法/`rigidDiaphragm` 混用 → `badArgs`（`cannot mix`）；transient（含 `run(0)`）/ `eigen` / `modalDamping` / `responseSpectrum` → `unimplemented`（消息含 `penalty`）。
+- **快照**：penalty 条目 `method:"penalty"` + `alpha`；transform 条目字节不变（无字段）；JSON/二进制往返逐字节；2 步中途恢复续 3 步 == 连续 5 步；旧快照空约束兼容；畸形快照 → `badArgs`。
+- 验证：`tests/js/m7_penalty_constraints.test.ts` 16 tests + Rust `m7_penalty_constraints.rs` 26；示例 **54/54 checks**；完整公式/支持矩阵/建议见 [`../specs/M7-15-penalty-constraints.md`](../specs/M7-15-penalty-constraints.md)。
 
 ## 17. 这些数字怎么来的
 

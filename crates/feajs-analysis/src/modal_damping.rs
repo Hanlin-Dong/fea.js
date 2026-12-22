@@ -106,7 +106,7 @@ pub fn solve_modal_damping(
     }
     if domain.has_constraints() {
         return Err(FeaError::Unimplemented(
-            "modalDamping with rigidDiaphragm/equalDOF/rigidLink constraints is not supported (eigen/modal basis needs K and M on the free dof subspace)"
+            "modalDamping with rigidDiaphragm/equalDOF/rigidLink/penalty constraints is not supported (eigen/modal basis needs K and M on the free dof subspace)"
                 .to_string(),
         ));
     }

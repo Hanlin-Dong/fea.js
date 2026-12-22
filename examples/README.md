@@ -44,6 +44,7 @@
 | [`two_node_link.js`](two_node_link.js) | **M7-11** · `TwoNodeLink` 两节点连接单元（2D/3D，局部方向单轴材料槽位，`null` 不耦合）：2D 轴向/剪切/转动三槽解析（`bd=[0.00024,−0.00264,0.001]`、`bf=[0.24,−1.32,0.3]`）、45° `orientation` 解耦（`K00=K11=150, K01=−50`）、默认方向、`null` 槽位/平行单元/等效 `Truss` 逐位；3D 6 槽 + `vecxz`（`bf=[3,2,−1,0.6,0.5,−0.4]`）与缺省方向；Steel01 循环对等效 `Truss`（轴力序列 `1, 2, 2.05, 1.05, −0.95, −1.95, −0.95, 1.05, 2.15`）；LoadControl 7 算法 / DC 6 算法 / ArcLength / MinUnbalDispNorm、时程 Newmark（`max|u−cos(10t)|=1.003e-3`）、eigen、recorder/envelope；校验错误；快照往返/Steel01 中途恢复续算/畸形；`31/31 checks` | `tests/js/m7_two_node_link.test.ts` | —（OpenSees 3.8 golden `M7_two_node_link.json` 另由 Rust 测试对拍） |
 | [`vector_recorder.js`](vector_recorder.js) | **M7-13** · 多节点/多自由度向量 recorder：2D 三节点悬臂梁（2 单元）10 步 `m.recorder({ nodes:[n2,n3], dofs:[1,2] })` → `width=4`、`values` 扁平 `values[s*width+c]`、节点外层/dof 内层（非排序输入保持原顺序）、重复 nodes/dofs、通道逐一与标量 recorder 逐位一致；时程四响应（disp/vel/accel/reaction）逐通道一致；`every=2/3/20` 过滤逐位；静态 + transient 奇/偶中断 `toJSON`/`saveBinary` 恢复续算逐字节；畸形 JSON / 旧快照；JS 参数矩阵（缺/空/非数组/非句柄/越界/0/负/小数/字符串/NaN/Inf/混用/未知键/every）、`envelopeRecorder` 不支持向量、`toCSV` 多列格式；`34/34 checks` | `tests/js/m7_recorder_vector.test.ts` | —（与标量/连续路径逐位对照） |
 | [`corotational_beam.js`](corotational_beam.js) | **M7-14** · `CorotationalBeam2D` 共旋弹性梁（2D 有限转动几何非线性）：小变形 4 工况 vs `ElasticBeamColumn2D`（`max rel ≤1e-9`）+ `Linear` 一步切线解 + `m.addCorotBeam2d` 直接 API；竖柱 Corot vs PΔ/Linear（`P=−300, H=40`：`6.628240` vs `6.666667` vs `4.444444`，几何轴压缩短 `uy=−0.319`）；大变形悬臂端力 2 级（`Fy=−50` → `u2=[−0.15288741,−5.54426877,−0.08320593]`、`bf=[2.77210877,4992.35562934,0]`；`Fy=−400` → `u_tip/L=0.3971`、`N=158.765`）、端弯矩 90° 弯卷（`θ=π/2`、`u2=[−29.28932188,70.71067812]`）、斜梁组合荷载、加载→卸载可逆（残余 `<1e-10`）、两单元链；刚体 30°/90°/150° + 大平移零内力；切线 FD（`max rel ≤1e-6`）+ 对称；静力 LoadControl 7 算法 / DC 6 算法 / ArcLength / MinUnbalDispNorm；一致质量 `eigen λ=3.744057646126`、时程 5 积分器（含 ExplicitDifference 集中质量）、大变形 Newmark（`u0=−20`）、modalDamping、responseSpectrum；recorder `basicForce`/`basicDeformation`/`axialForce` + Envelope + `m.element(1)` 查询；校验错误（失败不改状态）+ 快照往返/大变形中途续算逐字节/旧快照/畸形；`31/31 checks` | `tests/js/m7_corot_beam2d.test.ts` | —（OpenSees 3.8 golden `M7_corot_beam2d.json` 7 协议另由 Rust 测试对拍，`max|diff|=8.527e-11`） |
+| [`penalty_constraints.js`](penalty_constraints.js) | **M7-15** · Penalty 罚函数约束法（`equalDOF`/`rigidLink` 可选 `method:"penalty"` + `alpha` 缺省 `1e8`）：equalDOF 1D 变换法 vs 罚函数 `α=1e4/1e6/1e8`（`|g| = 2.993e-3/3.000e-5/3.000e-7`，误差比 `99.75/100.10`，`α=1e8` rel `2.50e-7`、`α·g` 约束力、平衡、缺省 alpha、主固定、链）；equalDOF 2D/3D、bar 2D、beam 2D 杠杆项、beam 3D 刚体运动学；静力 LoadControl（Linear/Newton/Broyden）、DisplacementControl、ArcLength、失败回滚；校验/混用/隔板/不支持路径；快照 JSON+二进制往返/续算/transform 字节不变/旧快照/畸形；`54/54 checks` | `tests/js/m7_penalty_constraints.test.ts` | —（变换法对照 / 解析） |
 | [`recorder_sampling.js`](recorder_sampling.js) | **M7-12** · recorder 采样定时器 `every`（每 k 个成功步采样）：2D 悬臂梁 10 步 `every=1` 参考 + `every=2/3/20` recorder/envelope 过滤逐位对照（Envelope 手算、空样本/NaN）、单元分量 `every=2`、`run(1)×7 == run(7)`；6 步连续 vs cut=1..5（奇/偶中途）`toJSON`/`saveBinary` 快照相位续算逐字节一致；JS 选项校验（0/负/小数/字符串/布尔/2^32 → `badArgs`；`NaN`/±Inf → `nonFinite`；`null`→1）、畸形快照（`every=0`/`phase>=every`/`1.5`）与旧快照默认 1/0；`24/24 checks` | `tests/js/m7_recorder_sampling.test.ts` | —（与 every=1 过滤/手算对照） |
 
 ## 运行
@@ -93,6 +94,7 @@ node examples/constraints_equal_dof_rigid_link.js
 node examples/imposed_motion.js
 node examples/two_node_link.js
 node examples/corotational_beam.js
+node examples/penalty_constraints.js
 ```
 
 ## 预期输出
@@ -766,4 +768,13 @@ $ node examples/corotational_beam.js
 OK: M7-14 CorotationalBeam2D example complete (31/31 checks).
 ```
 
-共 **41** 个示例（全部 `node examples/*.js` 可跑；`save_restore_pushover.js` 退出码 0 且末行 `PASS`）。
+```text
+$ node examples/penalty_constraints.js
+1) equalDOF penalty 1D：transformation 对照 / α 扫描 1/α / 约束力 / 平衡
+...
+6) 快照：JSON/二进制往返、续算、transform 字节不变、畸形 badArgs
+
+OK: M7-15 penalty constraints example complete (54/54 checks).
+```
+
+共 **42** 个示例（全部 `node examples/*.js` 可跑；`save_restore_pushover.js` 退出码 0 且末行 `PASS`）。

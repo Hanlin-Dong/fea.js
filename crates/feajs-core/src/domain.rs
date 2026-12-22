@@ -23,9 +23,62 @@ pub struct Diaphragm {
     pub slaves: Vec<Tag>,
 }
 
+/// 约束求解方法（M7-15）：默认主从变换（M7-09）；`Penalty { alpha }` 为罚函数法。
+/// 同一模型中不可混用（全部 transform 或全部 penalty；`rigidDiaphragm` 仅 transform）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ConstraintMethod {
+    /// 主从变换 `u_full = T·u_retained`（默认）。
+    Transformation,
+    /// 罚函数法：每约束行 `g(u) = bᵀu`，罚能 `½·α·g²`，罚力 `f_pen = α·g·b`，
+    /// 罚切线 `K_pen = α·b bᵀ`。
+    Penalty {
+        /// 罚参数（有限且 `> 0`；JS 缺省 `1e8`）。
+        alpha: f64,
+    },
+}
+
+impl ConstraintMethod {
+    /// 罚参数缺省值（`method: "penalty"` 未给 `alpha` 时）。
+    pub const DEFAULT_PENALTY_ALPHA: f64 = 1e8;
+
+    /// 构造罚函数方法并校验 `alpha`：非有限 → `nonFinite`；`<= 0` → `badArgs`。
+    pub fn penalty(alpha: f64) -> Result<Self, FeaError> {
+        if !alpha.is_finite() {
+            return Err(FeaError::NonFinite(format!("penalty alpha = {alpha}")));
+        }
+        if alpha <= 0.0 {
+            return Err(FeaError::bad_args(format!(
+                "penalty alpha must be > 0, got {alpha}"
+            )));
+        }
+        Ok(ConstraintMethod::Penalty { alpha })
+    }
+
+    /// 是否为罚函数法。
+    pub fn is_penalty(&self) -> bool {
+        matches!(self, ConstraintMethod::Penalty { .. })
+    }
+
+    /// 校验方法参数（公开字段直接注入时的防御）：`alpha` 非有限 → `nonFinite`；`<= 0` → `badArgs`。
+    pub(crate) fn validate(&self) -> Result<(), FeaError> {
+        if let ConstraintMethod::Penalty { alpha } = self {
+            if !alpha.is_finite() {
+                return Err(FeaError::NonFinite(format!("penalty alpha = {alpha}")));
+            }
+            if *alpha <= 0.0 {
+                return Err(FeaError::bad_args(format!(
+                    "penalty alpha must be > 0, got {alpha}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// 等自由度约束（M7-09）：从节点 `slave` 的内部 dof `dofs[k]`（0-based）与主节点 `master`
 /// 的同号 dof 相等（`u_slave[d] = u_master[d]`）。`dofs` 非空、互异、按调用顺序保存（每项 `< ndf`）。
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// `method`（M7-15）：`Transformation`（默认）或 `Penalty { alpha }`。
+#[derive(Clone, Debug, PartialEq)]
 pub struct EqualDof {
     /// 主节点 tag。
     pub master: Tag,
@@ -33,6 +86,8 @@ pub struct EqualDof {
     pub slave: Tag,
     /// 被约束的 dof 索引（0-based，非空、互异、`< ndf`）。
     pub dofs: Vec<usize>,
+    /// 求解方法（M7-15；默认 `Transformation`）。
+    pub method: ConstraintMethod,
 }
 
 /// 刚性连接类型（M7-09）。
@@ -47,8 +102,8 @@ pub enum RigidLinkKind {
 }
 
 /// 刚性连接约束（M7-09）：从节点 `slave` 的若干 dof 由主节点 `master` 的刚体运动学确定
-/// （见 [`RigidLinkKind`]）。
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// （见 [`RigidLinkKind`]）。`method`（M7-15）：`Transformation`（默认）或 `Penalty { alpha }`。
+#[derive(Clone, Debug, PartialEq)]
 pub struct RigidLink {
     /// 连接类型（刚杆 / 刚梁）。
     pub kind: RigidLinkKind,
@@ -56,6 +111,8 @@ pub struct RigidLink {
     pub master: Tag,
     /// 从节点 tag（≠ `master`）。
     pub slave: Tag,
+    /// 求解方法（M7-15；默认 `Transformation`）。
+    pub method: ConstraintMethod,
 }
 
 /// 刚性隔板从节点被约束的内部 dof（0-based）：axis 0（yz 平面）→ `uy,uz,rx`；
@@ -133,11 +190,45 @@ impl Domain {
         })
     }
 
-    /// 是否存在任何主从约束（刚性隔板 / 等自由度 / 刚性连接，M7-09）：
-    /// 静力求解据此路由到主从变换 `u_full = T·u_retained`（`K_r = TᵀKT`、`P_r = TᵀP`）；
-    /// 时程 / 特征值 / 模态阻尼 / 反应谱据此返回 `unimplemented`。
+    /// 是否存在任何主从约束 / 罚约束（刚性隔板 / 等自由度 / 刚性连接，M7-09/M7-15）：
+    /// 时程 / 特征值 / 模态阻尼 / 反应谱 / imposedMotion 据此返回 `unimplemented`。
     pub fn has_constraints(&self) -> bool {
         !self.diaphragms.is_empty() || !self.equal_dofs.is_empty() || !self.rigid_links.is_empty()
+    }
+
+    /// 是否存在变换法约束（刚性隔板，或 method = `Transformation` 的 equalDOF / rigidLink，M7-15）：
+    /// 静力求解据此路由到主从变换 `u_full = T·u_retained`。
+    pub fn has_transform_constraints(&self) -> bool {
+        !self.diaphragms.is_empty()
+            || self.equal_dofs.iter().any(|e| !e.method.is_penalty())
+            || self.rigid_links.iter().any(|r| !r.method.is_penalty())
+    }
+
+    /// 是否存在罚函数约束（method = `Penalty` 的 equalDOF / rigidLink，M7-15）：
+    /// 静力求解走罚函数路径（不消去自由度，切线/内力装配注入罚项）。
+    pub fn has_penalty_constraints(&self) -> bool {
+        self.equal_dofs.iter().any(|e| e.method.is_penalty())
+            || self.rigid_links.iter().any(|r| r.method.is_penalty())
+    }
+
+    /// 方法混用校验（M7-15）：同一模型不允许 `Transformation` 与 `Penalty` 混用（隔板属变换法）。
+    fn ensure_method_compatible(
+        &self,
+        what: &str,
+        method: ConstraintMethod,
+    ) -> Result<(), FeaError> {
+        if method.is_penalty() {
+            if self.has_transform_constraints() {
+                return Err(FeaError::bad_args(format!(
+                    "{what}: cannot mix transformation and penalty constraints in the same model (model already has transformation constraints / rigidDiaphragm)"
+                )));
+            }
+        } else if self.has_penalty_constraints() {
+            return Err(FeaError::bad_args(format!(
+                "{what}: cannot mix transformation and penalty constraints in the same model (model already has penalty constraints)"
+            )));
+        }
+        Ok(())
     }
 
     /// 添加节点。重复 tag → `badArgs`；坐标非有限 → `nonFinite`；长度≠ndm → `badArgs`。
@@ -197,6 +288,11 @@ impl Domain {
                 "rigidDiaphragm requires ndm=3, ndf=6 (model has ndm={}, ndf={})",
                 self.ndm, self.ndf
             )));
+        }
+        if self.has_penalty_constraints() {
+            return Err(FeaError::bad_args(
+                "rigidDiaphragm: cannot mix transformation and penalty constraints in the same model (rigidDiaphragm is transformation-only)",
+            ));
         }
         if axis >= 3 {
             return Err(FeaError::bad_args(format!(
@@ -327,22 +423,38 @@ impl Domain {
     }
 
     /// 添加等自由度约束（M7-09）：从节点 `slave` 的内部 dof `dofs`（0-based）与主节点 `master`
-    /// 的同号 dof 相等。创建校验（全部 `badArgs`，失败不改状态）：
-    /// - `master` / `slave` 节点存在且 `master != slave`（自约束拒绝）；
-    /// - `dofs` 非空、每项 `< ndf`、同一调用内不重复；
-    /// - `slave` 的这些 dof 未被既有约束（`rigidDiaphragm` / `equalDOF` / `rigidLink`）占用
-    ///   —— 同一从 dof 只允许被一条约束约束；
-    /// - 主从链（`A ← B ← C`）允许、环在求解期由主从变换检测 → `badArgs`；主 dof 被固定时
-    ///   从 dof 约束为 0（与隔板一致）；从 dof 已固定 → 求解期 `badArgs`（与隔板一致）。
-    ///
-    /// 成功写入并令 `stamp += 1`。
+    /// 的同号 dof 相等。等价于 `add_equal_dof_with(..., ConstraintMethod::Transformation)`。
     pub fn add_equal_dof(
         &mut self,
         master: Tag,
         slave: Tag,
         dofs: &[usize],
     ) -> Result<(), FeaError> {
+        self.add_equal_dof_with(master, slave, dofs, ConstraintMethod::Transformation)
+    }
+
+    /// 添加等自由度约束（M7-09）：从节点 `slave` 的内部 dof `dofs`（0-based）与主节点 `master`
+    /// 的同号 dof 相等；`method` = 求解方法（M7-15：变换法默认 / 罚函数法）。
+    /// 创建校验（全部 `badArgs`，失败不改状态）：
+    /// - `master` / `slave` 节点存在且 `master != slave`（自约束拒绝）；
+    /// - `dofs` 非空、每项 `< ndf`、同一调用内不重复；
+    /// - `slave` 的这些 dof 未被既有约束（`rigidDiaphragm` / `equalDOF` / `rigidLink`）占用
+    ///   —— 同一从 dof 只允许被一条约束约束；
+    /// - `method` 参数合法（`alpha` 有限且 `> 0`）；不可与不同 method 的既有约束混用（M7-15）；
+    /// - 主从链（`A ← B ← C`）允许、变换法环在求解期由主从变换检测 → `badArgs`；主 dof 被固定时
+    ///   从 dof 约束为 0（与隔板一致）；从 dof 已固定 → 求解期 `badArgs`（与隔板一致）。
+    ///
+    /// 成功写入并令 `stamp += 1`。
+    pub fn add_equal_dof_with(
+        &mut self,
+        master: Tag,
+        slave: Tag,
+        dofs: &[usize],
+        method: ConstraintMethod,
+    ) -> Result<(), FeaError> {
         let what = "equalDOF";
+        method.validate()?;
+        self.ensure_method_compatible(what, method)?;
         self.require_constraint_node(what, "master", master)?;
         self.require_constraint_node(what, "slave", slave)?;
         if master == slave {
@@ -373,28 +485,45 @@ impl Domain {
             master,
             slave,
             dofs: dofs.to_vec(),
+            method,
         });
         self.stamp += 1;
         Ok(())
     }
 
-    /// 添加刚性连接约束（M7-09）：见 [`RigidLinkKind`]。创建校验（全部 `badArgs`，失败不改状态）：
-    /// - `master` / `slave` 节点存在且 `master != slave`；
-    /// - `Beam` 需要转动 dof：2D `ndm=2, ndf=3`（`rz`）或 3D `ndm=3, ndf=6`（`rx,ry,rz`）；
-    ///   `ndf=2`（无转动）或其它组合 → `badArgs`；`Bar` 对任意 `ndm/ndf` 合法（只约束平动）；
-    /// - `slave` 被约束的 dof（`Bar`：平动；`Beam`：全部 dof）未被既有约束占用。
-    ///
-    /// 成功写入并令 `stamp += 1`。
+    /// 添加刚性连接约束（M7-09）：见 [`RigidLinkKind`]。等价于
+    /// `add_rigid_link_with(..., ConstraintMethod::Transformation)`。
     pub fn add_rigid_link(
         &mut self,
         kind: RigidLinkKind,
         master: Tag,
         slave: Tag,
     ) -> Result<(), FeaError> {
+        self.add_rigid_link_with(kind, master, slave, ConstraintMethod::Transformation)
+    }
+
+    /// 添加刚性连接约束（M7-09）：见 [`RigidLinkKind`]；`method` = 求解方法（M7-15）。
+    /// 创建校验（全部 `badArgs`，失败不改状态）：
+    /// - `master` / `slave` 节点存在且 `master != slave`；
+    /// - `Beam` 需要转动 dof：2D `ndm=2, ndf=3`（`rz`）或 3D `ndm=3, ndf=6`（`rx,ry,rz`）；
+    ///   `ndf=2`（无转动）或其它组合 → `badArgs`；`Bar` 对任意 `ndm/ndf` 合法（只约束平动）；
+    /// - `slave` 被约束的 dof（`Bar`：平动；`Beam`：全部 dof）未被既有约束占用；
+    /// - `method` 参数合法（`alpha` 有限且 `> 0`）；不可与不同 method 的既有约束混用（M7-15）。
+    ///
+    /// 成功写入并令 `stamp += 1`。
+    pub fn add_rigid_link_with(
+        &mut self,
+        kind: RigidLinkKind,
+        master: Tag,
+        slave: Tag,
+        method: ConstraintMethod,
+    ) -> Result<(), FeaError> {
         let what = match kind {
             RigidLinkKind::Bar => "rigidLink(\"bar\")",
             RigidLinkKind::Beam => "rigidLink(\"beam\")",
         };
+        method.validate()?;
+        self.ensure_method_compatible(what, method)?;
         self.require_constraint_node(what, "master", master)?;
         self.require_constraint_node(what, "slave", slave)?;
         if master == slave {
@@ -416,6 +545,7 @@ impl Domain {
             kind,
             master,
             slave,
+            method,
         });
         self.stamp += 1;
         Ok(())
@@ -594,5 +724,94 @@ mod tests {
         assert!(!r.has_constraints());
         r.add_rigid_link(RigidLinkKind::Bar, 1, 2).unwrap();
         assert!(r.has_constraints());
+    }
+
+    #[test]
+    fn constraint_method_penalty_and_mixing_helpers() {
+        assert_eq!(
+            ConstraintMethod::penalty(1e8).unwrap(),
+            ConstraintMethod::Penalty { alpha: 1e8 }
+        );
+        assert_eq!(ConstraintMethod::DEFAULT_PENALTY_ALPHA, 1e8);
+        assert!(ConstraintMethod::penalty(1.0).unwrap().is_penalty());
+        assert!(!ConstraintMethod::Transformation.is_penalty());
+        assert!(matches!(
+            ConstraintMethod::penalty(0.0),
+            Err(FeaError::BadArgs(_))
+        ));
+        assert!(matches!(
+            ConstraintMethod::penalty(-1.0),
+            Err(FeaError::BadArgs(_))
+        ));
+        assert!(matches!(
+            ConstraintMethod::penalty(f64::NAN),
+            Err(FeaError::NonFinite(_))
+        ));
+        assert!(matches!(
+            ConstraintMethod::penalty(f64::INFINITY),
+            Err(FeaError::NonFinite(_))
+        ));
+
+        let mut d = Domain::new(2, 3).unwrap();
+        d.add_node(1, vec![0.0, 0.0]).unwrap();
+        d.add_node(2, vec![0.0, 1.0]).unwrap();
+        d.add_node(3, vec![1.0, 1.0]).unwrap();
+        assert!(!d.has_constraints());
+        assert!(!d.has_transform_constraints());
+        assert!(!d.has_penalty_constraints());
+        d.add_equal_dof_with(1, 2, &[0], ConstraintMethod::Penalty { alpha: 1e8 })
+            .unwrap();
+        assert!(d.has_constraints());
+        assert!(d.has_penalty_constraints());
+        assert!(!d.has_transform_constraints());
+        assert_eq!(
+            d.equal_dofs[0].method,
+            ConstraintMethod::Penalty { alpha: 1e8 }
+        );
+        let stamp = d.stamp;
+        // 混用：penalty 已存在 → 加 transform 约束 / 隔板 → badArgs 且不改状态
+        let e = d.add_equal_dof(1, 3, &[1]).unwrap_err();
+        assert_eq!(e.code(), "badArgs");
+        assert!(e.to_string().contains("cannot mix"));
+        let e = d.add_rigid_link(RigidLinkKind::Bar, 1, 3).unwrap_err();
+        assert_eq!(e.code(), "badArgs");
+        assert!(e.to_string().contains("cannot mix"));
+        assert_eq!(d.stamp, stamp);
+        assert!(d.rigid_links.is_empty());
+        // penalty 与 penalty 混用允许（相同 method 家族）
+        d.add_rigid_link_with(
+            RigidLinkKind::Bar,
+            1,
+            3,
+            ConstraintMethod::Penalty { alpha: 1e6 },
+        )
+        .unwrap();
+        assert_eq!(d.rigid_links.len(), 1);
+        assert_eq!(d.stamp, stamp + 1);
+        // 反向：transform 已存在 → 加 penalty 约束 → badArgs
+        let mut t = Domain::new(2, 3).unwrap();
+        t.add_node(1, vec![0.0, 0.0]).unwrap();
+        t.add_node(2, vec![0.0, 1.0]).unwrap();
+        t.add_node(3, vec![1.0, 1.0]).unwrap();
+        t.add_equal_dof(1, 2, &[0]).unwrap();
+        assert!(t.has_transform_constraints());
+        assert!(!t.has_penalty_constraints());
+        let e = t
+            .add_equal_dof_with(1, 3, &[0], ConstraintMethod::Penalty { alpha: 1e8 })
+            .unwrap_err();
+        assert_eq!(e.code(), "badArgs");
+        assert!(e.to_string().contains("cannot mix"));
+        let e = t
+            .add_rigid_link_with(
+                RigidLinkKind::Bar,
+                1,
+                3,
+                ConstraintMethod::Penalty { alpha: 1e8 },
+            )
+            .unwrap_err();
+        assert_eq!(e.code(), "badArgs");
+        assert!(e.to_string().contains("cannot mix"));
+        assert_eq!(t.equal_dofs.len(), 1);
+        assert!(t.rigid_links.is_empty());
     }
 }

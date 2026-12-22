@@ -13,8 +13,8 @@ use feajs_analysis::{
     TransientIntegrator, Trbdf2State,
 };
 use feajs_core::{
-    Domain, ElemCtx, Element, FeaError, FxHashMap, Linear, NDMaterial, Params, Registry,
-    RigidLinkKind, Section2D, StressForm, Tag, TimeSeries, UniaxialMaterial, Vector,
+    ConstraintMethod, Domain, ElemCtx, Element, FeaError, FxHashMap, Linear, NDMaterial, Params,
+    Registry, RigidLinkKind, Section2D, StressForm, Tag, TimeSeries, UniaxialMaterial, Vector,
 };
 use feajs_elements::{
     check_brick_geometry, check_quad_geometry, check_shell_geometry, check_ssp_brick_geometry,
@@ -1209,15 +1209,27 @@ impl Session {
     }
 
     /// 等自由度约束（M7-09，静力）：从节点 `slave` 的 `dofs`（**0-based** 内部 dof 索引）
-    /// 与主节点 `master` 的同号 dof 相等（`u_slave[d] = u_master[d]`）。
-    /// 校验见 [`Domain::add_equal_dof`]（全部 `badArgs`、失败不改状态）：节点存在、
-    /// `master != slave`、`dofs` 非空 / 每项 `< ndf` / 不重复、同一从 dof 未被既有约束占用。
-    /// 与 `rigidDiaphragm` 共用主从变换 `u_full = T·u_retained`（静力 `LoadControl` 全路径 +
-    /// `MinUnbalDispNorm`）；`DisplacementControl` / `ArcLength` / 时程 / `eigen` / `modalDamping` /
-    /// `responseSpectrum` 遇约束 → `unimplemented`。
+    /// 与主节点 `master` 的同号 dof 相等（`u_slave[d] = u_master[d]`）。等价于
+    /// `equal_dof_with(..., ConstraintMethod::Transformation)`。
     pub fn equal_dof(&mut self, master: Tag, slave: Tag, dofs: &[usize]) -> Result<(), FeaError> {
+        self.equal_dof_with(master, slave, dofs, ConstraintMethod::Transformation)
+    }
+
+    /// 等自由度约束 + 方法选择（M7-15）：`method` = `Transformation`（主从变换）或
+    /// `Penalty { alpha }`（罚函数法）。校验见 [`Domain::add_equal_dof_with`]（全部 `badArgs`、
+    /// 失败不改状态）：节点存在、`master != slave`、`dofs` 非空 / 每项 `< ndf` / 不重复、同一从 dof
+    /// 未被既有约束占用、`alpha` 有限且 `> 0`、不可与不同 method / 隔板混用。
+    /// 变换法支持范围同 M7-09；罚函数支持静力全部路径（`LoadControl` 全算法 / `DisplacementControl` /
+    /// `ArcLength` / `MinUnbalDispNorm`），时程 / `eigen` / `modalDamping` / `responseSpectrum` → `unimplemented`。
+    pub fn equal_dof_with(
+        &mut self,
+        master: Tag,
+        slave: Tag,
+        dofs: &[usize],
+        method: ConstraintMethod,
+    ) -> Result<(), FeaError> {
         self.reject_constraint_with_imposed_motion("equalDOF")?;
-        self.domain.add_equal_dof(master, slave, dofs)
+        self.domain.add_equal_dof_with(master, slave, dofs, method)
     }
 
     /// 刚性连接约束（M7-09，静力）：`kind` = `RigidLinkKind::Bar`（从节点平动 = 主节点，转动自由）
@@ -1230,8 +1242,20 @@ impl Session {
         master: Tag,
         slave: Tag,
     ) -> Result<(), FeaError> {
+        self.rigid_link_with(kind, master, slave, ConstraintMethod::Transformation)
+    }
+
+    /// 刚性连接约束 + 方法选择（M7-15）：`method` = `Transformation` 或 `Penalty { alpha }`。
+    /// 校验 / 支持范围同 [`Session::equal_dof_with`]。
+    pub fn rigid_link_with(
+        &mut self,
+        kind: RigidLinkKind,
+        master: Tag,
+        slave: Tag,
+        method: ConstraintMethod,
+    ) -> Result<(), FeaError> {
         self.reject_constraint_with_imposed_motion("rigidLink")?;
-        self.domain.add_rigid_link(kind, master, slave)
+        self.domain.add_rigid_link_with(kind, master, slave, method)
     }
 
     /// 已创建的 `equalDOF` 约束条数（M7-09；测试/查询用）。
@@ -1302,7 +1326,7 @@ impl Session {
         }
         if self.domain.has_constraints() {
             return Err(FeaError::Unimplemented(
-                "imposedMotion with rigidDiaphragm/equalDOF/rigidLink constraints is not supported (remove the master-slave constraints or the imposedMotion)"
+                "imposedMotion with rigidDiaphragm/equalDOF/rigidLink/penalty constraints is not supported (remove the master-slave constraints or the imposedMotion)"
                     .to_string(),
             ));
         }
@@ -2199,7 +2223,7 @@ impl Session {
         // 各积分器均 `unimplemented`）。
         if self.domain.has_constraints() {
             return Err(FeaError::Unimplemented(
-                "transient analysis with rigidDiaphragm/equalDOF/rigidLink constraints is not supported (static LoadControl only)"
+                "transient analysis with rigidDiaphragm/equalDOF/rigidLink/penalty constraints is not supported (static analysis only)"
                     .to_string(),
             ));
         }
@@ -2558,7 +2582,7 @@ impl Session {
                 self.time
             )));
         }
-        if self.domain.has_constraints() {
+        if self.domain.has_transform_constraints() {
             return Err(FeaError::Unimplemented(
                 "ArcLength with rigidDiaphragm/equalDOF/rigidLink constraints is not supported (use LoadControl or DisplacementControl)"
                     .to_string(),
@@ -2777,7 +2801,7 @@ impl Session {
         self.min_unbal_state = None;
         // M7-09 审查修订：约束模型上 DisplacementControl 整体不支持——入口前置拒绝，
         // 使 `run(0)` 与 `run(1)` 一致返回 `unimplemented`（不再零步空操作）。
-        if self.domain.has_constraints() {
+        if self.domain.has_transform_constraints() {
             return Err(FeaError::Unimplemented(
                 "DisplacementControl with rigidDiaphragm/equalDOF/rigidLink constraints is not supported (use LoadControl)"
                     .to_string(),
