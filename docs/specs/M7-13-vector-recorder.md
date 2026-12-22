@@ -220,5 +220,7 @@ export declare class Recorder {
 - 示例 `examples/vector_recorder.js`：**34/34 checks**（2D 三节点悬臂梁 10 步、`nodes=[n2,n3], dofs=[1,2]` width 4、
   与标量逐位、非排序、重复、四响应时程、every=2/3/20、静态/transient 快照奇偶续算逐字节、畸形 JSON、旧快照、
   参数矩阵、Envelope 不支持、toCSV）。
-- wasm：raw **1,398,087 B** / CLI `gzip -9 -c` **478,737 B**（较 M7-12 +7,175 / +1,994 B；gzip 余量 **33,263 B ≈6.5%**）；`pnpm --filter feajs-web check:budget`（Node zlib `gzipSync` level 9）报 raw 1,398,087 B / gzip **479,598 B**（≤ 1,572,864 / ≤ 512,000，余量 32,402 B）。
+- wasm（预算口径：Node zlib `gzipSync` level 9）：raw **1,398,087 B** / gzip **479,598 B**（较 M7-12 +7,175 / +2,855 B；gzip 余量 **32,402 B ≈6.3%**）；`pnpm --filter feajs-web check:budget` 同值（≤ 1,572,864 / ≤ 512,000，余量 32,402 B；CLI `gzip -9 -c` 478,737 B 仅工具对比）。
 - 全量复验见 `docs/MILESTONE-M7.md` §4（Rust 605 / vitest 42 files·342 / examples 40/40 / goldens 24 未改）。
+
+- 错误优先级/句柄语义：Rust 先校验规格（节点/dof 存在性等）再解析 `every`；JS 沿用既有标量行为（`every` 的数值类型错误可能先报，缺失节点 + `every=0` 先报 `every`，越界 dof 先报 dof）；跨模型同 tag 的 `Node` 句柄按 tag 解析（既有 M4-03 约定）；缺失 tag 报 `notFound`。
