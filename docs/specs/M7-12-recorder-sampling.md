@@ -23,6 +23,7 @@
 - M6.5 快照：`recorders[i]` / `envelopes[i]` 增 `every` 与 `stepsSinceRecord`（旧快照缺字段按 1/0 兼容；
   严格校验），中途快照续跑保持采样相位与连续运行逐字节一致。
 - 不在本片范围：多 dof / 多点记录、文件 sink、快照压缩（仍为优先级 4 剩余项）。
+  （多节点向量记录已于 M7-13 交付：见 `M7-13-vector-recorder.md`；**文件 sink 已于 M7-16 以 Node 入口 JS facade `sink` 选项交付**：见 [`M7-16-recorder-file-sink.md`](M7-16-recorder-file-sink.md)；快照压缩仍为可选后续。）
 
 ## 2. 语义（相位 / 计数 / 成功步）
 

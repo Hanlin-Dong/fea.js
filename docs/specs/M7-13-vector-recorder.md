@@ -23,7 +23,7 @@
 - M6.5 快照：`recorders[].spec` 新形态 `{ "kind": "nodeSet", "nodes": [tag...], "dofs": [0-based...], "response": "disp" }`；
   扁平 `values` 长度校验 `values.len() == times.len() * width`（标量也走同一式，`width = 1` 等价旧等长校验）；
   旧快照兼容；奇/偶中断续算（静力 + transient，`every=2`）与连续运行逐字节一致。
-- 不在本片范围：文件 sink、快照压缩（仍为优先级 4 剩余可选后续）；Envelope 向量化（明确 `badArgs`）；
+- 不在本片范围：文件 sink（**已于 M7-16 以 Node 入口 JS facade `sink` 选项交付**：见 [`M7-16-recorder-file-sink.md`](M7-16-recorder-file-sink.md)）、快照压缩（仍为优先级 4 剩余可选后续）；Envelope 向量化（明确 `badArgs`）；
   元素字段向量 recorder（仍为单分量 `element/field/component`）；`values` 二维嵌套结构（保持扁平）。
 
 ## 2. 语义与通道布局

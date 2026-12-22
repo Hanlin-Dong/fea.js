@@ -421,6 +421,14 @@ rVec.width;               // 4（标量记录器为 1）
 rVec.toCSV();             // "time,c0,c1,c2,c3\n…"（width=1 仍为 "time,value\n…"）
 // m.envelopeRecorder({ nodes: [n2, n3], dofs: [1, 2] }) → FeaError("badArgs")（包络不支持向量）
 
+// 文件 sink（M7-16，仅 Node 入口 dist/index.js）：创建时覆盖写初文件（仅表头）；
+// 每次 a.run(...) 成功后同步覆盖写完整当前内容 rec.toCSV()；run 抛错不刷新；sink 不进入快照
+const rSink = m.recorder({ node: n2, dof: "ux", sink: "out/ux.csv" });              // 字符串 = { path, format: "csv" }
+const rSink2 = m.recorder({ node: n2, dof: "uy", sink: { path: "out/uy.txt", format: "text" } });
+rSink.flushSink();        // 手动重写当前完整内容（无 sink → no-op）
+// m.envelopeRecorder({ ..., sink }) → FeaError("badArgs")（Envelope 无 CSV/text 导出）
+// 浏览器入口（dist/fea.js）含 sink → FeaError("badArgs")（Node entry only），且不引入 node:fs
+
 a.run(3);                 // 每个**成功步**自动追加一条 (time, value)（commit 与 time 更新之后）
 rDisp.length;             // 3
 rDisp.values();           // Float64Array —— 按成功步顺序的响应值
@@ -461,6 +469,7 @@ const kvals = new Float64Array(kbuf, 8, nnz);
 | `m.envelopeRecorder({ element, field, component?, every? })` | 单元包络记录器：字段/分量与 `every` 语义/校验同 `m.recorder`（新字段全部支持） |
 | `EnvelopeRecorder` | `max()` / `min()` / `maxTime()` / `minTime()` / `absMax()` / `absMaxTime()` → `number`；`length` → `number`（采样样本数）；`every` / `stepsSinceRecord` → `number`；`clear()` → `void` |
 | `Recorder` | `values()` → `Float64Array`（标量逐样本 1 值；向量扁平 `length*width` 值）；`times()` → `Float64Array`（每样本 1 个时刻）；`length` → `number`（采样样本数 = `times().length`）；`width` → `number`（通道宽度，标量 1）；`every` / `stepsSinceRecord` → `number`；`toCSV()` → `string`（`width=1`：表头 `time,value` + 每采样点一行；`width>1`：表头 `time,c0,c1,...,c{width-1}` + 每样本一行 `width` 列；最短往返精度）；`clear()` → `void`（清历史并相位归零，`every`/`width` 不变） |
+| `m.recorder({ ..., sink })` | **文件 sink（M7-16，仅 Node 入口 `dist/index.js`）**：`sink: "path" \| { path, format?: "csv" \| "text" }`（缺省 `csv`；对象仅 `path`/`format`，`path` 非空字符串；`sink: undefined` 视同未给；非法 sink → `FeaError("badArgs")` 且不创建 recorder）；创建时覆盖写初文件（仅表头文本）；每次 `Analysis.run()` 成功后覆盖写完整 `rec.toCSV()`（`static`/`transient`/`run(0)`；`run` 抛错不刷新；`every`/向量多列原样）；`Recorder.flushSink()` 手动重写（无 sink no-op）；同 model 多 sink 独立；`envelopeRecorder` 不支持 sink → `badArgs`；写失败抛原始 Node 错误；`sink` 不进入 `toJSON()`/`saveBinary()` 快照；浏览器入口含 `sink` → `FeaError("badArgs")`（消息 `recorder sink is only available in the Node entry (fea.js/dist/index.js)`）且不引入 `node:fs`；本库仅 `toCSV()`（无 `toText()`），`format:"text"` 写入同一文本导出 |
 | `m.massMatrix()` | 全局质量矩阵 COO（**完整 dof**，与 `systemMatrix()` 同形）：`M` = 节点对角质量 + 单元质量（M3-02）；`m.massMatrix({ binary: true })` → `ArrayBuffer`（M3-06，布局见上） |
 | `m.systemMatrix()` | 全局切线刚度 `K` COO（M1，语义不变）——`K`/`M` 即「矩阵导出」；`m.systemMatrix({ binary: true })` → `ArrayBuffer`（M3-06） |
 

@@ -43,6 +43,7 @@
 | `corotational_beam.js` | 共旋弹性梁 `CorotationalBeam2D`（2D 有限转动几何非线性）：小变形极限 vs `ElasticBeamColumn2D`、`Linear` 一步切线、`m.addCorotBeam2d`；大变形悬臂端力 2 级（`Fy=−50` / `−400`，`u_tip/L=0.3971`）、端弯矩 90° 弯卷、斜梁组合、加载→卸载可逆、两单元链；竖柱 Corot vs PΔ/Linear；刚体 30°/90°/150° 零内力、切线 FD；LoadControl 7 算法/DC 6 算法/ArcLength/MinUnbalDispNorm；质量/eigen/时程 5 积分器/大变形 Newmark/modalDamping/responseSpectrum；recorder/envelope、校验错误、快照往返/大变形中途续算/旧快照/畸形 |
 | `recorder_sampling.js` | recorder 采样定时器 `every`（每 k 个成功步采样）：2D 悬臂梁 `every=1` 参考 vs `every=2/3/20` 过滤逐位对照、Envelope 手算、`run(1)×7 == run(7)`、6 步连续 vs 奇/偶中途 `toJSON`/`saveBinary` 快照相位续算逐字节一致、选项校验（`0`/负/小数/字符串/`NaN`/Inf/`null`）与快照畸形/旧快照兼容 |
 | `penalty_constraints.js` | 罚函数约束法（`method:"penalty"` + `alpha` 缺省 `1e8`）：equalDOF 1D 变换法对照 + `α=1e4/1e6/1e8` 误差 `∝1/α`、约束力/平衡；2D/3D、bar 2D、beam 2D 杠杆项 / 3D 刚体运动学；LoadControl（Linear/Newton/Broyden）、DisplacementControl、ArcLength、失败回滚；校验/混用/隔板/不支持路径；快照 JSON+二进制往返/续算/transform 字节不变/旧快照/畸形（54/54 checks） |
+| `recorder_file_sink.js` | recorder 文件 sink（Node 入口 `sink` 选项：CSV/text 落盘）：2D 悬臂梁 5 步 scalar/vector/text/`every=2`/元素字段 sink 创建初文件（仅表头）+ 每次 `Analysis.run()` 成功后文件 == `rec.toCSV()`（覆盖写累积、多列/采样原样）；transient/`run(0)`/`flushSink()`；非法 sink/`envelopeRecorder`/目录不存在/`run` 抛错不刷新/刷新写失败；快照不含 sink；浏览器入口静态拦截检查 + d.ts；写 `os.tmpdir()` 临时目录并清理（34/34 checks） |
 
 ## 示例 A：`Steel01` 单杆拉伸 + Newton 迭代
 

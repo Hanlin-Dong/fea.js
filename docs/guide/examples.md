@@ -38,6 +38,7 @@ node examples/recorder_sampling.js
 node examples/vector_recorder.js
 node examples/corotational_beam.js
 node examples/penalty_constraints.js
+node examples/recorder_file_sink.js
 ```
 
 | 示例 | 内容 | 测试（读同一个 golden） | golden |
@@ -397,6 +398,14 @@ a.run(1);
 - **校验 / 混用 / 不支持**：未知 method、`alpha<=0`、`NaN`/`Inf`、transform 带 alpha、非对象/数组/多余实参 → `badArgs`/`nonFinite` 且状态不变；与变换法/`rigidDiaphragm` 混用 → `badArgs`（`cannot mix`）；transient（含 `run(0)`）/ `eigen` / `modalDamping` / `responseSpectrum` → `unimplemented`（消息含 `penalty`）。
 - **快照**：penalty 条目 `method:"penalty"` + `alpha`；transform 条目字节不变（无字段）；JSON/二进制往返逐字节；2 步中途恢复续 3 步 == 连续 5 步；旧快照空约束兼容；畸形快照 → `badArgs`。
 - 验证：`tests/js/m7_penalty_constraints.test.ts` 16 tests + Rust `m7_penalty_constraints.rs` 26；示例 **54/54 checks**；完整公式/支持矩阵/建议见 [`../specs/M7-15-penalty-constraints.md`](../specs/M7-15-penalty-constraints.md)。
+
+## 16j. `recorder_file_sink.js` · recorder 文件 sink（M7-16）
+
+- **初文件 / 每 run 刷新**：2D 悬臂梁（`ElasticBeamColumn2D`）5 步，scalar/vector/text/`every=2`/元素字段 recorder 带 `sink`（Node 入口）→ 创建时初文件仅表头（`time,value\n` / 向量 `time,c0,c1\n`，已存在文件被覆盖）；每次 `Analysis.run()` 成功后文件 == `rec.toCSV()`（完整覆盖写、随样本增长；磁盘行与 `times()/values()` `Object.is` 一致；向量多列 5 列；`every=2` 仅第 2/4 步）；多 sink 独立。
+- **transient / run(0) / flushSink**：Newmark 4 步文件 == `toCSV()`（times 0.02..0.08）；`run(0)` 成功且内容不变；`clear()` 不改文件、`flushSink()` 写回仅表头；无 sink recorder `flushSink()` 为 no-op（`undefined`）。
+- **错误路径**：非法 sink（类型/空 path/非字符串 path/未知键/`format` 非 `csv`|`text`）→ `FeaError("badArgs")` 且不创建 recorder；`envelopeRecorder` + sink → `badArgs` 且不追加；目录不存在 → 原始 Node `ENOENT`（recorder 已创建但 sink 未登记）；`run` 抛错（`convergence`）不刷新、状态不变、后续成功 run 恢复；刷新写失败 → 原始 `ENOENT`（`run` 已推进、`rec.length=2`）。
+- **快照 / 浏览器入口 / d.ts**：`toJSON()`/`saveBinary()` 不含 `sink` 或路径；`fromJSON`/`loadBinary` 往返逐字节、恢复模型 run 不写原文件、原模型仍刷新；`dist/fea.js` 含拦截消息且无 `node:fs`/`writeFileSync`，`dist/index.js` 含 `node:fs`/`writeFileSync`/`flushSink`；d.ts 含 `RecorderSink`/`sink?: RecorderSink`/`flushSink(): void`。
+- 验证：`tests/js/m7_recorder_file_sink.test.ts` 17 tests（Rust 未改 654）；示例 **34/34 checks**；全部写 `os.tmpdir()` 临时目录并清理；完整语义/错误/偏差见 [`../specs/M7-16-recorder-file-sink.md`](../specs/M7-16-recorder-file-sink.md)。
 
 ## 17. 这些数字怎么来的
 

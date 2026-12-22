@@ -20,6 +20,8 @@
 // M7-13: 多节点/多自由面向量 recorder `m.recorder({ nodes, dofs, response?, every? })`（通道宽 nodes×dofs，values 扁平；`Recorder.width`；envelopeRecorder 不支持）。
 // M7-14: `CorotationalBeam2D` 共旋弹性梁单元（2D 有限转动几何非线性；`new CorotationalBeam2D({...})` + `m.addElement` 分派 + `m.addCorotBeam2d(i, j, A, E, I, rho?, consistent?)`）。
 // M7-15: `equalDOF` / `rigidLink` 可选 `method: "penalty"` + `alpha`（`opts?: ConstraintOptions`；缺省 transformation、alpha 缺省 1e8；静态全路径、不可与 transform/隔板混用）。
+// M7-16: Node 入口 `m.recorder(opts)` 可选 `sink: "path" | { path, format?: "csv"|"text" }`（创建时覆盖写初文件；每次
+//        `Analysis.run()` 成功后同步覆盖写完整当前内容；`Recorder.flushSink()`；`envelopeRecorder` 不支持 sink；浏览器入口拦截报错）。
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -881,12 +883,156 @@ export async function loadWasmPlugin(source, opts) {
 }
 `;
 
+// M7-16: Node 入口 recorder 文件 sink（facade；wasm 键白名单不含 sink，故先校验并剥离）。
+//   - sink: "path" 或 { path, format?: "csv" | "text" }（缺省 csv）；创建 recorder 时覆盖写初文件；
+//   - 每次 Analysis.run() 成功返回后同步覆盖写该 model 所有 sink（完整当前内容 == rec.toCSV()；run 抛错不写）；
+//   - envelopeRecorder 无 CSV/text 导出 → 传 sink 抛 FeaError("badArgs")；
+//   - Recorder.flushSink() 手动重写（无 sink → no-op）；sink 不进入 toJSON()/saveBinary() 快照。
+const nodeSinkShim = `
+// facade: M7-16 recorder 文件 sink（仅 Node 入口）
+const Recorder_ = wasm.Recorder;
+const Analysis_ = wasm.Analysis;
+const __modelSinks = new WeakMap();
+const __recorderSinks = new WeakMap();
+const __analysisModels = new WeakMap();
+function __sinkError(what, msg) {
+  const e = new Error(what + ": " + msg);
+  e.name = "FeaError";
+  e.code = "badArgs";
+  return e;
+}
+function __parseSink(what, opts) {
+  if (opts === null || typeof opts !== "object" || Array.isArray(opts)) return { opts, sink: null };
+  if (!Object.prototype.hasOwnProperty.call(opts, "sink")) return { opts, sink: null };
+  const raw = opts.sink;
+  if (raw === undefined) {
+    const copy = { ...opts };
+    delete copy.sink;
+    return { opts: copy, sink: null };
+  }
+  let path;
+  let format = "csv";
+  if (typeof raw === "string") {
+    path = raw;
+  } else if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+    for (const k of Object.keys(raw)) {
+      if (k !== "path" && k !== "format") {
+        throw __sinkError(what, 'unknown sink option "' + k + '" (supported: path, format)');
+      }
+    }
+    if (typeof raw.path !== "string" || raw.path.length === 0) {
+      throw __sinkError(what, "sink.path must be a non-empty string");
+    }
+    path = raw.path;
+    if (raw.format !== undefined) {
+      if (raw.format !== "csv" && raw.format !== "text") {
+        throw __sinkError(what, 'sink.format must be "csv" or "text"');
+      }
+      format = raw.format;
+    }
+  } else {
+    throw __sinkError(what, 'sink must be a non-empty path string or { path, format?: "csv" | "text" }');
+  }
+  if (typeof path !== "string" || path.length === 0) {
+    throw __sinkError(what, "sink path must be a non-empty string");
+  }
+  const copy = { ...opts };
+  delete copy.sink;
+  return { opts: copy, sink: { path, format } };
+}
+// 本仓库 Recorder 仅导出 toCSV()（无独立 toText()）；format "csv"/"text" 同为该文本导出。
+function __sinkContent(rec) {
+  return rec.toCSV();
+}
+function __writeSink(path, rec) {
+  writeFileSync(path, __sinkContent(rec), "utf8");
+}
+const __recorderImpl = Model_.prototype.recorder;
+Model_.prototype.recorder = function (opts) {
+  const parsed = __parseSink("recorder", opts);
+  const rec = __recorderImpl.call(this, parsed.opts);
+  if (parsed.sink) {
+    // 写初文件失败：向上抛原始 Node 错误（recorder 已在模型上创建，但不登记 sink，后续 run 不自动写）。
+    __writeSink(parsed.sink.path, rec);
+    __recorderSinks.set(rec, parsed.sink);
+    let entries = __modelSinks.get(this);
+    if (!entries) {
+      entries = [];
+      __modelSinks.set(this, entries);
+    }
+    entries.push({ rec, path: parsed.sink.path, format: parsed.sink.format });
+  }
+  return rec;
+};
+const __envelopeRecorderImpl = Model_.prototype.envelopeRecorder;
+Model_.prototype.envelopeRecorder = function (opts) {
+  const parsed = __parseSink("envelopeRecorder", opts);
+  if (parsed.sink) {
+    throw __sinkError(
+      "envelopeRecorder",
+      "sink is only supported for recorder (EnvelopeRecorder has no CSV/text export)",
+    );
+  }
+  return __envelopeRecorderImpl.call(this, parsed.opts);
+};
+Recorder_.prototype.flushSink = function () {
+  const sink = __recorderSinks.get(this);
+  if (!sink) return;
+  __writeSink(sink.path, this);
+};
+const __analysisImpl = Model_.prototype.analysis;
+Model_.prototype.analysis = function (kind, opts) {
+  const analysis = __analysisImpl.call(this, kind, opts);
+  __analysisModels.set(analysis, this);
+  return analysis;
+};
+const __runImpl = Analysis_.prototype.run;
+Analysis_.prototype.run = function (steps) {
+  const result = __runImpl.call(this, steps);
+  const model = __analysisModels.get(this);
+  if (model) {
+    const entries = __modelSinks.get(model);
+    if (entries) {
+      for (const entry of entries) __writeSink(entry.path, entry.rec);
+    }
+  }
+  return result;
+};
+`;
+
+// M7-16: 浏览器入口拦截 sink（仅 Node 入口支持；本入口不引入 node 文件系统模块）。
+const webSinkShim = `
+// facade: M7-16 浏览器入口拦截 recorder sink（仅 Node 入口 dist/index.js 支持；本入口不引入 node 文件系统模块）
+function __webRejectSink(opts) {
+  if (opts === null || typeof opts !== "object" || Array.isArray(opts)) return opts;
+  if (!Object.prototype.hasOwnProperty.call(opts, "sink")) return opts;
+  if (opts.sink === undefined) {
+    const copy = { ...opts };
+    delete copy.sink;
+    return copy;
+  }
+  const e = new Error("recorder sink is only available in the Node entry (fea.js/dist/index.js)");
+  e.name = "FeaError";
+  e.code = "badArgs";
+  throw e;
+}
+for (const __sinkName of ["recorder", "envelopeRecorder"]) {
+  const __sinkImpl = Model_.prototype[__sinkName];
+  Model_.prototype[__sinkName] = function (opts) {
+    return __sinkImpl.call(this, __webRejectSink(opts));
+  };
+}
+`;
+
 writeFileSync(
   path.join(dist, "index.js"),
   `// SPDX-License-Identifier: MIT OR Apache-2.0
 // node entry (M1/M2; M5: init() 同构 no-op — 浏览器入口加载 wasm，node 入口无需异步初始化)
+// M7-16: recorder 文件 sink（node:fs 仅在本入口引入；浏览器入口不引入）
+import { writeFileSync } from "node:fs";
 import * as wasm from "./wasm-node/feajs_wasm.js";
 ${fixShim}
+${nodeSinkShim}
 __registerFacadeClasses();
 export const init = async () => {};
 export const Node = Node_;
@@ -902,6 +1048,7 @@ writeFileSync(
 // browser entry (M1/M2; M5: 修复默认导入 init 与导出 function init 重名 — 默认导入改名 __wasmInit)
 import __wasmInit, * as wasm from "./wasm-web/feajs_wasm.js";
 ${fixShim}
+${webSinkShim}
 const __initWasm = __wasmInit;
 export async function init(...args) {
   const out = await __initWasm(...args);
@@ -1023,7 +1170,9 @@ export declare class Model {
   massMatrix(opts: { binary: true }): ArrayBuffer;
   massMatrix(opts: { binary?: false }): MatrixCOO;
   massMatrix(opts?: { binary?: boolean }): MatrixCOO | ArrayBuffer;
+  /** 记录器（M7-16 Node 入口支持 sink 落盘：创建时覆盖写初文件，每次 Analysis.run() 成功后同步覆盖写完整当前内容 == toCSV()；sink 不进入快照；浏览器入口含 sink → FeaError("badArgs")）。 */
   recorder(opts: RecorderOptions): Recorder;
+  /** 包络记录器（不支持 sink：EnvelopeRecorder 无 CSV/text 导出，传 sink → FeaError("badArgs")）。 */
   envelopeRecorder(opts: RecorderOptions): EnvelopeRecorder;
   reactions(): Float64Array;
   systemMatrix(): MatrixCOO;
@@ -1459,16 +1608,22 @@ export type ElementField =
   | "sectionDeformation"
   | "stress"
   | "strain";
-/** m.recorder / m.envelopeRecorder 选项（M3-04 / M3-06 / M7-07 / M7-12 / M7-13）：节点标量响应、多节点向量响应（nodes × dofs，仅 recorder；envelopeRecorder 不支持）或单元字段分量；every = 采样间隔（正整数，默认 1；可选字段 null/undefined 视同缺省）。 */
-export type RecorderOptions =
+/** recorder 文件 sink（M7-16，仅 Node 入口 dist/index.js；浏览器入口 dist/fea.js 对含 sink 的选项抛 FeaError("badArgs")）：字符串 = { path, format: "csv" }；path 非空字符串；format 缺省 "csv"，可选 "text"（本库 Recorder 仅导出 toCSV()，无独立 toText()，两者写入同一文本导出）。 */
+export type RecorderSink = string | { path: string; format?: "csv" | "text" };
+/** m.recorder / m.envelopeRecorder 基础选项（M3-04 / M3-06 / M7-07 / M7-12 / M7-13）：节点标量响应、多节点向量响应（nodes × dofs，仅 recorder；envelopeRecorder 不支持）或单元字段分量；every = 采样间隔（正整数，默认 1；可选字段 null/undefined 视同缺省）。 */
+export type RecorderOptionsBase =
   | { node: Node; dof: string | number; response?: "disp" | "vel" | "accel" | "reaction"; every?: number }
   | { nodes: Node[]; dofs: Array<string | number>; response?: "disp" | "vel" | "accel" | "reaction"; every?: number }
   | { element: ElementRef; field: ElementField; component?: number; every?: number };
+/** m.recorder / m.envelopeRecorder 选项（含 M7-16 文件 sink；sink 仅 Node 入口且仅 recorder 支持，envelopeRecorder 传 sink → FeaError("badArgs")；sink 不进入 toJSON()/saveBinary() 快照）。 */
+export type RecorderOptions = RecorderOptionsBase & { sink?: RecorderSink };
 export declare class Recorder {
   values(): Float64Array;
   times(): Float64Array;
   toCSV(): string;
   clear(): void;
+  /** 手动把当前完整内容（toCSV()）覆盖写回 sink 文件（仅 Node 入口；无 sink 时 no-op；写失败抛原始 Node 错误）。 */
+  flushSink(): void;
   readonly length: number;
   readonly width: number;
   readonly every: number;

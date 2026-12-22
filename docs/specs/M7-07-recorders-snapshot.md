@@ -31,7 +31,7 @@
 
 不在本片范围：多 dof / 多点记录、文件 sink、快照压缩、`uniformExcitation` 序列化、
 记录器在求解失败步上的部分记录（仍只在成功步记录）。
-（采样定时器 `every` 已于 M7-12 交付：见 `M7-12-recorder-sampling.md`；下面的 `RecorderOptions`/JSON 示例已同步纳入 `every` 默认值与 `stepsSinceRecord` 字段。）
+（采样定时器 `every` 已于 M7-12 交付：见 `M7-12-recorder-sampling.md`；下面的 `RecorderOptions`/JSON 示例已同步纳入 `every` 默认值与 `stepsSinceRecord` 字段；多节点向量 recorder 已于 M7-13 交付：见 `M7-13-vector-recorder.md`；**文件 sink 已于 M7-16 以 Node 入口 JS facade `sink` 选项交付**：见 [`M7-16-recorder-file-sink.md`](M7-16-recorder-file-sink.md)；快照压缩仍为可选后续。）
 
 ## 2. Recorder 语义
 

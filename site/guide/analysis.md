@@ -349,6 +349,14 @@ const rVec  = m.recorder({ nodes: [n2, n3], dofs: ["ux", "uy"] });
 rVec.width;      // 4（标量记录器为 1）；第 s 样本第 c 通道 = values[s*width + c]
 rVec.toCSV();    // "time,c0,c1,c2,c3\n..."；width=1 仍为 "time,value\n..."
 // m.envelopeRecorder({ nodes: [n2], dofs: [1] }) → FeaError("badArgs")（包络不支持向量）
+
+// 文件 sink（仅 Node 入口 dist/index.js）：创建时覆盖写初文件（仅表头）；
+// 每次 a.run(...) 成功后同步覆盖写完整当前内容 rec.toCSV()；run 抛错不刷新；sink 不进入快照
+const rSink = m.recorder({ node: n2, dof: "ux", sink: "out/ux.csv" });              // 字符串 = { path, format: "csv" }
+const rSink2 = m.recorder({ node: n2, dof: "uy", sink: { path: "out/uy.txt", format: "text" } });
+rSink.flushSink();        // 手动重写当前完整内容（无 sink → no-op）
+// m.envelopeRecorder({ ..., sink }) → FeaError("badArgs")（Envelope 无 CSV/text 导出）
+// 浏览器入口含 sink → FeaError("badArgs")（Node entry only），且不引入 node:fs
 // 单元 field：axialForce | basicForce | basicDeformation | sectionForce | sectionDeformation | stress | strain
 // 采样定时器：every = 正整数间隔（默认 1 = 每个成功步记录；第 every、2·every… 个成功步采样）
 const rSlow = m.recorder({ node: n2, dof: "ux", every: 2 });
