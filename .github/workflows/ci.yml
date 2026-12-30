@@ -20,6 +20,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # 插件动态库（my-damper / bad-abi）供 feajs-plugin-host 四形态 Gate 测试加载
+      - run: cargo build -p my-damper -p bad-abi
       - run: cargo test --workspace
       - uses: taiki-e/install-action@v2
         with:

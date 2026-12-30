@@ -91,5 +91,5 @@ try {
 ## 8. 版本
 
 ```js
-import { version } from "fea.js"; // "0.1.0-dev"
+import { version } from "fea.js"; // "0.0.1"
 ```

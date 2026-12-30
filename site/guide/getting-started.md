@@ -8,7 +8,7 @@ import { Model, Elastic, Truss } from "fea.js";
 
 ## 1. 安装
 
-> 当前版本 `0.1.0-dev`（仓库内开发版）。
+> 当前发行版本 `0.0.1`。
 
 ```bash
 # 在 fea.js 仓库里：安装 JS 依赖并构建 wasm 包
