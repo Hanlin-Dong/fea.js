@@ -1,0 +1,61 @@
+name: pages
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:js:release
+      - run: pnpm build:plugins
+      - run: pnpm docs:build
+        env:
+          FEAJS_DOCS_BASE: /${{ github.event.repository.name }}/
+      - run: pnpm --filter feajs-web build
+        env:
+          FEAJS_WEB_BASE: /${{ github.event.repository.name }}/demo/
+      - name: Assemble site (docs at root, simulator at /demo/)
+        run: |
+          mkdir -p _site/demo
+          cp -R site/.vitepress/dist/. _site/
+          cp -R apps/web/dist/. _site/demo/
+          touch _site/.nojekyll
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

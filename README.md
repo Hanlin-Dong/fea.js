@@ -8,6 +8,8 @@
 用 Rust 重写 OpenSees 的「可计算内核子集」→ 编译到 WASM → npm 包 **`fea.js`**：
 **在浏览器里 `new Model()` 就能建模、求解、取结果的有限元库**。前端模拟器（`apps/web`）是它的第一个消费者。
 
+**在线访问（GitHub Pages）**：用户文档 <https://hanlin-dong.github.io/fea.js/> · 浏览器模拟器 <https://hanlin-dong.github.io/fea.js/demo/>（`.github/workflows/pages.yml` 自动构建部署）。
+
 ```js
 import { Model, Elastic, Truss } from "fea.js";
 

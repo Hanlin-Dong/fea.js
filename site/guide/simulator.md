@@ -2,6 +2,8 @@
 
 fea.js 自带一个纯前端模拟器：不需要服务器，在浏览器里写一段 fea.js 脚本，就能**建模 → 求解 → 看变形动画**。它位于仓库的 `apps/web`。
 
+> 在线演示（GitHub Pages）：<https://hanlin-dong.github.io/fea.js/demo/> · 用户文档：<https://hanlin-dong.github.io/fea.js/>。
+
 ## 本地运行
 
 ```bash

@@ -3,6 +3,8 @@
 import { defineConfig } from "vitepress";
 
 export default defineConfig({
+  // GitHub Pages 子路径部署时用 FEAJS_DOCS_BASE=/<repo>/ 覆盖；默认站点根。
+  base: process.env.FEAJS_DOCS_BASE || "/",
   lang: "zh-CN",
   title: "fea.js",
   description: "在浏览器 / Node 里直接 import 的结构有限元库（Rust → WebAssembly）",

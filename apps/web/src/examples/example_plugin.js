@@ -12,7 +12,9 @@ const {
 } = fea;
 
 // 1) 运行时加载 wasm 插件（浏览器 / Worker 内 fetch 静态资源；manifest 描述材料名）
-const info = await fea.loadWasmPlugin("/plugins/my-damper/plugin.wasm", {
+//    路径相对 Worker 资源目录的上一级（部署在子路径如 /fea.js/demo/ 时仍指向 <base>plugins/...）。
+const pluginUrl = new URL("../plugins/my-damper/plugin.wasm", self.location.href).href;
+const info = await fea.loadWasmPlugin(pluginUrl, {
   manifest: {
     name: "my-damper",
     version: "0.1.0",
@@ -90,7 +92,7 @@ return {
     maxDisp: { value: Math.hypot(d2[0], d2[1]), node: 2 },
     extra: {
       "插件": `${info.name}（${info.kind}，ABI v${info.abiVersion}）`,
-      "插件来源": "/plugins/my-damper/plugin.wasm",
+      "插件来源": pluginUrl,
       "材料形态": "WASM 插件（MyDamper，BoucWen-like）",
       "顶点位移 [ux, uy, rz]": `[${fmt(d2)}]`,
       "端部转角 rz": d2[2].toFixed(8),
@@ -99,7 +101,7 @@ return {
     },
   },
   logs: [
-    `loaded wasm plugin ${info.name} (abi ${info.abiVersion}) from /plugins/my-damper/plugin.wasm`,
+    `loaded wasm plugin ${info.name} (abi ${info.abiVersion}) from ${pluginUrl}`,
     `kind=${info.kind} materials=[${info.materials.join(", ")}]`,
     `${steps} 步完成: iterations=[${iterations}] 节点 2 uy=${d2[1].toFixed(6)} rz=${d2[2].toFixed(8)}`,
   ],
