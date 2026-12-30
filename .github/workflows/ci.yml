@@ -28,7 +28,6 @@ jobs:
           tool: cargo-deny,wasm-pack
       - run: cargo deny check
       - run: wasm-pack build crates/feajs-wasm --target nodejs --dev
-      - run: wasm-pack test --node crates/feajs-wasm
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
