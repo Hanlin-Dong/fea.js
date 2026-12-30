@@ -7,6 +7,8 @@ export default defineConfig({
   server: {
     // fea.js is a workspace package (symlinked): let Vite read the wasm from packages/fea.js/dist.
     fs: { allow: ["../.."] },
+    // 允许通过 Tailscale MagicDNS 主机名（*.ts.net）访问 dev server（例如 `tailscale serve --http=8080 5173`）。
+    allowedHosts: [".ts.net"],
   },
   // 求解 Worker 走 ES module 输出（保留 import.meta.url，wasm 资源由 Vite 自动发到 dist/assets）。
   worker: { format: "es" },
