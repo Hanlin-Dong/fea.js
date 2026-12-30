@@ -188,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "feajs-analysis"
-version = "0.0.1"
+version = "0.0.2-dev"
 dependencies = [
  "feajs-core",
  "feajs-elements",
@@ -198,7 +198,7 @@ dependencies = [
 
 [[package]]
 name = "feajs-api"
-version = "0.0.1"
+version = "0.0.2-dev"
 dependencies = [
  "feajs-analysis",
  "feajs-core",
@@ -211,15 +211,15 @@ dependencies = [
 
 [[package]]
 name = "feajs-cli"
-version = "0.0.1"
+version = "0.0.2-dev"
 
 [[package]]
 name = "feajs-core"
-version = "0.0.1"
+version = "0.0.2-dev"
 
 [[package]]
 name = "feajs-elements"
-version = "0.0.1"
+version = "0.0.2-dev"
 dependencies = [
  "feajs-core",
  "feajs-materials",
@@ -227,14 +227,14 @@ dependencies = [
 
 [[package]]
 name = "feajs-io"
-version = "0.0.1"
+version = "0.0.2-dev"
 dependencies = [
  "feajs-core",
 ]
 
 [[package]]
 name = "feajs-materials"
-version = "0.0.1"
+version = "0.0.2-dev"
 dependencies = [
  "feajs-core",
  "serde_json",
@@ -242,7 +242,7 @@ dependencies = [
 
 [[package]]
 name = "feajs-numerics"
-version = "0.0.1"
+version = "0.0.2-dev"
 dependencies = [
  "faer",
  "feajs-core",
@@ -250,11 +250,11 @@ dependencies = [
 
 [[package]]
 name = "feajs-plugin-abi"
-version = "0.0.1"
+version = "0.0.2-dev"
 
 [[package]]
 name = "feajs-plugin-host"
-version = "0.0.1"
+version = "0.0.2-dev"
 dependencies = [
  "feajs-api",
  "feajs-core",
@@ -267,14 +267,14 @@ dependencies = [
 
 [[package]]
 name = "feajs-plugin-sdk"
-version = "0.0.1"
+version = "0.0.2-dev"
 dependencies = [
  "feajs-plugin-sdk-macros",
 ]
 
 [[package]]
 name = "feajs-plugin-sdk-macros"
-version = "0.0.1"
+version = "0.0.2-dev"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "feajs-wasm"
-version = "0.0.1"
+version = "0.0.2-dev"
 dependencies = [
  "feajs-api",
  "feajs-core",
