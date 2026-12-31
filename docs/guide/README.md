@@ -24,5 +24,5 @@
 
 ```js
 import { version } from "fea.js";
-console.log(version()); // "0.0.2-dev"
+console.log(version()); // "0.0.2"
 ```

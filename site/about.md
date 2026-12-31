@@ -6,7 +6,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 版本 | `0.0.2-dev`（开发分支；最新发行 `0.0.1`；`import { version } from "fea.js"`） |
+| 版本 | `0.0.2`（最新发行；`import { version } from "fea.js"`） |
 | 求解类型 | 静力（线性 + 材料/几何非线性）· 动力时程（Newmark / HHT / TRBDF2） |
 | 单元 | `Truss` · `ElasticBeamColumn2D` · `ElasticBeamColumn3D` · `ZeroLengthSection` · `DispBeamColumn2D` · `ForceBeamColumn2D` · `FourNodeQuad` · `Tri31` · `SSPquad` · `Brick` · `SSPbrick` · `ShellMITC4` |
 | 材料 / 截面 | `Elastic` · `ElasticIsotropic` · `ElasticMembranePlateSection` · `Steel01` · `Steel02` · `ElasticPP` · `Concrete01` · `Concrete02`；纤维截面：`RectPatch` · `CircPatch` · `StraightLayer`（`FiberSection`） |

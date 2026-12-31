@@ -6,7 +6,7 @@
 
 | Item | Details |
 |---|---|
-| Version | `0.0.2-dev` (development branch; latest release `0.0.1`; `import { version } from "fea.js"`) |
+| Version | `0.0.2` (latest release; `import { version } from "fea.js"`) |
 | Analysis types | Static (linear + material/geometric nonlinearity) · dynamic time-history (Newmark / HHT / TRBDF2) |
 | Elements | `Truss` · `ElasticBeamColumn2D` · `ElasticBeamColumn3D` · `ZeroLengthSection` · `DispBeamColumn2D` · `ForceBeamColumn2D` · `FourNodeQuad` · `Tri31` · `SSPquad` · `Brick` · `SSPbrick` · `ShellMITC4` |
 | Materials / sections | `Elastic` · `ElasticIsotropic` · `ElasticMembranePlateSection` · `Steel01` · `Steel02` · `ElasticPP` · `Concrete01` · `Concrete02`; fiber sections: `RectPatch` · `CircPatch` · `StraightLayer` (`FiberSection`) |
