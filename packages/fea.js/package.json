@@ -1,6 +1,6 @@
 {
   "name": "fea.js",
-  "version": "0.0.2",
+  "version": "0.0.3-dev",
   "description": "Structural analysis in the browser — a finite element library.",
   "type": "module",
   "license": "MIT OR Apache-2.0",

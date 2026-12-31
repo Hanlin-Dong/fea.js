@@ -8,7 +8,7 @@ import { Model, Elastic, Truss } from "fea.js";
 
 ## 1. Installation
 
-> The current release is `0.0.2`.
+> The current development version is `0.0.3-dev` (latest release `0.0.2`).
 
 ```bash
 # In the fea.js repository: install JS dependencies and build the wasm package
