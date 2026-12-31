@@ -66,7 +66,7 @@ const nodes = grid.flat();
 const snap = () => nodes.flatMap((n) => Array.from(n.disp()));
 const frames = [
   { label: "t = 0", u: new Array(nodes.length * 3).fill(0) },
-  { label: "重力", u: snap() },
+  { label: "Gravity", u: snap() },
 ];
 const roof = grid[2][1];
 const a = m.analysis("static", {
@@ -78,7 +78,7 @@ const steps = 20;
 for (let k = 1; k <= steps; k++) {
   const res = a.run(1);
   iterations.push(...Array.from(res.iterations));
-  frames.push({ label: `pushover ${k}（ux=${(0.1 * k).toFixed(1)}）`, u: snap() });
+  frames.push({ label: `pushover ${k} (ux=${(0.1 * k).toFixed(1)})`, u: snap() });
 }
 
 const rd = roof.disp();
@@ -104,7 +104,7 @@ for (let c = 0; c < 3; c++) loads.push({ node: grid[1][c].tag, values: [100, -12
 for (let c = 0; c < 3; c++) loads.push({ node: grid[2][c].tag, values: [200, -120] });
 
 return {
-  title: "Example 3.1 — 2D 钢框架 pushover",
+  title: "Example 3.1 — 2D Steel Frame Pushover",
   ndm: 2,
   ndf: 3,
   mesh: {
@@ -123,20 +123,20 @@ return {
     iterations,
     maxDisp: { value: top.value, node: top.node },
     extra: {
-      "顶点节点": String(roof.tag),
-      "顶点位移 [ux, uy]": `[${fmt(rd.slice(0, 2))}]`,
-      "顶点侧移 ux": rd[0].toFixed(6),
-      "顶点竖向位移 uy": rd[1].toFixed(6),
-      "基底剪力 Vx": baseV.toFixed(2),
-      "基底竖向反力合力": baseVY.toFixed(2),
-      "最大位移 |u|": top.value.toFixed(6),
-      "pushover 控制": "DisplacementControl（ux 每步 +0.1，共 20 步 → 2.0）",
-      "截面 / 材料": "16×8 全钢纤维截面（10 纤维，Steel01 Fy=50, E=29000, b=0.01）",
+      "Roof node": String(roof.tag),
+      "Roof displacement [ux, uy]": `[${fmt(rd.slice(0, 2))}]`,
+      "Roof lateral drift ux": rd[0].toFixed(6),
+      "Roof vertical displacement uy": rd[1].toFixed(6),
+      "Base shear Vx": baseV.toFixed(2),
+      "Base vertical reaction resultant": baseVY.toFixed(2),
+      "Max displacement |u|": top.value.toFixed(6),
+      "Pushover control": "DisplacementControl (ux +0.1 per step, 20 steps → 2.0)",
+      "Section / Material": "16×8 all-steel fiber section (10 fibers, Steel01 Fy=50, E=29000, b=0.01)",
     },
   },
   logs: [
-    `重力步: iterations=[${gres.iterations}] 屋顶 uy=${grid[2][1].disp()[1].toExponential(4)}`,
-    `pushover ${steps} 步完成: 顶点 ux=${rd[0].toFixed(3)} uy=${rd[1].toFixed(4)} 基底剪力=${baseV.toFixed(1)}`,
-    `各步迭代: [${iterations}]`,
+    `Gravity step: iterations=[${gres.iterations}] roof uy=${grid[2][1].disp()[1].toExponential(4)}`,
+    `pushover ${steps} steps completed: roof ux=${rd[0].toFixed(3)} uy=${rd[1].toFixed(4)} base shear=${baseV.toFixed(1)}`,
+    `Iterations per step: [${iterations}]`,
   ],
 };

@@ -48,7 +48,7 @@ const sceneMetaEl = $("scene-meta");
 const fallbackEl = $("viewer-fallback");
 const fallbackMsg = $("viewer-fallback-msg");
 
-const DEFAULT_TITLE = "fea.js 模拟器 · 浏览器里的结构有限元";
+const DEFAULT_TITLE = "fea.js Simulator · Structural FEA in your browser";
 
 let editor = null;
 let viewer = null;
@@ -102,8 +102,8 @@ function syncPlayButton(playing) {
   const active = !!(viewer && viewer.ok && lastRunInfo && lastRunInfo.frameCount > 1);
   playBtn.disabled = !active;
   playBtn.dataset.playing = String(!!playing);
-  playBtn.textContent = playing ? "⏸ 暂停" : "▶ 播放";
-  playBtn.setAttribute("aria-label", playing ? "暂停变形动画" : "播放变形动画");
+  playBtn.textContent = playing ? "⏸ Pause" : "▶ Play";
+  playBtn.setAttribute("aria-label", playing ? "Pause deformation animation" : "Play deformation animation");
   if (canvas) canvas.dataset.playing = String(!!playing);
 }
 
@@ -116,11 +116,11 @@ function clearSceneView() {
   debug.playing = false;
   debug.frame = 0;
   debug.frameCount = 0;
-  if (frameLabel) frameLabel.textContent = "帧 — / —";
+  if (frameLabel) frameLabel.textContent = "Frame — / —";
   syncPlayButton(false);
   if (scaleSlider) scaleSlider.disabled = true;
-  if (sceneTitleEl) sceneTitleEl.textContent = "尚未运行";
-  if (sceneMetaEl) sceneMetaEl.textContent = "运行脚本后在此显示变形动画";
+  if (sceneTitleEl) sceneTitleEl.textContent = "Not run yet";
+  if (sceneMetaEl) sceneMetaEl.textContent = "Run a script to see the deformation animation here";
 }
 
 function resetOutput() {
@@ -129,7 +129,7 @@ function resetOutput() {
   summaryBody.hidden = true;
   summaryBody.innerHTML = "";
   summaryEmpty.hidden = false;
-  summaryEmpty.textContent = "选择示例并点击「运行」，结果会显示在这里。";
+  summaryEmpty.textContent = "Select an example and click Run; results will appear here.";
   debug.lastRun = null;
   debug.error = null;
   debug.title = null;
@@ -164,11 +164,11 @@ function computeMaxDisp(result, ndm, ndf) {
 
 function validateScene(r) {
   if (!r || typeof r !== "object") {
-    return { ok: false, message: `脚本必须 return 场景对象（实际得到 ${r === undefined ? "undefined" : typeof r}）` };
+    return { ok: false, message: `Script must return a scene object (got ${r === undefined ? "undefined" : typeof r})` };
   }
-  if (!r.mesh || typeof r.mesh !== "object") return { ok: false, message: "场景对象缺少 mesh" };
+  if (!r.mesh || typeof r.mesh !== "object") return { ok: false, message: "Scene object is missing mesh" };
   if (!Array.isArray(r.mesh.nodes) || r.mesh.nodes.length === 0) {
-    return { ok: false, message: "mesh.nodes 必须是非空数组" };
+    return { ok: false, message: "mesh.nodes must be a non-empty array" };
   }
   for (const n of r.mesh.nodes) {
     if (
@@ -178,34 +178,34 @@ function validateScene(r) {
       !Number.isFinite(Number(n.x)) ||
       !Number.isFinite(Number(n.y))
     ) {
-      return { ok: false, message: "mesh.nodes 每项必须含有限的 tag / x / y（z 可选，缺省 0）" };
+      return { ok: false, message: "Each mesh.nodes entry must have finite tag / x / y (z optional, defaults to 0)" };
     }
     const z = n.z === undefined ? 0 : Number(n.z);
     if (!Number.isFinite(z)) {
-      return { ok: false, message: "mesh.nodes 的 z 必须是有限数值（缺省 0）" };
+      return { ok: false, message: "mesh.nodes z must be a finite number (defaults to 0)" };
     }
   }
-  if (!Array.isArray(r.mesh.elements)) return { ok: false, message: "mesh.elements 必须是数组" };
+  if (!Array.isArray(r.mesh.elements)) return { ok: false, message: "mesh.elements must be an array" };
   const ndf = Number(r.ndf);
   if (!Number.isInteger(ndf) || ndf < 1 || ndf > 6) {
-    return { ok: false, message: "ndf 必须是 1..6 的整数" };
+    return { ok: false, message: "ndf must be an integer in 1..6" };
   }
   const ndm = Number(r.ndm);
-  if (ndm !== 2 && ndm !== 3) return { ok: false, message: "ndm 必须是 2 或 3" };
+  if (ndm !== 2 && ndm !== 3) return { ok: false, message: "ndm must be 2 or 3" };
   if (!Array.isArray(r.frames) || r.frames.length === 0) {
-    return { ok: false, message: "frames 必须是非空数组（至少 1 帧）" };
+    return { ok: false, message: "frames must be a non-empty array (at least 1 frame)" };
   }
   const need = r.mesh.nodes.length * ndf;
   for (const f of r.frames) {
     if (!f || (!Array.isArray(f.u) && !ArrayBuffer.isView(f.u))) {
-      return { ok: false, message: "frames 每帧必须含位移数组 u（按 mesh.nodes 顺序 × ndf 展平）" };
+      return { ok: false, message: "Each frame must contain a displacement array u (flattened in mesh.nodes order × ndf)" };
     }
     if (f.u.length !== need) {
-      return { ok: false, message: `frames[].u 长度必须等于 nodes.length × ndf = ${need}（实际 ${f.u.length}）` };
+      return { ok: false, message: `frames[].u length must equal nodes.length × ndf = ${need} (got ${f.u.length})` };
     }
     for (let i = 0; i < f.u.length; i++) {
       if (!Number.isFinite(Number(f.u[i]))) {
-        return { ok: false, message: `frames[].u 含非有限数值（下标 ${i}）` };
+        return { ok: false, message: `frames[].u contains a non-finite value (index ${i})` };
       }
     }
   }
@@ -231,24 +231,24 @@ function renderSummary(result, elapsedMs) {
     .map(([k, v]) => `<tr><th>${esc(k)}</th><td><code>${esc(v)}</code></td></tr>`)
     .join("");
   const logsHtml = logs.length
-    ? `<details class="logs"><summary>日志（${logs.length}）</summary><pre>${esc(logs.join("\n"))}</pre></details>`
+    ? `<details class="logs"><summary>Logs (${logs.length})</summary><pre>${esc(logs.join("\n"))}</pre></details>`
     : "";
 
   summaryEmpty.hidden = true;
   summaryBody.hidden = false;
   summaryBody.innerHTML = `
     <div class="res-head">
-      <span class="badge ok">求解成功</span>
-      <h2 class="res-title">${esc(result.title || "未命名场景")}</h2>
+      <span class="badge ok">Solved</span>
+      <h2 class="res-title">${esc(result.title || "Untitled scene")}</h2>
       <span class="res-time">${Number(elapsedMs).toFixed(1)} ms</span>
     </div>
     <div class="stat-grid">
-      <div class="stat"><span>分析步</span><b>${esc(steps)}</b></div>
-      <div class="stat"><span>迭代次数</span><b class="mono">${esc(iters)}</b></div>
-      <div class="stat"><span>变形帧</span><b>${frames.length}</b></div>
-      <div class="stat"><span>最大位移</span><b>${maxDisp.value.toExponential(4)} <small>节点 ${esc(maxDisp.node)}</small></b></div>
+      <div class="stat"><span>Analysis steps</span><b>${esc(steps)}</b></div>
+      <div class="stat"><span>Iterations</span><b class="mono">${esc(iters)}</b></div>
+      <div class="stat"><span>Deformation frames</span><b>${frames.length}</b></div>
+      <div class="stat"><span>Max displacement</span><b>${maxDisp.value.toExponential(4)} <small>Node ${esc(maxDisp.node)}</small></b></div>
     </div>
-    <div class="mesh-meta">${nodeCount} 节点 · ${elCount} 单元 · ${ndm}D / ndf=${ndf} · ${frames.length} 帧</div>
+    <div class="mesh-meta">${nodeCount} nodes · ${elCount} elements · ${ndm}D / ndf=${ndf} · ${frames.length} frames</div>
     ${extraRows ? `<table class="kv"><tbody>${extraRows}</tbody></table>` : ""}
     ${logsHtml}
   `;
@@ -266,17 +266,17 @@ function showError(err, elapsedMs) {
   summaryBody.hidden = true;
   summaryBody.innerHTML = "";
   summaryEmpty.hidden = false;
-  summaryEmpty.textContent = "运行失败，错误信息见下方。";
+  summaryEmpty.textContent = "Run failed; see error details below.";
   errorEl.hidden = false;
   errorEl.innerHTML = `
     <div class="err-head">
-      <span class="badge err">运行失败</span>
+      <span class="badge err">Run failed</span>
       <strong class="err-name">${esc(info.name)}</strong>
       ${info.code ? `<code class="err-code">${esc(info.code)}</code>` : ""}
       <span class="res-time">${Number(elapsedMs || 0).toFixed(1)} ms</span>
     </div>
     <p class="err-msg">${esc(info.message)}</p>
-    ${info.stack ? `<details class="err-stack"><summary>调用栈</summary><pre>${esc(info.stack)}</pre></details>` : ""}
+    ${info.stack ? `<details class="err-stack"><summary>Call stack</summary><pre>${esc(info.stack)}</pre></details>` : ""}
   `;
   debug.error = { name: info.name, code: info.code, message: info.message };
   debug.lastRun = {
@@ -292,8 +292,8 @@ function showError(err, elapsedMs) {
   debug.frameCount = 0;
   debug.playing = false;
   setBusy(false);
-  setStatus("error", "失败");
-  document.title = `运行失败 · ${DEFAULT_TITLE}`;
+  setStatus("error", "Failed");
+  document.title = `Run failed · ${DEFAULT_TITLE}`;
 }
 
 function handleTick(st) {
@@ -312,7 +312,7 @@ function handleTick(st) {
   const key = `${st.frameIndex}/${st.frameCount}`;
   if (key !== lastFrameKey) {
     lastFrameKey = key;
-    frameLabel.textContent = st.frameCount > 0 ? `帧 ${st.frameIndex + 1} / ${st.frameCount}` : "帧 — / —";
+    frameLabel.textContent = st.frameCount > 0 ? `Frame ${st.frameIndex + 1} / ${st.frameCount}` : "Frame — / —";
   }
   if (st.playing !== lastPlaying) {
     lastPlaying = st.playing;
@@ -336,7 +336,7 @@ function handleResult(msg) {
   clearRunTimer();
   const elapsed = Number.isFinite(Number(msg.elapsedMs)) ? Number(msg.elapsedMs) : 0;
   if (!msg.ok) {
-    showError(msg.error || { name: "Error", message: "未知错误" }, elapsed);
+    showError(msg.error || { name: "Error", message: "Unknown error" }, elapsed);
     return;
   }
   const result = msg.result;
@@ -359,7 +359,7 @@ function handleResult(msg) {
     info = estimateSceneInfo(result);
     if (fallbackEl) {
       fallbackEl.hidden = false;
-      fallbackMsg.textContent = "WebGL 不可用：仅显示数值结果，3D 变形动画已跳过。";
+      fallbackMsg.textContent = "WebGL unavailable: showing numeric results only; the 3D deformation animation was skipped.";
     }
   }
   lastRunInfo = { frameCount: info.frameCount, is3d: info.is3d };
@@ -368,7 +368,7 @@ function handleResult(msg) {
   hideError();
   renderSummary(result, elapsed);
   setBusy(false);
-  setStatus("ok", "完成");
+  setStatus("ok", "Done");
   scaleSlider.disabled = !viewOk;
   debug.view3d = !!(viewOk && info.is3d);
   debug.title = result.title || null;
@@ -380,15 +380,15 @@ function handleResult(msg) {
     elapsedMs: elapsed,
   };
   debug.error = null;
-  if (sceneTitleEl) sceneTitleEl.textContent = result.title || "未命名场景";
+  if (sceneTitleEl) sceneTitleEl.textContent = result.title || "Untitled scene";
   if (sceneMetaEl) {
-    const base = `${info.is3d ? "3D" : "2D"} · ${result.mesh.nodes.length} 节点 · ${result.mesh.elements.length} 单元 · ${info.frameCount} 帧`;
+    const base = `${info.is3d ? "3D" : "2D"} · ${result.mesh.nodes.length} nodes · ${result.mesh.elements.length} elements · ${info.frameCount} frames`;
     sceneMetaEl.textContent =
       viewOk && Number.isFinite(info.autoScale)
-        ? `${base} · 自动缩放 ×${info.autoScale.toFixed(1)}`
-        : `${base} · 无 WebGL（仅数值结果）`;
+        ? `${base} · auto scale ×${info.autoScale.toFixed(1)}`
+        : `${base} · no WebGL (numeric results only)`;
   }
-  document.title = `${result.title || "场景"} · ${DEFAULT_TITLE}`;
+  document.title = `${result.title || "Scene"} · ${DEFAULT_TITLE}`;
   if (viewOk) {
     const st = viewer.getState();
     handleTick({
@@ -413,14 +413,14 @@ function run() {
   if (running || !workerReady || !editor) return;
   const code = editor.getValue();
   if (!code || !code.trim()) {
-    showError({ name: "FeaError", code: "badArgs", message: "脚本为空：请编写返回场景对象的脚本。" }, 0);
+    showError({ name: "FeaError", code: "badArgs", message: "Script is empty: write a script that returns a scene object." }, 0);
     return;
   }
   hideError();
   clearSceneView();
-  fillSummaryEmpty("求解中…");
+  fillSummaryEmpty("Solving…");
   setBusy(true);
-  setStatus("running", "求解中…");
+  setStatus("running", "Solving…");
   activeRunId = ++runSeq;
   const id = activeRunId;
   const timeoutMs = runTimeoutMs();
@@ -434,7 +434,7 @@ function loadExample(id) {
   selectEl.value = ex.id;
   if (editor) editor.setValue(ex.code);
   resetOutput();
-  if (!running) setStatus("idle", "就绪");
+  if (!running) setStatus("idle", "Ready");
 }
 
 function initEditor() {
@@ -511,7 +511,7 @@ function initViewer() {
   } catch (err) {
     viewer = null;
     fallbackEl.hidden = false;
-    fallbackMsg.textContent = `无法初始化 WebGL 视图：${err && err.message ? err.message : err}。脚本仍可运行并查看数值结果。`;
+    fallbackMsg.textContent = `Failed to initialize WebGL view: ${err && err.message ? err.message : err}. Scripts can still run and show numeric results.`;
     console.error("WebGL viewer init failed:", err);
   }
 }
@@ -534,7 +534,7 @@ function handleRunTimeout(id, timeoutMs) {
     {
       name: "FeaError",
       code: "timeout",
-      message: `求解超时（>${timeoutMs} ms）：已终止并重建求解 Worker。请检查脚本是否存在死循环或过重计算。`,
+      message: `Solve timed out (>${timeoutMs} ms): terminated and restarted the solver Worker. Check the script for infinite loops or excessive computation.`,
     },
     timeoutMs,
   );
@@ -546,7 +546,7 @@ function startWorker() {
   try {
     w = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
   } catch (err) {
-    showError({ name: "Error", code: "worker", message: `无法创建求解 Worker：${err && err.message ? err.message : err}` }, 0);
+    showError({ name: "Error", code: "worker", message: `Failed to create solver Worker: ${err && err.message ? err.message : err}` }, 0);
     return;
   }
   worker = w;
@@ -562,14 +562,14 @@ function startWorker() {
       debug.workerVersion = msg.version || null;
       if (!running) {
         runBtn.disabled = !editor;
-        if (document.body.dataset.status === "idle") setStatus("idle", "就绪");
+        if (document.body.dataset.status === "idle") setStatus("idle", "Ready");
       }
       return;
     }
     if (msg.type === "fatal") {
       workerReady = false;
       debug.workerReady = false;
-      showError(msg.error || { name: "Error", message: "wasm 初始化失败" }, 0);
+      showError(msg.error || { name: "Error", message: "wasm initialization failed" }, 0);
       return;
     }
     if ("ok" in msg) handleResult(msg);
@@ -578,7 +578,7 @@ function startWorker() {
     if (w !== worker) return;
     workerReady = false;
     debug.workerReady = false;
-    showError({ name: "Error", code: "worker", message: `求解 Worker 出错：${event.message || "无法加载 worker.js"}` }, 0);
+    showError({ name: "Error", code: "worker", message: `Solver Worker error: ${event.message || "failed to load worker.js"}` }, 0);
   };
   w.postMessage({ type: "warmup" });
 }
@@ -599,12 +599,12 @@ function bindUi() {
     viewer.setPlaying(next);
   });
   scaleSlider.value = "100";
-  scaleLabel.textContent = "变形 ×1.00";
+  scaleLabel.textContent = "Deformation ×1.00";
   scaleSlider.addEventListener("input", () => {
     const pct = Number(scaleSlider.value);
     const factor = pct / 100;
     if (viewer && viewer.ok) viewer.setScale(factor);
-    scaleLabel.textContent = `变形 ×${factor.toFixed(2)}`;
+    scaleLabel.textContent = `Deformation ×${factor.toFixed(2)}`;
   });
   resetViewBtn.addEventListener("click", () => {
     if (viewer && viewer.ok) viewer.resetCamera();
@@ -617,7 +617,7 @@ function bindUi() {
   });
   viewportWrap.addEventListener("webglcontextlost", () => {
     fallbackEl.hidden = false;
-    fallbackMsg.textContent = "WebGL 上下文丢失，视图暂时不可用；可重新运行脚本。";
+    fallbackMsg.textContent = "WebGL context lost; the view is temporarily unavailable. Re-run the script to restore it.";
   });
 }
 
@@ -645,7 +645,7 @@ function teardown() {
 
 function boot() {
   document.title = DEFAULT_TITLE;
-  setStatus("idle", "加载 wasm…");
+  setStatus("idle", "Loading wasm…");
   runBtn.disabled = true;
   window.addEventListener("pagehide", teardown);
   window.addEventListener("beforeunload", teardown);
@@ -654,7 +654,7 @@ function boot() {
   try {
     initEditor();
   } catch (err) {
-    editorEl.innerHTML = `<div class="editor-fatal">编辑器初始化失败：${esc(err && err.message ? err.message : err)}</div>`;
+    editorEl.innerHTML = `<div class="editor-fatal">Editor initialization failed: ${esc(err && err.message ? err.message : err)}</div>`;
     console.error("Monaco init failed:", err);
   }
   startWorker();

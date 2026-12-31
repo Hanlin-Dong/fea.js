@@ -209,7 +209,7 @@ export function createViewer(canvas, options = {}) {
     ndf = Number.isInteger(result.ndf) && result.ndf > 0 ? result.ndf : ndm === 3 ? 6 : 2;
     frames = (result.frames || []).map((f, i) => {
       const u = f && ArrayBuffer.isView(f.u) ? Array.from(f.u) : Array.isArray(f && f.u) ? f.u : [];
-      return { label: f && f.label ? String(f.label) : `帧 ${i + 1}`, u };
+      return { label: f && f.label ? String(f.label) : `Frame ${i + 1}`, u };
     });
     frameCount = frames.length;
     if (frameCount === 0) {

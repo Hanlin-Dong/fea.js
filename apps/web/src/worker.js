@@ -67,7 +67,7 @@ ready.catch(() => {});
 function announceReady() {
   ready.then(
     () => self.postMessage({ type: "ready", version: fea.version() }),
-    () => self.postMessage({ type: "fatal", error: initError || { name: "FeaError", code: null, message: "wasm 初始化失败" } }),
+    () => self.postMessage({ type: "fatal", error: initError || { name: "FeaError", code: null, message: "wasm initialization failed" } }),
   );
 }
 

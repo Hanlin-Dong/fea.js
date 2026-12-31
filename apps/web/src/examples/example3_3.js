@@ -76,7 +76,7 @@ const iterations = [];
 for (let step = 1; step <= 4; step++) {
   const res = a.run(1);
   iterations.push(...Array.from(res.iterations));
-  frames.push({ label: `第 ${step} 步 (t = ${step})`, u: snap() });
+  frames.push({ label: `Step ${step} (t = ${step})`, u: snap() });
 }
 
 const last = frames[frames.length - 1].u;
@@ -91,7 +91,7 @@ const td = topNode.disp();
 const fmt = (v) => Array.from(v, (x) => x.toFixed(6)).join(", ");
 
 return {
-  title: "Example 3.3 — 3D 两层空间框架",
+  title: "Example 3.3 — 3D Two-Story Space Frame",
   ndm: 3,
   ndf: 6,
   mesh: {
@@ -112,18 +112,18 @@ return {
     iterations,
     maxDisp: { value: top.value, node: top.node },
     extra: {
-      "顶点节点": String(top.node),
-      "顶点位移 [ux, uy, uz]": `[${fmt(td.slice(0, 3))}]`,
-      "顶点总位移": top.value.toFixed(6),
-      "顶层侧移 ux": td[0].toFixed(6),
-      "顶层竖向位移 uz": td[2].toFixed(6),
-      "网格规模": "27 节点 / 42 单元（18 柱 + 24 梁）",
-      "荷载步": "4 步（LinearSeries，顶层参考荷载 Fx=8, Fz=−12）/节点",
+      "Roof node": String(top.node),
+      "Roof displacement [ux, uy, uz]": `[${fmt(td.slice(0, 3))}]`,
+      "Roof total displacement": top.value.toFixed(6),
+      "Roof lateral drift ux": td[0].toFixed(6),
+      "Roof vertical displacement uz": td[2].toFixed(6),
+      "Mesh size": "27 nodes / 42 elements (18 columns + 24 beams)",
+      "Load steps": "4 steps (LinearSeries, roof reference load Fx=8, Fz=−12) per node",
     },
   },
   logs: [
     `nodes=${nodes.length} elements=${elements.length} dof=${nodes.length * 6}`,
-    `4 步完成: iterations=[${iterations}]`,
-    `顶点节点 ${top.node} 位移 = [${fmt(td.slice(0, 3))}]  |u|=${top.value.toFixed(6)}`,
+    `4 steps completed: iterations=[${iterations}]`,
+    `Roof node ${top.node} displacement = [${fmt(td.slice(0, 3))}]  |u|=${top.value.toFixed(6)}`,
   ],
 };

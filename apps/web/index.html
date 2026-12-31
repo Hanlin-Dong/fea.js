@@ -1,15 +1,15 @@
 <!doctype html>
 <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#0f1115" />
     <meta
       name="description"
-      content="fea.js 模拟器 —— 在浏览器里编写 fea.js 脚本、用 WebAssembly Worker 求解结构有限元，并查看 3D 变形动画。"
+      content="fea.js Simulator — write fea.js scripts in your browser, solve structural FEA with a WebAssembly Worker, and view the 3D deformation animation."
     />
-    <title>fea.js 模拟器 · 浏览器里的结构有限元</title>
+    <title>fea.js Simulator · Structural FEA in your browser</title>
     <link
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2322d3ee'/%3E%3Cpath d='M9 23V9h11v3h-7.5v3H20v3h-7.5v5z' fill='%2306121a'/%3E%3C/svg%3E"
@@ -21,24 +21,24 @@
         <div class="brand">
           <div class="brand-mark" aria-hidden="true">ƒ</div>
           <div class="brand-text">
-            <h1>fea.js 模拟器</h1>
-            <p>浏览器里的结构有限元 · Worker + WebAssembly</p>
+            <h1>fea.js Simulator</h1>
+            <p>Structural FEA in your browser · Worker + WebAssembly</p>
           </div>
         </div>
         <div class="toolbar">
           <label class="select-wrap" for="example-select">
-            <span>示例库</span>
-            <select id="example-select" data-testid="example-select" aria-label="选择示例"></select>
+            <span>Examples</span>
+            <select id="example-select" data-testid="example-select" aria-label="Select an example"></select>
           </label>
           <button
             id="run-btn"
             data-testid="run-btn"
             class="btn-primary"
             type="button"
-            title="运行脚本（Ctrl / ⌘ + Enter）"
+            title="Run script (Ctrl / ⌘ + Enter)"
           >
             <span class="btn-icon" aria-hidden="true">▶</span>
-            <span>运行</span>
+            <span>Run</span>
             <kbd>Ctrl/⌘ ↵</kbd>
           </button>
           <span
@@ -50,16 +50,16 @@
             aria-live="polite"
           >
             <i aria-hidden="true"></i>
-            <span id="status-text">加载 wasm…</span>
+            <span id="status-text">Loading wasm…</span>
           </span>
         </div>
       </header>
 
       <main class="workspace">
-        <section class="panel editor-pane" aria-label="脚本编辑器">
+        <section class="panel editor-pane" aria-label="Script editor">
           <div class="pane-head">
-            <span class="pane-title"><i class="title-dot"></i>脚本编辑</span>
-            <span class="pane-hint">函数体 · 参数 fea · return 场景对象</span>
+            <span class="pane-title"><i class="title-dot"></i>Script editor</span>
+            <span class="pane-hint">Function body · parameter fea · return a scene object</span>
           </div>
           <div id="editor" data-testid="editor" class="editor-host"></div>
         </section>
@@ -67,33 +67,33 @@
         <section class="stage-col">
           <div class="panel viewport-panel">
             <div id="viewport-wrap" class="viewport-wrap">
-              <canvas id="viewport" data-testid="viewport" role="img" aria-label="有限元模型 2D/3D 变形动画视图"></canvas>
+              <canvas id="viewport" data-testid="viewport" role="img" aria-label="Finite element model 2D/3D deformation animation view"></canvas>
               <div class="viewport-hud">
-                <div id="scene-title">尚未运行</div>
-                <div id="scene-meta">运行脚本后在此显示变形动画</div>
+                <div id="scene-title">Not run yet</div>
+                <div id="scene-meta">Run a script to see the deformation animation here</div>
               </div>
               <div class="viewport-legend" aria-hidden="true">
-                <span><i class="dot truss"></i>桁架</span>
-                <span><i class="dot beam"></i>梁柱</span>
-                <span><i class="dot cont"></i>连续体</span>
-                <span><i class="dot support"></i>支座</span>
-                <span><i class="dot load"></i>荷载（参考）</span>
+                <span><i class="dot truss"></i>Truss</span>
+                <span><i class="dot beam"></i>Beam/Column</span>
+                <span><i class="dot cont"></i>Continuum</span>
+                <span><i class="dot support"></i>Supports</span>
+                <span><i class="dot load"></i>Loads (reference)</span>
               </div>
-              <div class="viewport-controls" role="group" aria-label="变形动画控制">
+              <div class="viewport-controls" role="group" aria-label="Deformation animation controls">
                 <button
                   id="play-btn"
                   data-testid="play-btn"
                   class="ctrl-btn"
                   type="button"
                   data-playing="false"
-                  aria-label="播放变形动画"
+                  aria-label="Play deformation animation"
                   disabled
                 >
-                  ▶ 播放
+                  ▶ Play
                 </button>
-                <span id="frame-label" class="frame-label">帧 — / —</span>
+                <span id="frame-label" class="frame-label">Frame — / —</span>
                 <label class="scale-ctrl" for="scale-slider">
-                  <span>变形缩放</span>
+                  <span>Deformation scale</span>
                   <input
                     id="scale-slider"
                     data-testid="scale-slider"
@@ -104,16 +104,16 @@
                     value="100"
                     disabled
                   />
-                  <span id="scale-label" class="scale-label">变形 ×1.00</span>
+                  <span id="scale-label" class="scale-label">Deformation ×1.00</span>
                 </label>
-                <button id="reset-view-btn" class="ctrl-btn" type="button" title="重置相机视角">
-                  重置视角
+                <button id="reset-view-btn" class="ctrl-btn" type="button" title="Reset camera view">
+                  Reset view
                 </button>
               </div>
               <div id="viewer-fallback" class="viewer-fallback" hidden>
                 <div class="fallback-card">
                   <div class="fallback-icon" aria-hidden="true">◌</div>
-                  <p id="viewer-fallback-msg">WebGL 视图不可用。</p>
+                  <p id="viewer-fallback-msg">WebGL view is unavailable.</p>
                 </div>
               </div>
             </div>
@@ -121,12 +121,12 @@
 
           <div class="panel result-panel">
             <div class="pane-head">
-              <span class="pane-title"><i class="title-dot green"></i>求解结果</span>
-              <span class="pane-hint">summary · extra · 耗时</span>
+              <span class="pane-title"><i class="title-dot green"></i>Results</span>
+              <span class="pane-hint">summary · extra · elapsed</span>
             </div>
             <div class="result-body">
               <div id="summary" data-testid="summary">
-                <div id="summary-empty" class="summary-empty">选择示例并点击「运行」，结果会显示在这里。</div>
+                <div id="summary-empty" class="summary-empty">Select an example and click Run; results will appear here.</div>
                 <div id="summary-body" hidden></div>
               </div>
               <div id="error" data-testid="error" class="error-box" hidden></div>

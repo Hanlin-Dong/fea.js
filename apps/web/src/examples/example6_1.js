@@ -72,7 +72,7 @@ for (let i = 0; i < r.length; i += 2) {
 }
 
 return {
-  title: "Example 6.1 — 2D 实体简支梁",
+  title: "Example 6.1 — 2D Solid Simply Supported Beam",
   ndm: 2,
   ndf: 2,
   mesh: {
@@ -85,7 +85,7 @@ return {
       for (let j = 0; j < ny; j++) {
         for (let i = 0; i < nx; i++) {
           const a = 1 + j * (nx + 1) + i;
-          out.push({ type: "quad", nodes: [a, a + 1, a + nx + 1, a + nx], group: `行 ${j + 1}` });
+          out.push({ type: "quad", nodes: [a, a + 1, a + nx + 1, a + nx], group: `Row ${j + 1}` });
         }
       }
       return out;
@@ -101,7 +101,7 @@ return {
   ],
   frames: [
     { label: "t = 0", u: new Array(nodes.length * 2).fill(0) },
-    { label: "线性静力解", u: snap() },
+    { label: "Linear static solution", u: snap() },
   ],
   summary: {
     ok: true,
@@ -109,16 +109,16 @@ return {
     iterations: Array.from(res.iterations),
     maxDisp: { value: maxDisp.value, node: maxDisp.node },
     extra: {
-      [`节点 ${l1} 位移 (底中)`]: `[${ex(d5)}]`,
-      [`节点 ${l2} 位移 (顶中)`]: `[${ex(d23)}]`,
-      "反力合力 [Rx, Ry]": `[${ex([rx, ry])}]`,
-      "单元 1 GP0 应力": `[${ex(elems[0].stress().slice(0, 3))}]`,
-      "单元 1 GP0 应变": `[${ex(elems[0].strain().slice(0, 3))}]`,
+      [`Node ${l1} displacement (bottom center)`]: `[${ex(d5)}]`,
+      [`Node ${l2} displacement (top center)`]: `[${ex(d23)}]`,
+      "Reaction resultant [Rx, Ry]": `[${ex([rx, ry])}]`,
+      "Element 1 GP0 stress": `[${ex(elems[0].stress().slice(0, 3))}]`,
+      "Element 1 GP0 strain": `[${ex(elems[0].strain().slice(0, 3))}]`,
     },
   },
   logs: [
     `run(1): ok=${res.ok} steps=${res.steps} iterations=[${res.iterations}]`,
-    `底中节点 ${l1}: [${ex(d5)}] · 顶中节点 ${l2}: [${ex(d23)}]`,
-    `反力合力: [${ex([rx, ry])}]（总荷载 [0, −2]）`,
+    `Bottom center node ${l1}: [${ex(d5)}] · Top center node ${l2}: [${ex(d23)}]`,
+    `Reaction resultant: [${ex([rx, ry])}] (total load [0, −2])`,
   ],
 };
