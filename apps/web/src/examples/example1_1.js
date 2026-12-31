@@ -42,15 +42,15 @@ const maxDisp = (() => {
 })();
 
 return {
-  title: "Example 1.1 — 2D 三杆桁架",
+  title: "Example 1.1 — 2D Three-Bar Truss",
   ndm: 2,
   ndf: 2,
   mesh: {
     nodes: nodes.map((n) => ({ tag: n.tag, x: Array.from(n.coords())[0], y: Array.from(n.coords())[1], z: 0 })),
     elements: [
-      { type: "truss", nodes: [1, 4], group: "杆 1" },
-      { type: "truss", nodes: [2, 4], group: "杆 2" },
-      { type: "truss", nodes: [3, 4], group: "杆 3" },
+      { type: "truss", nodes: [1, 4], group: "Bar 1" },
+      { type: "truss", nodes: [2, 4], group: "Bar 2" },
+      { type: "truss", nodes: [3, 4], group: "Bar 3" },
     ],
   },
   supports: [
@@ -61,7 +61,7 @@ return {
   loads: [{ node: 4, values: [100, -50] }],
   frames: [
     { label: "t = 0", u: new Array(nodes.length * 2).fill(0) },
-    { label: "线性静力解", u: snap() },
+    { label: "Linear static solution", u: snap() },
   ],
   summary: {
     ok: true,
@@ -69,15 +69,15 @@ return {
     iterations: Array.from(res.iterations),
     maxDisp: { value: maxDisp.value, node: maxDisp.node },
     extra: {
-      "节点 4 位移 ux": String(u4[0]),
-      "节点 4 位移 uy": String(u4[1]),
-      "杆 1 轴力": String(e1.axialForce()),
-      "杆 2 轴力": String(e2.axialForce()),
-      "杆 3 轴力": String(e3.axialForce()),
+      "Node 4 displacement ux": String(u4[0]),
+      "Node 4 displacement uy": String(u4[1]),
+      "Bar 1 axial force": String(e1.axialForce()),
+      "Bar 2 axial force": String(e2.axialForce()),
+      "Bar 3 axial force": String(e3.axialForce()),
     },
   },
   logs: [
     `run(1): ok=${res.ok} steps=${res.steps} iterations=[${res.iterations}]`,
-    `节点 4 位移: [${u4[0].toFixed(6)}, ${u4[1].toFixed(6)}]`,
+    `Node 4 displacement: [${u4[0].toFixed(6)}, ${u4[1].toFixed(6)}]`,
   ],
 };

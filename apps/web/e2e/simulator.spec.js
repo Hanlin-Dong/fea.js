@@ -58,11 +58,11 @@ test("页面加载：示例库 5 个示例、Monaco 编辑器就绪、WebGL 视�
   const pageErrors = [];
   page.on("pageerror", (err) => pageErrors.push(err.message));
   await page.goto("/");
-  await expect(page).toHaveTitle(/fea\.js 模拟器/);
+  await expect(page).toHaveTitle(/fea\.js Simulator/);
   const options = await page.getByTestId("example-select").locator("option").allTextContents();
   expect(options.length).toBe(5);
-  for (const key of ["Example 1.1", "Example 3.1", "Example 3.3", "Example 6.1", "WASM 插件"]) {
-    expect(options.some((t) => t.includes(key)), `示例下拉缺少 ${key}`).toBe(true);
+  for (const key of ["Example 1.1", "Example 3.1", "Example 3.3", "Example 6.1", "WASM Plugin"]) {
+    expect(options.some((t) => t.includes(key)), `Example dropdown is missing ${key}`).toBe(true);
   }
   await waitReady(page);
   await expect(page.locator(".monaco-editor")).toBeVisible();
@@ -133,7 +133,7 @@ test("Example 3.3（Gate）：3D 框架求解、变形动画运行/暂停冻结/
   expect(st.view3d).toBe(true);
   expect(st.lastRun.frameCount).toBe(5);
   const summary = page.getByTestId("summary");
-  await expect(summary).toContainText("顶点节点");
+  await expect(summary).toContainText("Roof node");
   await expect(summary).toContainText("0.284899");
   await expect(summary).toContainText("-0.032171");
 
@@ -183,7 +183,7 @@ test("Example 3.1：2D 钢框架 pushover 多步非线性", async ({ page }) => 
   const summary = page.getByTestId("summary");
   await expect(summary).toContainText("Example 3.1");
   await expect(summary).toContainText("pushover");
-  await expect(summary).toContainText("基底剪力");
+  await expect(summary).toContainText("Base shear");
   await expect(summary).toContainText("2.000000");
   const st = await state(page);
   expect(st.lastRun.ok).toBe(true);
@@ -233,10 +233,10 @@ test("WASM 插件示例：运行时 fetch /plugins/my-damper/plugin.wasm（200/f
   const summary = page.getByTestId("summary");
   await expect(summary).toContainText("MyDamper");
   await expect(summary).toContainText("plugin.wasm");
-  await expect(summary).toContainText("WASM 插件");
+  await expect(summary).toContainText("WASM Plugin");
   const st = await state(page);
   expect(st.lastRun.ok).toBe(true);
-  expect(st.lastRun.title).toContain("WASM 插件");
+  expect(st.lastRun.title).toContain("WASM Plugin");
   expect(st.lastRun.frameCount).toBe(11);
   expect(st.lastRun.summaryText).toContain("MyDamper");
   expect(st.lastRun.summaryText).toContain("plugin");
@@ -265,7 +265,7 @@ test("WASM 插件示例：运行时 fetch /plugins/my-damper/plugin.wasm（200/f
   await expect(page.getByTestId("error")).toBeHidden();
   const st2 = await state(page);
   expect(st2.lastRun.ok).toBe(true);
-  expect(st2.lastRun.title).toContain("WASM 插件");
+  expect(st2.lastRun.title).toContain("WASM Plugin");
   expect(st2.lastRun.frameCount).toBe(11);
   expect(st2.lastRun.summaryText).toContain("MyDamper");
   // 结果一致（summary 含耗时 ms，数值行必须一致）
@@ -323,7 +323,7 @@ test("错误处理：FeaError/badArgs、场景校验、普通 Error 与切换示
   );
   await runAndWait(page);
   await expect(page.getByTestId("error")).toContainText("badArgs");
-  await expect(page.getByTestId("error")).toContainText("长度");
+  await expect(page.getByTestId("error")).toContainText("length");
 
   // 场景校验：frames[].u 含非有限值 → badArgs
   await page.evaluate(() =>
@@ -333,7 +333,7 @@ test("错误处理：FeaError/badArgs、场景校验、普通 Error 与切换示
   );
   await runAndWait(page);
   await expect(page.getByTestId("error")).toContainText("badArgs");
-  await expect(page.getByTestId("error")).toContainText("非有限");
+  await expect(page.getByTestId("error")).toContainText("non-finite");
 
   // 普通 Error 也能显示 message
   await page.evaluate(() => window.__feajsEditor.setValue('throw new Error("boom");'));
@@ -464,8 +464,8 @@ test("快捷键 Ctrl+Enter 运行 + 变形缩放滑杆可调", async ({ page }) 
   const slider = page.getByTestId("scale-slider");
   await expect(slider).toBeEnabled();
   await slider.fill("50");
-  await expect(page.locator("#scale-label")).toHaveText("变形 ×0.50");
+  await expect(page.locator("#scale-label")).toHaveText("Deformation ×0.50");
   await slider.fill("200");
-  await expect(page.locator("#scale-label")).toHaveText("变形 ×2.00");
+  await expect(page.locator("#scale-label")).toHaveText("Deformation ×2.00");
   expect(await slider.inputValue()).toBe("200");
 });

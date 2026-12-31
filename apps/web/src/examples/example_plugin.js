@@ -63,7 +63,7 @@ const steps = 10;
 for (let k = 1; k <= steps; k++) {
   const res = a.run(1);
   iterations.push(...Array.from(res.iterations));
-  frames.push({ label: `第 ${k} 步（uy = ${(0.5 * k).toFixed(1)}）`, u: snap() });
+  frames.push({ label: `Step ${k} (uy = ${(0.5 * k).toFixed(1)})`, u: snap() });
 }
 
 const d2 = n2.disp();
@@ -72,7 +72,7 @@ const tFinal = a.time;
 const fmt = (v) => Array.from(v, (x) => x.toFixed(6)).join(", ");
 
 return {
-  title: "WASM 插件 · MyDamper 悬臂梁 pushover",
+  title: "WASM Plugin · MyDamper Cantilever Pushover",
   ndm: 2,
   ndf: 3,
   mesh: {
@@ -80,7 +80,7 @@ return {
       { tag: 1, x: 0, y: 0, z: 0 },
       { tag: 2, x: 100, y: 0, z: 0 },
     ],
-    elements: [{ type: "beam", nodes: [1, 2], group: "悬臂柱" }],
+    elements: [{ type: "beam", nodes: [1, 2], group: "Cantilever column" }],
   },
   supports: [{ node: 1, fixed: [0, 1, 2] }],
   loads: [{ node: 2, values: [0, 1, 0] }],
@@ -91,18 +91,18 @@ return {
     iterations,
     maxDisp: { value: Math.hypot(d2[0], d2[1]), node: 2 },
     extra: {
-      "插件": `${info.name}（${info.kind}，ABI v${info.abiVersion}）`,
-      "插件来源": pluginUrl,
-      "材料形态": "WASM 插件（MyDamper，BoucWen-like）",
-      "顶点位移 [ux, uy, rz]": `[${fmt(d2)}]`,
-      "端部转角 rz": d2[2].toFixed(8),
-      "杆端弯矩 Mj": bf[2].toFixed(8),
-      "荷载因子 t": tFinal.toExponential(6),
+      "Plugin": `${info.name} (${info.kind}, ABI v${info.abiVersion})`,
+      "Plugin source": pluginUrl,
+      "Material model": "WASM plugin (MyDamper, BoucWen-like)",
+      "Tip displacement [ux, uy, rz]": `[${fmt(d2)}]`,
+      "Tip rotation rz": d2[2].toFixed(8),
+      "End moment Mj": bf[2].toFixed(8),
+      "Load factor t": tFinal.toExponential(6),
     },
   },
   logs: [
     `loaded wasm plugin ${info.name} (abi ${info.abiVersion}) from ${pluginUrl}`,
     `kind=${info.kind} materials=[${info.materials.join(", ")}]`,
-    `${steps} 步完成: iterations=[${iterations}] 节点 2 uy=${d2[1].toFixed(6)} rz=${d2[2].toFixed(8)}`,
+    `${steps} steps completed: iterations=[${iterations}] node 2 uy=${d2[1].toFixed(6)} rz=${d2[2].toFixed(8)}`,
   ],
 };

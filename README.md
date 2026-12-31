@@ -8,7 +8,7 @@
 用 Rust 重写 OpenSees 的「可计算内核子集」→ 编译到 WASM → npm 包 **`fea.js`**：
 **在浏览器里 `new Model()` 就能建模、求解、取结果的有限元库**。前端模拟器（`apps/web`）是它的第一个消费者。
 
-**在线访问（GitHub Pages）**：用户文档 <https://hanlin-dong.github.io/fea.js/> · 浏览器模拟器 <https://hanlin-dong.github.io/fea.js/demo/>（`.github/workflows/pages.yml` 自动构建部署）。
+**在线访问（GitHub Pages）**：用户文档（中文） <https://hanlin-dong.github.io/fea.js/> · English docs <https://hanlin-dong.github.io/fea.js/en/> · 浏览器模拟器（英文界面） <https://hanlin-dong.github.io/fea.js/demo/>（`.github/workflows/pages.yml` 自动构建部署）。
 
 ```js
 import { Model, Elastic, Truss } from "fea.js";
@@ -97,7 +97,7 @@ n3.disp();                                // Float64Array(2)
 
 - ✅ 工具链：rustc/cargo **1.100.1**（x86_64-pc-windows-gnu）· `wasm32-unknown-unknown` · rustfmt/clippy · **wasm-pack 0.15.2** · **wasm-bindgen 0.2.130** · pnpm 12.15.0
 - ✅ workspace：11 个 `feajs-*` crate（`feajs-core` 有 Tag/Vector/Matrix/FeaError/Response/LogSink）· CI 文件 · 4 篇 ADR · `CONTRIBUTING.md`
-- ✅ npm 包 `fea.js`：`import { version } from "fea.js"` → `0.0.1`（node 实测）· `apps/web` Vite hello（真实浏览器里 wasm 加载成功）
+- ✅ npm 包 `fea.js`：`import { version } from "fea.js"` → `0.0.2-dev`（node 实测）· `apps/web` Vite hello（真实浏览器里 wasm 加载成功）
 - ✅ oracle：Python 3.12 venv + openseespy **3.8.0** → `oracle/gen.py` + `L1_example1_1` → **`tests/golden/L1_example1_1.json`**
 - ✅ 第一份 spec：`docs/specs/M1-01-truss-elastic-static.md`
 - ✅ faer 0.24 wasm spike（+255 KB / 10k DOF 0.11 s / 100k DOF 1.5 s）→ `docs/adr/0002-numerics-faer.md`
